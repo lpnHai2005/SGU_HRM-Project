@@ -281,6 +281,7 @@ export const api = new ApiClient(API_BASE_URL);
 // Auth API
 // ============================================
 
+import type { OrgCatalog } from '../types/promotion';
 import type {
   LoginRequest,
   TokenResponse,
@@ -362,7 +363,6 @@ import type {
   Employee,
   EmployeeCreate,
   EmployeeUpdate,
-  PromotionCreate,
   Contract,
   ContractCreate,
   ContractUpdate,
@@ -396,10 +396,6 @@ export const employeeApi = {
     return api.delete<{ message: string }>(`/employees/${employeeId}`);
   },
 
-  promote: async (data: PromotionCreate): Promise<{ message: string; new_position_id: number }> => {
-    return api.post('/employees/promotions', data);
-  },
-
   getContracts: async (employeeId?: number): Promise<Contract[]> => {
     return api.get<Contract[]>('/employees/contracts', employeeId ? { employee_id: employeeId } : undefined);
   },
@@ -414,6 +410,10 @@ export const employeeApi = {
 
   deleteContract: async (contractId: number): Promise<{ message: string }> => {
     return api.delete(`/employees/contracts/${contractId}`);
+  },
+
+  getOrgCatalog: async (): Promise<OrgCatalog> => {
+    return api.get<OrgCatalog>('/employees/metadata/org-catalog');
   },
 
   getLookups: async (): Promise<Lookups> => {

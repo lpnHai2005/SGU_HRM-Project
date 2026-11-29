@@ -40,6 +40,7 @@ export const NAVIGATION: NavItemConfig[] = [
   { id: 'dashboard', path: '/', label: 'Trang chủ', icon: 'dashboard', section: 'Trang chủ', roles: all },
   { id: 'employees', path: '/employees', label: 'Quản lý nhân viên', icon: 'users', section: 'Nhân sự', roles: managers },
   { id: 'contracts', path: '/contracts', label: 'Hợp đồng & Biến động nhân sự', icon: 'fileText', section: 'Nhân sự', roles: managers },
+  { id: 'catalog', path: '/catalog', label: 'Danh mục chức vụ & khung lương', icon: 'briefcase', section: 'Nhân sự', roles: financeManagers },
   {
     id: 'leave',
     path: '/leave',
@@ -51,6 +52,7 @@ export const NAVIGATION: NavItemConfig[] = [
       { id: 'leave-requests-sub', path: '/leave', label: 'Đơn nghỉ phép', icon: 'leave' },
       { id: 'overtime-requests-sub', path: '/overtime', label: 'Đơn OT', icon: 'clock' },
       { id: 'resignations-sub', path: '/resignations', label: 'Đơn thôi việc', icon: 'clipboardList', roles: financeManagers },
+      { id: 'promotions-sub', path: '/promotions', label: 'Đề xuất thăng chức', icon: 'trendingUp', roles: financeManagers },
     ],
   },
   { id: 'work-schedules', path: '/work-schedules', label: 'Quản lý lịch làm việc', icon: 'calendar', section: 'Vận hành', roles: managers },

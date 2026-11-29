@@ -26,6 +26,8 @@ import { ProjectsPage } from './pages/ProjectsPage'
 import { ContractsMovementPage } from './pages/ContractsMovementPage'
 import { ContractManagementPage } from './pages/ContractManagementPage'
 import { ResignationManagementPage } from './pages/ResignationManagementPage'
+import { PromotionRequestsPage } from './pages/PromotionRequestsPage'
+import { CatalogPage } from './pages/CatalogPage'
 import { MyResignationPage } from './pages/MyResignationPage'
 import { PayrollFundPage } from './pages/PayrollFundPage'
 import { PayrollSettlementsPage } from './pages/PayrollSettlementsPage'
@@ -230,6 +232,8 @@ export function App() {
             <Route path="/employees" element={<ProtectedRoute path="/employees"><EmployeeListPage user={user} /></ProtectedRoute>} />
             <Route path="/contracts" element={<ProtectedRoute path="/contracts"><ContractManagementPage user={user} /></ProtectedRoute>} />
             <Route path="/resignations" element={<ProtectedRoute path="/resignations"><ResignationManagementPage user={user} /></ProtectedRoute>} />
+            <Route path="/catalog" element={<ProtectedRoute path="/catalog"><CatalogPage user={user} /></ProtectedRoute>} />
+            <Route path="/promotions" element={<ProtectedRoute path="/promotions"><PromotionRequestsPage user={user} /></ProtectedRoute>} />
             <Route path="/activity" element={<ProtectedRoute path="/activity"><ActivityPage user={user} /></ProtectedRoute>} />
             <Route path="/my-activity" element={<ProtectedRoute path="/my-activity"><ActivityPage user={user} personal /></ProtectedRoute>} />
             <Route path="/my-schedules" element={<ProtectedRoute path="/my-schedules"><PersonalSchedulesPage /></ProtectedRoute>} />

@@ -12,6 +12,7 @@ import {
 } from '../types/contract'
 import { formatDate, formatCurrency } from '../utils/formatters'
 import { Icons } from './common/Icons'
+import { ContractAmendments } from './ContractAmendments'
 
 export interface ContractHistoryProps {
   employeeId: number
@@ -138,6 +139,8 @@ export function ContractHistory({ employeeId, canSeeSalary = false }: ContractHi
                       </div>
                     )}
                   </div>
+
+                  <ContractAmendments contractId={contract.contract_id} canSeeSalary={canSeeSalary} />
 
                   {contract.termination_date && (
                     <div

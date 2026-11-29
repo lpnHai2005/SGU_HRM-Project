@@ -7,7 +7,10 @@ import { TablePagination, useClientPagination } from '../components/common/Table
 import { DatePicker } from '../components/common/DatePicker'
 import { ContractHistory } from '../components/ContractHistory'
 import { getInitials, getRoleFromUser, formatDate, formatCurrency } from '../utils/formatters'
-import type { Employee, EmployeeCreate, Lookups, Contract, PromotionCreate } from '../types'
+import type { Employee, EmployeeCreate, Lookups, Contract } from '../types'
+import { PromotionRequestForm } from '../components/PromotionRequestForm'
+import { DepartmentPositionPicker, rangeLabel } from '../components/DepartmentPositionPicker'
+import type { OrgCatalog, PositionSalaryRange, PromotionDepartment } from '../types/promotion'
 import { EMPTY_ADDRESS, composeAddress, parseAddress, type AddressParts } from '../utils/address'
 import {
   AdvancedSearchFilterBar,
@@ -16,6 +19,7 @@ import {
   type Province,
 } from '../components/EmployeeAdvancedSearchModal'
 import './OvertimeApprovalsPanel.css'
+import './EmployeeForm.css'
 
 // Payload gửi backend: phép "in" gửi danh sách trong value
 const toSearchPayload = (cond: SearchCondition) => ({
@@ -33,7 +37,7 @@ export interface EmployeeListPageProps {
 }
 
 type ModalMode = 'view' | 'add' | 'edit' | 'promote' | 'contract' | 'resign'
-type ConfirmAction = 'add' | 'edit' | 'promote' | 'contract' | 'resign' | null
+type ConfirmAction = 'add' | 'edit' | 'contract' | 'resign' | null
 
 const isAssignableEmployeeStatus = (status: string | null | undefined) =>
   status === 'ACTIVE' || status === 'PROBATION'
@@ -89,6 +93,22 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
   // Lookups for dropdowns
   const [lookups, setLookups] = useState<Lookups | null>(null)
 
+  // Danh mục phòng ban - chức vụ - khung lương cho form thêm nhân viên
+  const [orgCatalog, setOrgCatalog] = useState<OrgCatalog | null>(null)
+  const [orgCatalogError, setOrgCatalogError] = useState('')
+
+  useEffect(() => {
+    if (!showModal || modalMode !== 'add') return
+    let cancelled = false
+    setOrgCatalog(null)
+    setOrgCatalogError('')
+    import('../services/api')
+      .then(({ employeeApi }) => employeeApi.getOrgCatalog())
+      .then((catalog) => { if (!cancelled) setOrgCatalog(catalog) })
+      .catch((err: any) => { if (!cancelled) setOrgCatalogError(err?.message || 'Không tải được danh mục phòng ban, chức vụ') })
+    return () => { cancelled = true }
+  }, [showModal, modalMode])
+
   // Contracts for selected employee
   const [employeeContracts, setEmployeeContracts] = useState<Contract[]>([])
   const [contractsLoading, setContractsLoading] = useState(false)
@@ -113,20 +133,9 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
     employment_status: 'PROBATION',
     bank_account_number: '',
     bank_name: '',
-    basic_salary: 8000000,
+    basic_salary: undefined,
   })
 
-  // Promotion form
-  const [promotionData, setPromotionData] = useState<{
-    new_position_id?: number
-    new_store_id?: number
-    new_department_id?: number
-    decision_number: string
-    reason: string
-  }>({
-    decision_number: '',
-    reason: 'Thăng cấp chức vụ theo năng lực',
-  })
 
   // Contract form
   const [editingContractId, setEditingContractId] = useState<number | null>(null)
@@ -307,7 +316,7 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
         employment_status: 'PROBATION',
         bank_account_number: '',
         bank_name: '',
-        basic_salary: 8000000,
+        basic_salary: undefined,
       })
     } else if (mode === 'edit' && employee) {
       setFormData({
@@ -330,14 +339,6 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
         bank_account_number: employee.bank_account_number || '',
         bank_name: employee.bank_name || '',
         basic_salary: employee.basic_salary || 8000000,
-      })
-    } else if (mode === 'promote' && employee) {
-      setPromotionData({
-        new_position_id: employee.position_id || undefined,
-        new_store_id: employee.store_id || undefined,
-        new_department_id: employee.department_id || undefined,
-        decision_number: '',
-        reason: 'Thăng cấp chức vụ theo năng lực',
       })
     } else if (mode === 'contract' && employee) {
       setEditingContractId(null)
@@ -465,9 +466,6 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
     )
   }
 
-  const handlePromotionChange = (field: string, value: any) => {
-    setPromotionData(prev => ({ ...prev, [field]: value }))
-  }
 
   const handleContractChange = (field: string, value: any) => {
     setContractForm(prev => ({ ...prev, [field]: value }))
@@ -526,36 +524,6 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
     }
   }
 
-  const executePromote = async () => {
-    if (!selectedEmployee || !promotionData.new_position_id) {
-      setFormError('Vui lòng chọn chức vụ mới')
-      return
-    }
-
-    setFormLoading(true)
-    setFormError('')
-
-    try {
-      const { employeeApi } = await import('../services/api')
-      const promoData: PromotionCreate = {
-        employee_id: selectedEmployee.employee_id,
-        new_position_id: promotionData.new_position_id,
-        new_store_id: promotionData.new_store_id,
-        new_department_id: promotionData.new_department_id,
-        decision_number: promotionData.decision_number,
-        reason: promotionData.reason,
-      }
-      await employeeApi.promote(promoData)
-      closeModal()
-      cancelConfirm()
-      fetchEmployees()
-      showToast('success', 'Cập nhật chức vụ / điều chuyển thành công!')
-    } catch (err: any) {
-      setFormError(err.message || 'Lỗi khi thăng chức')
-    } finally {
-      setFormLoading(false)
-    }
-  }
 
   const handleEditContract = (contract: Contract) => {
     setEditingContractId(contract.contract_id)
@@ -653,15 +621,56 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
     }
   }
 
+  // Chọn phòng ban trước; đổi phòng ban thì bỏ chức vụ không thuộc phòng ban mới
+  const pickDepartment = (department: PromotionDepartment) => {
+    setFormData(prev => {
+      const keep = prev.position_id != null && department.position_ids.includes(prev.position_id)
+      return keep
+        ? { ...prev, department_id: department.department_id }
+        : { ...prev, department_id: department.department_id, position_id: undefined, store_id: undefined, basic_salary: undefined }
+    })
+  }
+
+  // Chọn chức vụ: khối văn phòng không gắn cửa hàng; lương mặc định = mức tối thiểu của khung
+  const pickPosition = (position: PositionSalaryRange) => {
+    setFormData(prev => ({
+      ...prev,
+      position_id: position.position_id,
+      store_id: position.is_store_role ? prev.store_id : undefined,
+      basic_salary: position.base_salary_min != null ? Number(position.base_salary_min) : prev.basic_salary,
+    }))
+  }
+
+  const validateEmployeeForm = (mode: 'add' | 'edit'): string => {
+    if (!formData.last_name?.trim() || !formData.first_name?.trim()) return 'Vui lòng nhập họ và tên'
+    if (!formData.dob) return 'Vui lòng nhập ngày sinh'
+    if (!formData.identity_card?.trim()) return 'Vui lòng nhập số CCCD'
+    if (!formData.phone?.trim()) return 'Vui lòng nhập số điện thoại'
+    if (!formData.company_email?.trim()) return 'Vui lòng nhập email công ty'
+    const addressError = validateAddresses()
+    if (addressError) return addressError
+    if (!formData.education_level_id) return 'Vui lòng chọn trình độ'
+    if (!formData.join_date) return 'Vui lòng nhập ngày vào làm'
+    if (mode === 'add') {
+      const position = orgCatalog?.positions.find(p => p.position_id === formData.position_id)
+      if (!formData.department_id) return 'Vui lòng chọn phòng ban'
+      if (!position) return 'Vui lòng chọn chức vụ thuộc phòng ban'
+      if (position.is_store_role && !formData.store_id) return 'Chức vụ khối cửa hàng cần chọn cửa hàng'
+      const salary = formData.basic_salary
+      if (salary == null || !Number.isFinite(salary) || salary < 0) return 'Vui lòng nhập lương cơ bản của hợp đồng đầu tiên'
+      const { base_salary_min: low, base_salary_max: high } = position
+      if ((low != null && salary < Number(low)) || (high != null && salary > Number(high))) {
+        return `Lương phải nằm trong khung lương của chức vụ: ${rangeLabel(position)}`
+      }
+    }
+    return ''
+  }
+
   // Triggers that show confirm dialog first
   const handleSubmitAdd = () => {
-    if (!formData.first_name || !formData.last_name) {
-      setFormError('Vui lòng nhập họ và tên')
-      return
-    }
-    const addressError = validateAddresses()
-    if (addressError) {
-      setFormError(addressError)
+    const problem = validateEmployeeForm('add')
+    if (problem) {
+      setFormError(problem)
       return
     }
     requestConfirm('add', `Xác nhận thêm nhân viên mới "${formData.last_name} ${formData.first_name}"?`)
@@ -669,50 +678,14 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
 
   const handleSubmitEdit = () => {
     if (!selectedEmployee) return
-    if (!formData.first_name || !formData.last_name) {
-      setFormError('Vui lòng nhập họ và tên')
-      return
-    }
-    const addressError = validateAddresses()
-    if (addressError) {
-      setFormError(addressError)
+    const problem = validateEmployeeForm('edit')
+    if (problem) {
+      setFormError(problem)
       return
     }
     requestConfirm('edit', `Xác nhận cập nhật thông tin nhân viên "${selectedEmployee.full_name}"?`)
   }
 
-  const handleSubmitPromote = () => {
-    if (!selectedEmployee || !promotionData.new_position_id) {
-      setFormError('Vui lòng chọn chức vụ mới')
-      return
-    }
-    const unchanged = promotionData.new_position_id === selectedEmployee.position_id
-      && (promotionData.new_store_id ?? selectedEmployee.store_id) === selectedEmployee.store_id
-      && (promotionData.new_department_id || undefined) === (selectedEmployee.department_id || undefined)
-    if (unchanged) {
-      setFormError('Chưa có thay đổi nào về chức vụ, phòng ban hoặc cửa hàng')
-      return
-    }
-    if (selectedEmployee.employment_status === 'PROBATION' && promotionData.new_position_id !== selectedEmployee.position_id) {
-      setFormError('Nhân viên thử việc chỉ được điều chuyển (giữ nguyên chức vụ). Chỉ thăng chức khi đã có hợp đồng chính thức')
-      return
-    }
-    const decisionNumber = promotionData.decision_number.trim()
-    if (!decisionNumber) {
-      setFormError('Vui lòng nhập số quyết định')
-      return
-    }
-    if (!promotionData.reason.trim()) {
-      setFormError('Vui lòng nhập lý do')
-      return
-    }
-    setFormError('')
-    const newPos = lookups?.positions?.find(p => p.position_id === promotionData.new_position_id)
-    requestConfirm(
-      'promote',
-      `Xác nhận cập nhật "${selectedEmployee.full_name}" sang chức vụ "${newPos?.position_name}"?`
-    )
-  }
 
   const handleSubmitContract = () => {
     if (!selectedEmployee) return
@@ -733,7 +706,6 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
     switch (confirmAction) {
       case 'add': executeAdd(); break
       case 'edit': executeEdit(); break
-      case 'promote': executePromote(); break
       case 'contract': executeContract(); break
       case 'resign': executeResign(); break
     }
@@ -879,232 +851,189 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
 
   const renderAddEditModal = (mode: 'add' | 'edit') => {
     const isEdit = mode === 'edit'
+    const selectedPosition = orgCatalog?.positions.find(p => p.position_id === formData.position_id)
+    const isStoreRole = Boolean(selectedPosition?.is_store_role)
+    const salaryRange = rangeLabel(selectedPosition)
+    const canProposeChange = isEdit && ['ACTIVE', 'PROBATION', 'ON_LEAVE'].includes(selectedEmployee?.employment_status || '')
+    const req = <span className="ef-req">*</span>
 
     return (
-      <div className="modal-body">
+      <div className="modal-body ef-form">
         {formError && (
           <div className="alert alert-error">
             {formError}
           </div>
         )}
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-          <div className="form-group">
-            <label className="form-label">Họ <span style={{ color: 'red' }}>*</span></label>
-            <input
-              type="text"
-              className="form-input"
-              value={formData.last_name}
-              onChange={(e) => handleInputChange('last_name', e.target.value)}
-              placeholder="Nhập họ"
-            />
+        <section className="ef-section">
+          <h4 className="ef-section-title">{Icons.user} Thông tin cá nhân</h4>
+          <div className="ef-grid">
+            <div className="form-group">
+              <label className="form-label">Họ {req}</label>
+              <input type="text" className="form-input" value={formData.last_name}
+                onChange={(e) => handleInputChange('last_name', e.target.value)} placeholder="VD: Nguyễn Văn" />
+            </div>
+            <div className="form-group">
+              <label className="form-label">Tên {req}</label>
+              <input type="text" className="form-input" value={formData.first_name}
+                onChange={(e) => handleInputChange('first_name', e.target.value)} placeholder="VD: An" />
+            </div>
           </div>
-          <div className="form-group">
-            <label className="form-label">Tên <span style={{ color: 'red' }}>*</span></label>
-            <input
-              type="text"
-              className="form-input"
-              value={formData.first_name}
-              onChange={(e) => handleInputChange('first_name', e.target.value)}
-              placeholder="Nhập tên"
-            />
+          <div className="ef-grid">
+            <div className="form-group">
+              <label className="form-label">Giới tính</label>
+              <div className="ef-seg" role="radiogroup" aria-label="Giới tính">
+                {[['MALE', 'Nam'], ['FEMALE', 'Nữ']].map(([value, label]) => (
+                  <button key={value} type="button" aria-pressed={(formData.gender || 'MALE') === value}
+                    onClick={() => handleInputChange('gender', value)}>{label}</button>
+                ))}
+              </div>
+            </div>
+            <div className="form-group">
+              <label className="form-label">Ngày sinh {req}</label>
+              <input type="date" className="form-input" value={formData.dob || ''}
+                onChange={(e) => handleInputChange('dob', e.target.value)} />
+            </div>
+            <div className="form-group">
+              <label className="form-label">Số CCCD {req}</label>
+              <input type="text" className="form-input" value={formData.identity_card || ''}
+                onChange={(e) => handleInputChange('identity_card', e.target.value)} placeholder="012345678901" />
+            </div>
           </div>
-        </div>
+          <div className="ef-grid">
+            <div className="form-group">
+              <label className="form-label">Số điện thoại {req}</label>
+              <input type="tel" className="form-input" value={formData.phone || ''}
+                onChange={(e) => handleInputChange('phone', e.target.value)} placeholder="0901234567" />
+            </div>
+            <div className="form-group">
+              <label className="form-label">Email cá nhân</label>
+              <input type="email" className="form-input" value={formData.personal_email || ''}
+                onChange={(e) => handleInputChange('personal_email', e.target.value)} placeholder="email@gmail.com" />
+            </div>
+          </div>
+        </section>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '12px' }}>
-          <div className="form-group">
-            <label className="form-label">Giới tính</label>
-            <select
-              className="form-select"
-              value={formData.gender || 'MALE'}
-              onChange={(e) => handleInputChange('gender', e.target.value)}
-            >
-              <option value="MALE">Nam</option>
-              <option value="FEMALE">Nữ</option>
-            </select>
-          </div>
-          <div className="form-group">
-            <label className="form-label">Ngày sinh</label>
-            <input
-              type="date"
-              className="form-input"
-              value={formData.dob || ''}
-              onChange={(e) => handleInputChange('dob', e.target.value)}
-            />
-          </div>
-          <div className="form-group">
-            <label className="form-label">Số CCCD</label>
-            <input
-              type="text"
-              className="form-input"
-              value={formData.identity_card || ''}
-              onChange={(e) => handleInputChange('identity_card', e.target.value)}
-              placeholder="012345678901"
-            />
-          </div>
-        </div>
+        <section className="ef-section">
+          <h4 className="ef-section-title">{Icons.mapPin} Địa chỉ</h4>
+          {renderAddressFields('permanent_address', 'Địa chỉ thường trú', false)}
+          {renderAddressFields('current_address', 'Địa chỉ hiện tại', true)}
+        </section>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-          <div className="form-group">
-            <label className="form-label">Điện thoại</label>
-            <input
-              type="tel"
-              className="form-input"
-              value={formData.phone || ''}
-              onChange={(e) => handleInputChange('phone', e.target.value)}
-              placeholder="0901234567"
-            />
-          </div>
-          <div className="form-group">
-            <label className="form-label">Email cá nhân</label>
-            <input
-              type="email"
-              className="form-input"
-              value={formData.personal_email || ''}
-              onChange={(e) => handleInputChange('personal_email', e.target.value)}
-              placeholder="email@gmail.com"
-            />
-          </div>
-        </div>
+        <section className="ef-section">
+          <h4 className="ef-section-title">{Icons.briefcase} Vị trí công việc</h4>
+          {isEdit ? (
+            <div className="ef-org">
+              <div className="ef-current">
+                <div className="ef-chip"><small>Phòng ban</small><strong>{selectedEmployee?.department_name || '--'}</strong></div>
+                <div className="ef-chip"><small>Chức vụ</small><strong>{selectedEmployee?.position_name || '--'}</strong></div>
+                <div className="ef-chip"><small>Cửa hàng</small><strong>{selectedEmployee?.store_name || 'Không gắn cửa hàng'}</strong></div>
+              </div>
+              <div className="ef-org-actions">
+                <span>Phòng ban, chức vụ, cửa hàng và lương chỉ thay đổi qua đề xuất để có số quyết định, phụ lục hợp đồng và lịch sử.</span>
+                {canProposeChange && selectedEmployee && (
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => openModal('promote', selectedEmployee)}>
+                    {Icons.trendingUp} Lập đề xuất thăng chức / điều chuyển
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : orgCatalogError ? (
+            <div className="alert alert-error" style={{ margin: 0 }}>{orgCatalogError}</div>
+          ) : !orgCatalog ? (
+            <div className="pr-empty">Đang tải danh mục phòng ban và chức vụ...</div>
+          ) : (
+            <div className="ef-org">
+              <DepartmentPositionPicker
+                departments={orgCatalog.departments} positions={orgCatalog.positions}
+                departmentId={formData.department_id ?? ''} positionId={formData.position_id ?? ''}
+                disabled={formLoading} onDepartmentChange={pickDepartment} onPositionChange={pickPosition}
+              />
+              <div className="pr-step" data-disabled={!formData.position_id} data-done={Boolean(formData.position_id) && (!isStoreRole || Boolean(formData.store_id))}>
+                <div className="pr-step-title"><span className="pr-step-no">3</span>Cửa hàng {isStoreRole && req}</div>
+                {!formData.position_id ? (
+                  <div className="pr-empty">Chọn chức vụ trước: chức vụ khối cửa hàng cần chọn cửa hàng, khối văn phòng thì không.</div>
+                ) : isStoreRole ? (
+                  <select className="form-select" value={formData.store_id || ''}
+                    onChange={(e) => handleInputChange('store_id', e.target.value ? Number(e.target.value) : undefined)}>
+                    <option value="">-- Chọn cửa hàng --</option>
+                    {lookups?.stores?.map(store => (
+                      <option key={store.store_id} value={store.store_id}>{store.store_name} ({store.district})</option>
+                    ))}
+                  </select>
+                ) : (
+                  <div className="pr-note info">Chức vụ khối văn phòng không gắn với cửa hàng nào.</div>
+                )}
+              </div>
+              <div className="pr-step" data-disabled={!formData.position_id}>
+                <div className="pr-step-title"><span className="pr-step-no">4</span>Lương cơ bản hợp đồng đầu tiên (VNĐ) {req}</div>
+                <input type="number" className="form-input" min={0} step={100000} value={formData.basic_salary ?? ''}
+                  disabled={!formData.position_id}
+                  onChange={(e) => handleInputChange('basic_salary', e.target.value === '' ? undefined : Number(e.target.value))} />
+                {formData.basic_salary != null && <small className="pr-field-hint">= {formatCurrency(formData.basic_salary)}</small>}
+                {salaryRange && <small className="pr-field-hint">Khung lương chức vụ: {salaryRange}</small>}
+                <span className="ef-contract-note">Hệ thống tự tạo hợp đồng nháp (thời hạn 1 năm) với mức lương này để HR rà soát và kích hoạt.</span>
+              </div>
+            </div>
+          )}
+        </section>
 
-        <div className="form-group">
-          <label className="form-label">Email công ty</label>
-          <input
-            type="email"
-            className="form-input"
-            value={formData.company_email || ''}
-            onChange={(e) => handleInputChange('company_email', e.target.value)}
-            placeholder="nv.so@techzone.vn"
-          />
-        </div>
+        <section className="ef-section">
+          <h4 className="ef-section-title">{Icons.clipboardList} Hồ sơ công việc</h4>
+          <div className="ef-grid">
+            <div className="form-group">
+              <label className="form-label">Trình độ {req}</label>
+              <select className="form-select" value={formData.education_level_id || ''}
+                onChange={(e) => handleInputChange('education_level_id', e.target.value ? Number(e.target.value) : undefined)}>
+                <option value="">-- Chọn trình độ --</option>
+                {lookups?.education_levels?.map(edu => (
+                  <option key={edu.education_level_id} value={edu.education_level_id}>{edu.level_name}</option>
+                ))}
+              </select>
+            </div>
+            <div className="form-group">
+              <label className="form-label">Ngày vào làm {req}</label>
+              <input type="date" className="form-input" value={formData.join_date || ''}
+                onChange={(e) => handleInputChange('join_date', e.target.value)} />
+            </div>
+            <div className="form-group">
+              <label className="form-label">Trạng thái</label>
+              <select className="form-select" value={formData.employment_status || 'PROBATION'}
+                onChange={(e) => handleInputChange('employment_status', e.target.value)}
+                disabled={isEdit && ['RESIGNED', 'TERMINATED'].includes(selectedEmployee?.employment_status || '')}>
+                <option value="PROBATION">Thử việc</option>
+                <option value="ACTIVE">Đang làm việc</option>
+                {isEdit && <>
+                  <option value="ON_LEAVE">Nghỉ thai sản</option>
+                  {/* Thôi việc đi qua quy trình nghỉ việc; chỉ hiển thị khi hồ sơ đã ở trạng thái này */}
+                  <option value="RESIGNED" disabled>Đã nghỉ việc</option>
+                  <option value="TERMINATED" disabled>Chấm dứt</option>
+                </>}
+              </select>
+            </div>
+          </div>
+          <div className="form-group">
+            <label className="form-label">Email công ty {req}</label>
+            <input type="email" className="form-input" value={formData.company_email || ''}
+              onChange={(e) => handleInputChange('company_email', e.target.value)} placeholder="nv.so@techzone.vn" />
+          </div>
+        </section>
 
-        {renderAddressFields('permanent_address', 'Địa chỉ thường trú', false)}
-
-        {renderAddressFields('current_address', 'Địa chỉ hiện tại', true)}
-
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '12px' }}>
-          <div className="form-group">
-            <label className="form-label">Cửa hàng</label>
-            <select
-              className="form-select"
-              value={formData.store_id || ''}
-              onChange={(e) => handleInputChange('store_id', e.target.value ? Number(e.target.value) : undefined)}
-              disabled={isEdit}
-            >
-              <option value="">-- Chọn cửa hàng --</option>
-              {lookups?.stores?.map(store => (
-                <option key={store.store_id} value={store.store_id}>
-                  {store.store_name} ({store.district})
-                </option>
-              ))}
-            </select>
+        <section className="ef-section">
+          <h4 className="ef-section-title">{Icons.wallet} Tài khoản ngân hàng</h4>
+          <div className="ef-grid">
+            <div className="form-group">
+              <label className="form-label">Ngân hàng</label>
+              <input type="text" className="form-input" value={formData.bank_name || ''}
+                onChange={(e) => handleInputChange('bank_name', e.target.value)} placeholder="Vietcombank" />
+            </div>
+            <div className="form-group">
+              <label className="form-label">Số tài khoản</label>
+              <input type="text" className="form-input" value={formData.bank_account_number || ''}
+                onChange={(e) => handleInputChange('bank_account_number', e.target.value)} placeholder="1234567890" />
+            </div>
           </div>
-          <div className="form-group">
-            <label className="form-label">Phòng ban</label>
-            <select
-              className="form-select"
-              value={formData.department_id || ''}
-              onChange={(e) => handleInputChange('department_id', e.target.value ? Number(e.target.value) : undefined)}
-              disabled={isEdit}
-            >
-              <option value="">-- Chọn phòng ban --</option>
-              {lookups?.departments?.filter(d => isEdit || canAssignBoard || d.department_code !== 'BGD').map(dept => (
-                <option key={dept.department_id} value={dept.department_id}>
-                  {dept.department_name}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="form-group">
-            <label className="form-label">Chức vụ</label>
-            <select
-              className="form-select"
-              value={formData.position_id || ''}
-              onChange={(e) => handleInputChange('position_id', e.target.value ? Number(e.target.value) : undefined)}
-              disabled={isEdit}
-            >
-              <option value="">-- Chọn chức vụ --</option>
-              {lookups?.positions?.filter(p => isEdit || canAssignBoard || p.position_code !== 'DIRECTOR').map(pos => (
-                <option key={pos.position_id} value={pos.position_id}>
-                  {pos.position_name}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-        {isEdit && (
-          <p style={{ margin: '-4px 0 12px', fontSize: '12px', color: 'var(--text-secondary)' }}>
-            Cửa hàng, phòng ban, chức vụ chỉ thay đổi qua "Thăng chức / Điều chuyển" để có số quyết định và lịch sử.
-          </p>
-        )}
-
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '12px' }}>
-          <div className="form-group">
-            <label className="form-label">Trình độ</label>
-            <select
-              className="form-select"
-              value={formData.education_level_id || ''}
-              onChange={(e) => handleInputChange('education_level_id', e.target.value ? Number(e.target.value) : undefined)}
-            >
-              <option value="">-- Chọn trình độ --</option>
-              {lookups?.education_levels?.map(edu => (
-                <option key={edu.education_level_id} value={edu.education_level_id}>
-                  {edu.level_name}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="form-group">
-            <label className="form-label">Ngày vào làm</label>
-            <input
-              type="date"
-              className="form-input"
-              value={formData.join_date || ''}
-              onChange={(e) => handleInputChange('join_date', e.target.value)}
-            />
-          </div>
-          <div className="form-group">
-            <label className="form-label">Trạng thái</label>
-            <select
-              className="form-select"
-              value={formData.employment_status || 'PROBATION'}
-              onChange={(e) => handleInputChange('employment_status', e.target.value)}
-              disabled={isEdit && ['RESIGNED', 'TERMINATED'].includes(selectedEmployee?.employment_status || '')}
-            >
-              <option value="PROBATION">Thử việc</option>
-              <option value="ACTIVE">Đang làm việc</option>
-              {isEdit && <>
-                <option value="ON_LEAVE">Nghỉ thai sản</option>
-                {/* Thôi việc đi qua quy trình nghỉ việc; chỉ hiển thị khi hồ sơ đã ở trạng thái này */}
-                <option value="RESIGNED" disabled>Đã nghỉ việc</option>
-                <option value="TERMINATED" disabled>Chấm dứt</option>
-              </>}
-            </select>
-          </div>
-        </div>
-
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-          <div className="form-group">
-            <label className="form-label">Ngân hàng</label>
-            <input
-              type="text"
-              className="form-input"
-              value={formData.bank_name || ''}
-              onChange={(e) => handleInputChange('bank_name', e.target.value)}
-              placeholder="Vietcombank"
-            />
-          </div>
-          <div className="form-group">
-            <label className="form-label">Số tài khoản</label>
-            <input
-              type="text"
-              className="form-input"
-              value={formData.bank_account_number || ''}
-              onChange={(e) => handleInputChange('bank_account_number', e.target.value)}
-              placeholder="1234567890"
-            />
-          </div>
-        </div>
+        </section>
 
         <div className="modal-footer">
           <button className="btn btn-secondary" onClick={closeModal}>
@@ -1115,7 +1044,7 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
             onClick={isEdit ? handleSubmitEdit : handleSubmitAdd}
             disabled={formLoading}
           >
-            {isEdit ? 'Tiếp tục' : 'Tiếp tục'}
+            Tiếp tục
           </button>
         </div>
       </div>
@@ -1126,109 +1055,22 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
     if (!selectedEmployee) return null
 
     return (
-      <div className="modal-body">
-        <div className="alert alert-info">
-          <strong>Nhân viên:</strong> {selectedEmployee.full_name} ({selectedEmployee.employee_code})<br/>
-          <strong>Chức vụ hiện tại:</strong> {selectedEmployee.position_name}<br/>
-          <strong>Cửa hàng:</strong> {selectedEmployee.store_name}
-        </div>
-
-        {selectedEmployee.employment_status === 'PROBATION' && (
-          <div className="alert alert-warning">
-            Nhân viên đang thử việc: chỉ được điều chuyển cửa hàng / phòng ban, không đổi chức vụ.
-          </div>
-        )}
-
-        {formError && (
-          <div className="alert alert-error">
-            {formError}
-          </div>
-        )}
-
-        <div className="form-group">
-          <label className="form-label">Chức vụ mới <span style={{ color: 'red' }}>*</span></label>
-          <select
-            className="form-select"
-            value={promotionData.new_position_id || ''}
-            onChange={(e) => handlePromotionChange('new_position_id', e.target.value ? Number(e.target.value) : undefined)}
-          >
-            <option value="">-- Chọn chức vụ mới --</option>
-            {lookups?.positions?.filter(p => canAssignBoard || p.position_code !== 'DIRECTOR' || p.position_id === selectedEmployee.position_id).map(pos => (
-              <option key={pos.position_id} value={pos.position_id}>
-                {pos.position_name}{pos.position_id === selectedEmployee.position_id ? ' (hiện tại)' : ''}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="form-group">
-          <label className="form-label">Phòng ban mới (nếu điều chuyển)</label>
-          <select
-            className="form-select"
-            value={promotionData.new_department_id || ''}
-            onChange={(e) => handlePromotionChange('new_department_id', e.target.value ? Number(e.target.value) : undefined)}
-          >
-            {lookups?.departments?.filter(d => canAssignBoard || d.department_code !== 'BGD' || d.department_id === selectedEmployee.department_id).map(dept => (
-              <option key={dept.department_id} value={dept.department_id}>
-                {dept.department_name}{dept.department_id === selectedEmployee.department_id ? ' (hiện tại)' : ''}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="form-group">
-          <label className="form-label">Cửa hàng mới (nếu điều chuyển)</label>
-          <select
-            className="form-select"
-            value={promotionData.new_store_id || ''}
-            onChange={(e) => handlePromotionChange('new_store_id', e.target.value ? Number(e.target.value) : undefined)}
-          >
-            <option value="">-- Giữ nguyên cửa hàng --</option>
-            {lookups?.stores?.filter(s => s.store_id !== selectedEmployee.store_id).map(store => (
-              <option key={store.store_id} value={store.store_id}>
-                {store.store_name} ({store.district})
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="form-group">
-          <label className="form-label">Số quyết định <span style={{ color: 'red' }}>*</span></label>
-          <input
-            type="text"
-            className="form-input"
-            value={promotionData.decision_number}
-            onChange={(e) => handlePromotionChange('decision_number', e.target.value)}
-            placeholder="VD: QĐ-NS-2026-015 (không trùng quyết định đã dùng)"
-            maxLength={50}
-          />
-        </div>
-
-        <div className="form-group">
-          <label className="form-label">Lý do <span style={{ color: 'red' }}>*</span></label>
-          <textarea
-            className="form-input"
-            style={{ minHeight: '80px', resize: 'vertical' }}
-            maxLength={255}
-            value={promotionData.reason}
-            onChange={(e) => handlePromotionChange('reason', e.target.value)}
-            placeholder="Thăng cấp chức vụ theo năng lực"
-          />
-        </div>
-
-        <div className="modal-footer">
-          <button className="btn btn-secondary" onClick={closeModal}>
-            Hủy bỏ
-          </button>
-          <button
-            className="btn btn-primary"
-            onClick={handleSubmitPromote}
-            disabled={formLoading}
-          >
-            Tiếp tục
-          </button>
-        </div>
-      </div>
+      <PromotionRequestForm
+        employee={selectedEmployee}
+        lookups={lookups}
+        canAssignBoard={canAssignBoard}
+        onCancel={closeModal}
+        onSubmitted={(result) => {
+          closeModal()
+          fetchEmployees()
+          showToast(
+            'success',
+            result.auto_approved
+              ? 'Đã gửi đề xuất và lập phụ lục hợp đồng. Vào "Đề xuất thăng chức" để in, ký và kích hoạt phụ lục.'
+              : 'Đã gửi đề xuất, chờ Giám đốc duyệt.'
+          )
+        }}
+      />
     )
   }
 
@@ -1289,7 +1131,7 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
       case 'promote':
         return {
           icon: <span className="modal-title-icon icon-promote">{Icons.trendingUp}</span>,
-          title: `Thăng chức / Điều chuyển: ${selectedEmployee?.full_name || ''}`
+          title: `Đề xuất thăng chức / điều chuyển: ${selectedEmployee?.full_name || ''}`
         }
       case 'contract':
         return {
@@ -1377,7 +1219,7 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
               <span className="action-icon icon-contract">{Icons.fileText}</span>
               <span>Xem hợp đồng</span>
             </button>
-            {emp.employee_id !== user?.employee_id && ['ACTIVE', 'PROBATION'].includes(emp.employment_status || '') && (
+            {emp.employee_id !== user?.employee_id && ['ACTIVE', 'PROBATION', 'ON_LEAVE'].includes(emp.employment_status || '') && (
               <button
                 className="action-dropdown-item"
                 onClick={() => {
@@ -1387,7 +1229,7 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
                 }}
               >
                 <span className="action-icon icon-promote">{Icons.trendingUp}</span>
-                <span>Thăng chức / Điều chuyển</span>
+                <span>Đề xuất thăng chức / điều chuyển</span>
               </button>
             )}
             <div className="action-dropdown-divider"></div>
@@ -1657,7 +1499,7 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
       {/* Main Modal */}
       {showModal && (
         <div className="modal-overlay" onClick={(e) => e.target === e.currentTarget && closeModal()}>
-          <div className="modal" style={{ maxWidth: modalMode === 'view' ? '700px' : '600px' }}>
+          <div className="modal" style={{ maxWidth: modalMode === 'promote' ? '1000px' : (modalMode === 'add' || modalMode === 'edit') ? '900px' : modalMode === 'view' ? '700px' : '600px' }}>
             <div className="modal-header">
               <h3 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                 {getModalHeader().icon}

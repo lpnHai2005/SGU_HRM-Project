@@ -1,0 +1,25 @@
+/* Form thêm / sửa nhân viên: chia khối rõ ràng, phần vị trí công việc chọn theo từng bước */
+.ef-form { display: flex; flex-direction: column; gap: 14px; padding-top: 16px; }
+.ef-section { border: 1px solid var(--border-default); border-radius: var(--radius-md); background: var(--surface-card); padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
+.ef-section-title { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--text-primary); }
+.ef-section-title svg { width: 16px; height: 16px; color: var(--brand-primary); }
+.ef-section-sub { font-size: 12px; color: var(--text-tertiary); margin-top: -6px; }
+.ef-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+.ef-grid .form-group, .ef-section .form-group { margin: 0; }
+.ef-req { color: var(--status-error); }
+
+.ef-seg { display: inline-flex; border: 1px solid var(--border-default); border-radius: var(--radius-md); overflow: hidden; width: 100%; }
+.ef-seg button { flex: 1; padding: 8px 10px; border: 0; background: var(--surface-card); color: var(--text-secondary); cursor: pointer; font: inherit; font-size: 13px; }
+.ef-seg button + button { border-left: 1px solid var(--border-default); }
+.ef-seg button[aria-pressed="true"] { background: var(--status-info-bg); color: var(--brand-primary); font-weight: 600; }
+
+.ef-org { display: flex; flex-direction: column; gap: 14px; }
+.ef-current { display: flex; flex-wrap: wrap; gap: 8px; }
+.ef-chip { display: inline-flex; flex-direction: column; gap: 1px; padding: 8px 12px; border: 1px solid var(--border-default); border-radius: var(--radius-md); background: var(--surface-subtle); min-width: 150px; }
+.ef-chip small { font-size: 11px; color: var(--text-tertiary); }
+.ef-chip strong { font-size: 13px; color: var(--text-primary); font-weight: 600; }
+.ef-org-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12.5px; color: var(--text-secondary); }
+.ef-contract-note { font-size: 12px; color: var(--text-tertiary); }
+
+/* Thông báo lỗi luôn nhìn thấy dù đang cuộn xuống cuối form */
+.ef-form > .alert-error { position: sticky; top: 0; z-index: 3; background-color: var(--surface-card); background-image: linear-gradient(var(--status-error-bg), var(--status-error-bg)); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12); }
