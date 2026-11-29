@@ -65,6 +65,8 @@ export interface ReportsPageProps {
 // Phạm vi dự án HRM: Cơ cấu nhân sự, Quỹ lương, Chấm công và Bảng Ma trận Thống kê Quý/Năm
 type ReportTab = 'demographics' | 'payroll' | 'attendance' | 'matrix'
 
+const reportLegendLabel = (label: string) => <span style={{ color: 'var(--text-secondary)' }}>{label}</span>
+
 // 1. Bộ lọc cho Biểu đồ Thâm niên công tác ("Thâm niên gắn bó với TechZone")
 const SENIORITY_FILTER_FIELDS: SearchFieldConfig[] = [
   { key: 'seniority_years', label: 'Số năm công tác', type: 'number', placeholder: 'vd: 2' },
@@ -190,7 +192,7 @@ const PAYROLL_DRILLDOWN_COLUMNS: DrilldownColumn[] = [
     title: 'Tổng Gross',
     align: 'right',
     render: (r: any) => (
-      <span style={{ fontFamily: 'monospace', fontWeight: 600, color: CHART_COLORS.primary }}>
+      <span style={{ fontFamily: 'monospace', fontWeight: 600, color: 'var(--reports-info-text)' }}>
         {formatFullCurrency(r.gross_income || 0)}
       </span>
     ),
@@ -200,7 +202,7 @@ const PAYROLL_DRILLDOWN_COLUMNS: DrilldownColumn[] = [
     title: 'Thực lĩnh Net',
     align: 'right',
     render: (r: any) => (
-      <span style={{ fontFamily: 'monospace', fontWeight: 800, color: CHART_COLORS.success }}>
+      <span style={{ fontFamily: 'monospace', fontWeight: 800, color: 'var(--reports-success-text)' }}>
         {formatFullCurrency(r.net_salary || 0)}
       </span>
     ),
@@ -299,7 +301,7 @@ const MONTHLY_STATUS_DRILLDOWN_COLUMNS: DrilldownColumn[] = [
     title: 'Lương HĐ',
     align: 'right',
     render: (r: any) => (
-      <span style={{ fontFamily: 'monospace', fontWeight: 600, color: CHART_COLORS.primary }}>
+      <span style={{ fontFamily: 'monospace', fontWeight: 600, color: 'var(--reports-info-text)' }}>
         {r.basic_salary ? formatFullCurrency(r.basic_salary) : '—'}
       </span>
     ),
@@ -319,88 +321,16 @@ function triggerBlobDownload(blob: Blob, filename: string) {
   }, 500)
 }
 
-// ==============================================================================
-// BỘ NHỚ ĐỆM CLIENT (SWR - Stale While Revalidate) VÀ PREFETCHING TRUNG TÂM BÁO CÁO
-// Giúp chuyển trang http://localhost:3000/reports tức thì (0ms) thay vì phải đợi API
-// ==============================================================================
-export interface ReportsCachePayload {
-  dashboardStats?: any;
-  monthlyStatus?: HRStatusReportData[];
-  monthlyStatusFull?: any;
-  demographics?: DemographicsReportData | null;
-  headcountTrend?: HeadcountTrendPoint[];
-  payrollTrend?: PayrollTrendPoint[];
-  payrollFund?: any;
-  attendanceSummary?: AttendanceSummaryData | null;
-  leaveSummary?: LeaveSummaryData | null;
-  salesReport?: SalesPerformanceReportData | null;
-  payrolls?: any[];
-  timestamp: number;
-}
-
-export const reportsPageDataCache = new Map<string, ReportsCachePayload>();
-
-// Tải trước dữ liệu báo cáo (Prefetch khi hover vào menu hoặc khi app idle)
-export const prefetchReportsOverview = async (targetPeriod?: string, targetStoreId?: number) => {
-  const now = new Date()
-  const period = targetPeriod || `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
-  const cacheKey = `${period}_${targetStoreId || 'all'}`
-  const existing = reportsPageDataCache.get(cacheKey)
-  // Nếu đã có cache còn mới trong vòng 2 phút thì không cần fetch lại
-  if (existing && Date.now() - existing.timestamp < 120_000) {
-    return existing
-  }
-
-  try {
-    const [
-      statsRes,
-      monthlyStatusRes,
-      demographicsRes,
-      headcountTrendRes,
-    ] = await Promise.allSettled([
-      reportApi.getDashboardStats(period, targetStoreId),
-      reportApi.getMonthlyStatus(period, targetStoreId),
-      reportApi.getDemographics(targetStoreId, false),
-      reportApi.getHeadcountTrend(6),
-    ])
-
-    const partialData: Partial<ReportsCachePayload> = {
-      timestamp: Date.now()
-    }
-
-    if (statsRes.status === 'fulfilled') partialData.dashboardStats = statsRes.value
-    if (monthlyStatusRes.status === 'fulfilled') {
-      const val = monthlyStatusRes.value
-      partialData.monthlyStatusFull = val
-      partialData.monthlyStatus = Array.isArray(val) ? val : Array.isArray(val?.by_store) ? val.by_store : []
-    }
-    if (demographicsRes.status === 'fulfilled' && demographicsRes.value) {
-      const d = demographicsRes.value
-      partialData.demographics = {
-        ...d,
-        education: d.education || d.education_distribution || [],
-        salary_range: d.salary_range || d.salary_distribution || [],
-        seniority: d.seniority || d.seniority_distribution || [],
-        gender: d.gender || [],
-        age_group: d.age_group || []
-      }
-    }
-    if (headcountTrendRes.status === 'fulfilled') {
-      const list = headcountTrendRes.value || []
-      partialData.headcountTrend = list.map((pt: any) => ({
-        ...pt,
-        month: pt.month || pt.period || '',
-        hired: pt.hired ?? pt.new_hires ?? 0,
-        resigned: pt.resigned ?? 0,
-        active_total: pt.active_total ?? pt.active_count ?? 0
-      }))
-    }
-
-    const currentCached = reportsPageDataCache.get(cacheKey) || { timestamp: Date.now() }
-    reportsPageDataCache.set(cacheKey, { ...currentCached, ...partialData })
-  } catch (err) {
-    // Không ném lỗi ra ngoài khi prefetch ngầm
-  }
+interface ReportsData {
+  dashboardStats: any
+  monthlyStatusFull: any
+  demographics: DemographicsReportData | null
+  headcountTrend: HeadcountTrendPoint[]
+  payrollTrend: PayrollTrendPoint[]
+  payrollFund: any
+  attendanceSummary: AttendanceSummaryData | null
+  leaveSummary: LeaveSummaryData | null
+  salesReport: SalesPerformanceReportData | null
 }
 
 export function ReportsPage({ user }: ReportsPageProps) {
@@ -412,7 +342,6 @@ export function ReportsPage({ user }: ReportsPageProps) {
   })
   const [stores, setStores] = useState<any[]>([])
   const [selectedStoreId, setSelectedStoreId] = useState<number | undefined>(undefined)
-  const [isLoading, setIsLoading] = useState<boolean>(true)
   const [isExportingExcel, setIsExportingExcel] = useState<boolean>(false)
   const [isPrintModalOpen, setIsPrintModalOpen] = useState<boolean>(false)
 
@@ -729,264 +658,163 @@ export function ReportsPage({ user }: ReportsPageProps) {
   const [drilldownConfig, setDrilldownConfig] = useState<any>({ isOpen: false, title: '', columns: [], data: [] })
 
   // Dữ liệu cho các tabs
-  const [dashboardStats, setDashboardStats] = useState<any>(null)
-  const [monthlyStatus, setMonthlyStatus] = useState<HRStatusReportData[]>([])
-  const [monthlyStatusFull, setMonthlyStatusFull] = useState<any>(null)
-  const [demographics, setDemographics] = useState<DemographicsReportData | null>(null)
-  const [headcountTrend, setHeadcountTrend] = useState<HeadcountTrendPoint[]>([])
-  const [payrollTrend, setPayrollTrend] = useState<PayrollTrendPoint[]>([])
-  const [payrollFund, setPayrollFund] = useState<any>(null)
-  const [attendanceSummary, setAttendanceSummary] = useState<AttendanceSummaryData | null>(null)
-  const [leaveSummary, setLeaveSummary] = useState<LeaveSummaryData | null>(null)
-  const [salesReport, setSalesReport] = useState<SalesPerformanceReportData | null>(null)
+  const scope = useMemo(() => ({ values: {} as Partial<ReportsData> }),
+    [period, selectedStoreId, user?.user_id])
+  const [loaded, setLoaded] = useState<{ scope: typeof scope; values: Partial<ReportsData> }>()
+  const values = loaded?.scope === scope ? loaded.values : {}
+  const {
+    dashboardStats, monthlyStatusFull, demographics = null, headcountTrend = [],
+    payrollTrend = [], payrollFund, attendanceSummary, leaveSummary = null, salesReport = null,
+  } = values
+  const monthlyStatus: HRStatusReportData[] = Array.isArray(monthlyStatusFull)
+    ? monthlyStatusFull
+    : monthlyStatusFull?.by_store || []
+  const isLoading = activeTab === 'demographics' ? !('monthlyStatusFull' in values)
+    : activeTab === 'payroll' ? !('payrollTrend' in values) || !('payrollFund' in values)
+    : activeTab === 'attendance' ? !('leaveSummary' in values) || !('attendanceSummary' in values)
+    : false
+  const printLoading = isPrintModalOpen && [
+    'dashboardStats', 'monthlyStatusFull', 'demographics', 'payrollFund',
+    'attendanceSummary', 'leaveSummary', 'salesReport',
+  ].some(key => !(key in values))
 
-  // Tải danh sách cửa hàng một lần
   useEffect(() => {
     storeApi.getAll()
-      .then((data: any[]) => setStores(data || []))
-      .catch((err: any) => console.warn('Không thể tải danh sách cửa hàng:', err))
+      .then(data => setStores(data || []))
+      .catch(err => console.warn('Không thể tải danh sách cửa hàng:', err))
   }, [])
 
-  // Tải dữ liệu báo cáo khi thay đổi Period hoặc StoreId (Tối ưu phân tầng & SWR Cache)
   useEffect(() => {
-    let isCancelled = false
-    const cacheKey = `${period}_${selectedStoreId || 'all'}`
-    const cached = reportsPageDataCache.get(cacheKey)
-
-    // Nếu đã có cache: load dữ liệu ngay lập tức (0ms) và không bật spinner chặn màn hình
-    if (cached) {
-      if (cached.dashboardStats) setDashboardStats(cached.dashboardStats)
-      if (cached.monthlyStatus) setMonthlyStatus(cached.monthlyStatus)
-      if (cached.monthlyStatusFull) setMonthlyStatusFull(cached.monthlyStatusFull)
-      if (cached.demographics) setDemographics(cached.demographics)
-      if (cached.headcountTrend) setHeadcountTrend(cached.headcountTrend)
-      if (cached.payrollTrend) setPayrollTrend(cached.payrollTrend)
-      if (cached.payrollFund) setPayrollFund(cached.payrollFund)
-      if (cached.attendanceSummary) setAttendanceSummary(cached.attendanceSummary)
-      if (cached.leaveSummary) setLeaveSummary(cached.leaveSummary)
-      if (cached.salesReport) setSalesReport(cached.salesReport)
-      if (cached.payrolls) payrollsCacheRef.current[cacheKey] = cached.payrolls
-      setIsLoading(false)
-    } else {
-      setIsLoading(true)
+    let live = true
+    const load = async <K extends keyof ReportsData>(
+      key: K, fetchData: () => Promise<ReportsData[K]>, fallback: ReportsData[K],
+    ) => {
+      if (key in scope.values) return
+      let value: ReportsData[K]
+      try {
+        value = await fetchData()
+      } catch (error) {
+        console.error('Lỗi khi tải dữ liệu báo cáo:', key, error)
+        value = fallback
+      }
+      if (!live) return
+      scope.values[key] = value
+      setLoaded({ scope, values: { ...scope.values } })
     }
 
-    const fetchAllReportData = async () => {
-      try {
-        // GIAI ĐOẠN 1: Tải nhanh các chỉ số và dữ liệu Tab 1 (Demographics) để hiển thị ngay cho người dùng
-        const [
-          statsRes,
-          monthlyStatusRes,
-          demographicsRes,
-          headcountTrendRes,
-        ] = await Promise.allSettled([
-          reportApi.getDashboardStats(period, selectedStoreId),
-          reportApi.getMonthlyStatus(period, selectedStoreId),
-          reportApi.getDemographics(selectedStoreId, false),
-          reportApi.getHeadcountTrend(6),
-        ])
-
-        if (isCancelled) return
-
-        let newStats = cached?.dashboardStats
-        let newMonthlyStatus = cached?.monthlyStatus || []
-        let newMonthlyStatusFull = cached?.monthlyStatusFull
-        let newDemo = cached?.demographics || null
-        let newHeadcount = cached?.headcountTrend || []
-
-        if (statsRes.status === 'fulfilled') {
-          newStats = statsRes.value
-          setDashboardStats(newStats)
-        }
-        if (monthlyStatusRes.status === 'fulfilled') {
-          const val = monthlyStatusRes.value
-          newMonthlyStatusFull = val
-          setMonthlyStatusFull(val)
-          if (Array.isArray(val)) {
-            newMonthlyStatus = val
-            setMonthlyStatus(val)
-          } else if (Array.isArray(val?.by_store)) {
-            newMonthlyStatus = val.by_store
-            setMonthlyStatus(val.by_store)
-          } else {
-            newMonthlyStatus = []
-            setMonthlyStatus([])
-          }
-        }
-        if (demographicsRes.status === 'fulfilled') {
-          const d = demographicsRes.value
-          if (d) {
-            newDemo = {
-              ...d,
-              education: d.education || d.education_distribution || [],
-              salary_range: d.salary_range || d.salary_distribution || [],
-              seniority: d.seniority || d.seniority_distribution || [],
-              gender: d.gender || [],
-              age_group: d.age_group || []
-            }
-            setDemographics(newDemo)
-          }
-        }
-        if (headcountTrendRes.status === 'fulfilled') {
-          const list = headcountTrendRes.value || []
-          newHeadcount = list.map((pt: any) => ({
-            ...pt,
-            month: pt.month || pt.period || '',
-            hired: pt.hired ?? pt.new_hires ?? 0,
-            resigned: pt.resigned ?? 0,
-            active_total: pt.active_total ?? pt.active_count ?? 0
+    const loadReports = async () => {
+      const primary = load('monthlyStatusFull', () => reportApi.getMonthlyStatus(period, selectedStoreId), null)
+      if (activeTab === 'demographics' || isPrintModalOpen) {
+        void load('demographics', async () => {
+          const data = await reportApi.getDemographics(selectedStoreId, false)
+          return data ? {
+            ...data,
+            education: data.education || data.education_distribution || [],
+            salary_range: data.salary_range || data.salary_distribution || [],
+            seniority: data.seniority || data.seniority_distribution || [],
+            gender: data.gender || [], age_group: data.age_group || [],
+          } : null
+        }, null)
+        void load('dashboardStats', () => reportApi.getDashboardStats(period, selectedStoreId), null)
+      }
+      if (activeTab === 'demographics') {
+        void load('headcountTrend', async () => {
+          const data = await reportApi.getHeadcountTrend(6)
+          return (data || []).map((point: any) => ({
+            ...point, month: point.month || point.period || '',
+            hired: point.hired ?? point.new_hires ?? 0, resigned: point.resigned ?? 0,
+            active_total: point.active_total ?? point.active_count ?? 0,
           }))
-          setHeadcountTrend(newHeadcount)
-        }
+        }, [])
+        await primary
+        if (!live) return
+      }
 
-        // Mở màn hình ngay lập tức sau Giai đoạn 1 (không cần chờ Payroll hay Chấm công)!
-        if (!isCancelled) {
-          setIsLoading(false)
-        }
-
-        // GIAI ĐOẠN 2: Tải ngầm các Tab còn lại (Quỹ lương, Chấm công, Nghỉ phép, Doanh số)
-        const [
-          payrollTrendRes,
-          payrollFundRes,
-          attendanceRes,
-          leaveRes,
-          salesRes,
-          payrollsRes,
-        ] = await Promise.allSettled([
-          reportApi.getPayrollTrend(6),
-          reportApi.getPayrollFund(period, selectedStoreId),
-          reportApi.getAttendanceSummary(period, selectedStoreId),
-          reportApi.getLeaveSummary(period, selectedStoreId),
-          reportApi.getSalesPerformance({ period, store_id: selectedStoreId }),
-          payrollApi.getAll({ period, store_id: selectedStoreId }),
-        ])
-
-        if (isCancelled) return
-
-        let newPayrollTrend = cached?.payrollTrend || []
-        let newPayrollFund = cached?.payrollFund || null
-        let newAtt = cached?.attendanceSummary || null
-        let newLeave = cached?.leaveSummary || null
-        let newSales = cached?.salesReport || null
-        let newPayrolls = cached?.payrolls || []
-
-        if (payrollTrendRes.status === 'fulfilled') {
-          const list = payrollTrendRes.value || []
-          newPayrollTrend = list.map((pt: any) => ({
-            ...pt,
-            period: pt.period || pt.salary_period || '',
-            employee_count: pt.employee_count ?? 0,
-            gross_total: pt.gross_total ?? pt.total_gross ?? 0,
-            net_total: pt.net_total ?? pt.total_net ?? 0,
-            insurance_total: pt.insurance_total ?? pt.total_insurance ?? 0,
-            bonus_total: pt.bonus_total ?? pt.total_bonuses ?? 0
+      // Both reports also supply the cards above every tab.
+      void load('payrollFund', async () => {
+        const data = await reportApi.getPayrollFund(period, selectedStoreId)
+        return data ? {
+          ...data,
+          total_net_salary: data.total_net_salary ?? data.company_totals?.total_net_fund ?? 0,
+          total_gross_income: data.total_gross_income ?? data.company_totals?.total_gross_fund ?? 0,
+          total_insurance_deducted: data.total_insurance_deducted ?? data.company_totals?.total_insurance ?? 0,
+        } : null
+      }, null)
+      void load('attendanceSummary', async () => {
+        const data = await reportApi.getAttendanceSummary(period, selectedStoreId)
+        return data ? {
+          ...data, on_time_rate: data.on_time_rate ?? data.ontime_rate ?? 100,
+          total_working_hours: data.total_working_hours ?? 0,
+          total_ot_hours: data.total_ot_hours ?? 0,
+          by_status: data.by_status || data.status_distribution || [],
+        } : null
+      }, null)
+      if (activeTab === 'payroll') {
+        void load('payrollTrend', async () => {
+          const rows = await reportApi.getPayrollTrend(6)
+          return (rows || []).map((point: any) => ({
+            ...point, period: point.period || point.salary_period || '',
+            employee_count: point.employee_count ?? 0,
+            gross_total: point.gross_total ?? point.total_gross ?? 0,
+            net_total: point.net_total ?? point.total_net ?? 0,
+            insurance_total: point.insurance_total ?? point.total_insurance ?? 0,
+            bonus_total: point.bonus_total ?? point.total_bonuses ?? 0,
           }))
-          setPayrollTrend(newPayrollTrend)
-        }
-        if (payrollFundRes.status === 'fulfilled') {
-          const pf = payrollFundRes.value
-          newPayrollFund = pf ? {
-            ...pf,
-            total_net_salary: pf.total_net_salary ?? pf.company_totals?.total_net_fund ?? 0,
-            total_gross_income: pf.total_gross_income ?? pf.company_totals?.total_gross_fund ?? 0,
-            total_insurance_deducted: pf.total_insurance_deducted ?? pf.company_totals?.total_insurance_fund ?? 0
+        }, [])
+      }
+      if (activeTab === 'attendance' || isPrintModalOpen) {
+        void load('leaveSummary', async () => {
+          const data = await reportApi.getLeaveSummary(period, selectedStoreId)
+          return data ? {
+            ...data,
+            by_type: (data.by_type || []).map((type: any) => ({ ...type, days: type.days ?? type.total_days ?? 0 })),
+            by_status: data.by_status || [],
           } : null
-          setPayrollFund(newPayrollFund)
-        }
-        if (attendanceRes.status === 'fulfilled') {
-          const att = attendanceRes.value
-          newAtt = att ? {
-            ...att,
-            on_time_rate: att.on_time_rate ?? att.ontime_rate ?? 100,
-            total_working_hours: att.total_working_hours ?? 0,
-            total_ot_hours: att.total_ot_hours ?? 0,
-            by_status: att.by_status || att.status_distribution || []
-          } : null
-          setAttendanceSummary(newAtt)
-        }
-        if (leaveRes.status === 'fulfilled') {
-          const lv = leaveRes.value
-          newLeave = lv ? {
-            ...lv,
-            by_type: (lv.by_type || []).map((t: any) => ({
-              ...t,
-              days: t.days ?? t.total_days ?? 0
-            })),
-            by_status: lv.by_status || []
-          } : null
-          setLeaveSummary(newLeave)
-        }
-        if (salesRes.status === 'fulfilled') {
-          const sr = salesRes.value
-          newSales = sr ? {
-            ...sr,
+        }, null)
+      }
+      if (isPrintModalOpen) {
+        void load('salesReport', async () => {
+          const data = await reportApi.getSalesPerformance({ period, store_id: selectedStoreId })
+          return data ? {
+            ...data,
             summary: {
-              ...(sr.summary || {}),
-              grand_total_revenue: sr.summary?.grand_total_revenue ?? sr.revenue_breakdown?.grand_total_revenue ?? 0,
-              avg_kpi_completion_rate: sr.summary?.avg_kpi_completion_rate ?? 0,
-              total_sales_employees: sr.summary?.total_sales_employees ?? (sr.sales_staff_details?.length || 0)
+              ...(data.summary || {}),
+              grand_total_revenue: data.summary?.grand_total_revenue ?? data.revenue_breakdown?.grand_total_revenue ?? 0,
+              avg_kpi_completion_rate: data.summary?.avg_kpi_completion_rate ?? 0,
+              total_sales_employees: data.summary?.total_sales_employees ?? (data.sales_staff_details?.length || 0),
             },
-            records: sr.records || sr.sales_staff_details || []
+            records: data.records || data.sales_staff_details || [],
           } : null
-          setSalesReport(newSales)
-        }
-        if (payrollsRes.status === 'fulfilled') {
-          newPayrolls = payrollsRes.value || []
-          payrollsCacheRef.current[cacheKey] = newPayrolls
-        }
-
-        // Ghi vào bộ nhớ đệm client để các lần truy cập sau hiển thị 0ms
-        reportsPageDataCache.set(cacheKey, {
-          dashboardStats: newStats,
-          monthlyStatus: newMonthlyStatus,
-          monthlyStatusFull: newMonthlyStatusFull,
-          demographics: newDemo,
-          headcountTrend: newHeadcount,
-          payrollTrend: newPayrollTrend,
-          payrollFund: newPayrollFund,
-          attendanceSummary: newAtt,
-          leaveSummary: newLeave,
-          salesReport: newSales,
-          payrolls: newPayrolls,
-          timestamp: Date.now()
-        })
-      } catch (err) {
-        console.error('Lỗi khi tải dữ liệu báo cáo:', err)
-        toast.error('Có lỗi xảy ra khi cập nhật số liệu báo cáo')
-      } finally {
-        if (!isCancelled) {
-          setIsLoading(false)
-        }
+        }, null)
       }
     }
 
-    fetchAllReportData()
+    void loadReports()
+    return () => { live = false }
+  }, [activeTab, isPrintModalOpen, period, scope, selectedStoreId])
 
-    return () => {
-      isCancelled = true
-    }
-  }, [period, selectedStoreId])
-
-  // Tải dữ liệu Bảng Ma Trận khi chọn Tab Matrix hoặc đổi Năm / Cơ sở
   useEffect(() => {
-    if (activeTab === 'matrix') {
-      setIsLoadingMatrix(true)
-      Promise.allSettled([
-        reportApi.getQuarterlyPayrollMatrix(matrixYear, selectedStoreId),
-        reportApi.getPayrollMatrixByStore(matrixYear),
-        reportApi.getPayrollMatrixByEmployee(matrixYear, selectedStoreId),
-      ]).then(([payrollRes, storeRes, empRes]) => {
-        if (payrollRes.status === 'fulfilled') setMatrixPayroll(payrollRes.value)
-        if (storeRes.status === 'fulfilled') setMatrixByStore(storeRes.value)
-        if (empRes.status === 'fulfilled') setMatrixByEmployee(empRes.value)
-      }).catch((err) => {
-        console.error('Lỗi khi tải bảng ma trận:', err)
-        toast.error('Không thể tải dữ liệu bảng ma trận thống kê')
-      }).finally(() => {
-        setIsLoadingMatrix(false)
-      })
+    if (activeTab !== 'matrix') return
+    let live = true
+    setIsLoadingMatrix(true)
+    const loaders = {
+      payroll: () => reportApi.getQuarterlyPayrollMatrix(matrixYear, selectedStoreId),
+      store: () => reportApi.getPayrollMatrixByStore(matrixYear),
+      employee: () => reportApi.getPayrollMatrixByEmployee(matrixYear, selectedStoreId),
     }
-  }, [activeTab, matrixYear, selectedStoreId])
+    const setters = { payroll: setMatrixPayroll, store: setMatrixByStore, employee: setMatrixByEmployee }
+    loaders[matrixViewMode]().then(data => {
+      if (live) setters[matrixViewMode](data)
+    }).catch(error => {
+      if (!live) return
+      setters[matrixViewMode](null)
+      console.error('Lỗi khi tải bảng ma trận:', error)
+      toast.error('Không thể tải dữ liệu bảng ma trận thống kê')
+    }).finally(() => {
+      if (live) setIsLoadingMatrix(false)
+    })
+    return () => { live = false }
+  }, [activeTab, matrixViewMode, matrixYear, selectedStoreId])
 
   // Xử lý xuất Excel đa sheet
   const handleExportOverviewExcel = async () => {
@@ -1052,11 +880,11 @@ export function ReportsPage({ user }: ReportsPageProps) {
   const payrollBreakdownData = useMemo(() => {
     if (!payrollFund) return []
     return [
-      { name: 'Lương cơ bản & ngày công', value: payrollFund.total_gross_income ? Math.max(0, payrollFund.total_gross_income - (payrollFund.total_allowances || 0) - (payrollFund.total_bonuses || 0)) : 0, color: CHART_COLORS.primary },
+      { name: 'Lương cơ bản & ngày công', value: payrollFund.total_gross_income ? Math.max(0, payrollFund.total_gross_income - (payrollFund.total_allowances || 0) - (payrollFund.total_bonuses || 0)) : 0, color: 'var(--reports-info-text)' },
       { name: 'Tổng phụ cấp', value: payrollFund.total_allowances || 0, color: CHART_COLORS.teal },
-      { name: 'Thưởng & hoa hồng', value: payrollFund.total_bonuses || 0, color: CHART_COLORS.warning },
-      { name: 'Bảo hiểm trích nộp', value: payrollFund.total_insurance_deducted || 0, color: CHART_COLORS.error },
-      { name: 'Thuế TNCN', value: payrollFund.total_tax_deducted || 0, color: CHART_COLORS.purple },
+      { name: 'Thưởng & hoa hồng', value: payrollFund.total_bonuses || 0, color: 'var(--reports-warning-text)' },
+      { name: 'Bảo hiểm trích nộp', value: payrollFund.total_insurance_deducted || 0, color: 'var(--reports-error-text)' },
+      { name: 'Thuế TNCN', value: payrollFund.total_tax_deducted || 0, color: 'var(--role-director-text)' },
     ].filter((item) => item.value > 0)
   }, [payrollFund])
 
@@ -1237,7 +1065,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
           align: 'center',
           render: (r: any) => (
             <span>
-              {r.actual_work_hours}h {Number(r.overtime_hours) > 0 && <span style={{ color: CHART_COLORS.warning }}>(OT: {r.overtime_hours}h)</span>}
+              {r.actual_work_hours}h {Number(r.overtime_hours) > 0 && <span style={{ color: 'var(--reports-warning-text)' }}>(OT: {r.overtime_hours}h)</span>}
             </span>
           ),
         },
@@ -1248,7 +1076,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
           render: (r: any) => (
             <span>
               {Number(r.late_minutes) > 0 ? (
-                <span style={{ color: CHART_COLORS.error, fontWeight: 600 }}>{r.late_minutes} phút</span>
+                <span style={{ color: 'var(--reports-error-text)', fontWeight: 600 }}>{r.late_minutes} phút</span>
               ) : (
                 <span style={{ color: 'var(--text-tertiary)' }}>0p</span>
               )}
@@ -1372,7 +1200,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
           align: 'right',
           render: (r: any) => (
             <div>
-              <div style={{ fontFamily: 'monospace', fontWeight: 700, color: CHART_COLORS.primary }}>
+              <div style={{ fontFamily: 'monospace', fontWeight: 700, color: 'var(--reports-info-text)' }}>
                 {r.basic_salary ? formatFullCurrency(r.basic_salary) : 'Chưa có HĐ'}
               </div>
               <div style={{ fontSize: '10.5px', color: 'var(--text-tertiary)' }}>{r.salary_bracket}</div>
@@ -1488,7 +1316,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
           title: 'Lương HĐ',
           align: 'right',
           render: (r: any) => (
-            <span style={{ fontFamily: 'monospace', fontWeight: 600, color: CHART_COLORS.primary }}>
+            <span style={{ fontFamily: 'monospace', fontWeight: 600, color: 'var(--reports-info-text)' }}>
               {r.basic_salary ? formatFullCurrency(r.basic_salary) : '—'}
             </span>
           ),
@@ -1536,7 +1364,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
           title: 'Lương HĐ',
           align: 'right',
           render: (r: any) => (
-            <span style={{ fontFamily: 'monospace', fontWeight: 600, color: CHART_COLORS.primary }}>
+            <span style={{ fontFamily: 'monospace', fontWeight: 600, color: 'var(--reports-info-text)' }}>
               {r.basic_salary ? formatFullCurrency(r.basic_salary) : '—'}
             </span>
           ),
@@ -1591,7 +1419,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
           title: 'Lương HĐ',
           align: 'right',
           render: (r: any) => (
-            <span style={{ fontFamily: 'monospace', fontWeight: 600, color: CHART_COLORS.primary }}>
+            <span style={{ fontFamily: 'monospace', fontWeight: 600, color: 'var(--reports-info-text)' }}>
               {r.basic_salary ? formatFullCurrency(r.basic_salary) : '—'}
             </span>
           ),
@@ -1630,7 +1458,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
           title: 'Lương thỏa thuận HĐ',
           align: 'right',
           render: (r: any) => (
-            <span style={{ fontFamily: 'monospace', fontWeight: 600, color: CHART_COLORS.primary }}>
+            <span style={{ fontFamily: 'monospace', fontWeight: 600, color: 'var(--reports-info-text)' }}>
               {r.basic_salary ? formatFullCurrency(r.basic_salary) : 'Chưa có HĐ'}
             </span>
           ),
@@ -1763,7 +1591,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
           align: 'center',
           render: (r: any) => (
             <span>
-              {r.actual_work_hours}h {Number(r.overtime_hours) > 0 && <span style={{ color: CHART_COLORS.warning }}>(OT: {r.overtime_hours}h)</span>}
+              {r.actual_work_hours}h {Number(r.overtime_hours) > 0 && <span style={{ color: 'var(--reports-warning-text)' }}>(OT: {r.overtime_hours}h)</span>}
             </span>
           ),
         },
@@ -1774,7 +1602,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
           render: (r: any) => (
             <span>
               {Number(r.late_minutes) > 0 ? (
-                <span style={{ color: CHART_COLORS.error, fontWeight: 600 }}>{r.late_minutes} phút</span>
+                <span style={{ color: 'var(--reports-error-text)', fontWeight: 600 }}>{r.late_minutes} phút</span>
               ) : (
                 <span style={{ color: 'var(--text-tertiary)' }}>0p</span>
               )}
@@ -1817,6 +1645,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
           <button
             className="btn btn-secondary btn-sm"
+            disabled={printLoading}
             onClick={() => setIsPrintModalOpen(true)}
             style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
           >
@@ -1825,7 +1654,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
               <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
               <rect x="6" y="14" width="12" height="8" />
             </svg>
-            Bản in / Xuất PDF (A4)
+            {printLoading ? 'Đang tải dữ liệu…' : 'Bản in / Xuất PDF (A4)'}
           </button>
           <button
             className="btn btn-primary btn-sm"
@@ -1894,17 +1723,17 @@ export function ReportsPage({ user }: ReportsPageProps) {
         />
         <StatCard
           label={`Quỹ thực chi Net (${period})`}
-          value={formatFullCurrency(payrollFund?.total_net_salary || 0)}
+          value={payrollFund === undefined ? '—' : formatFullCurrency(payrollFund?.total_net_salary || 0)}
           iconColor="green"
-          onClick={handlePayrollKpiClick}
+          onClick={payrollFund === undefined ? () => setActiveTab('payroll') : handlePayrollKpiClick}
           className="cursor-pointer"
           footerNote={`Trước thuế: ${formatFullCurrency(payrollFund?.total_gross_income || 0)} • Bấm xem bảng lương`}
         />
         <StatCard
           label="Tỷ lệ chuyên cần đúng giờ"
-          value={typeof attendanceSummary?.on_time_rate === 'number' ? `${attendanceSummary.on_time_rate.toFixed(1)}%` : '100%'}
+          value={attendanceSummary === undefined ? '—' : typeof attendanceSummary?.on_time_rate === 'number' ? `${attendanceSummary.on_time_rate.toFixed(1)}%` : '100%'}
           iconColor="amber"
-          onClick={handleAttendanceKpiClick}
+          onClick={attendanceSummary === undefined ? () => setActiveTab('attendance') : handleAttendanceKpiClick}
           className="cursor-pointer"
           footerNote={`Tổng giờ làm: ${attendanceSummary?.total_working_hours || 0}h (OT: ${attendanceSummary?.total_ot_hours || 0}h) • Bấm xem`}
         />
@@ -1978,7 +1807,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
 
           {/* Nội dung từng Tab */}
           {isLoading ? (
-            <div style={{ textAlign: 'center', padding: '60px 20px', color: 'var(--text-secondary)' }}>
+            <div role="status" style={{ textAlign: 'center', padding: '60px 20px', color: 'var(--text-secondary)' }}>
               <div className="spinner" style={{ margin: '0 auto 16px auto' }} />
               <span>Đang tổng hợp dữ liệu biểu đồ và thống kê...</span>
             </div>
@@ -1990,7 +1819,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
               {activeTab === 'demographics' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
                   {/* PHẦN 1: BÁO CÁO THỐNG KÊ TÌNH HÌNH NHÂN SỰ THEO THÁNG */}
-                  <div className="card" style={{ padding: '16px 20px', backgroundColor: 'var(--surface-primary, #ffffff)', border: '1px solid var(--border-default)' }}>
+                  <div className="card reports-summary-panel">
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '14px' }}>
                       <div>
                         <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 600, color: 'var(--text-primary)' }}>
@@ -2014,22 +1843,16 @@ export function ReportsPage({ user }: ReportsPageProps) {
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '12px' }}>
                       <div
                         onClick={() => handleHeadcountKpiClick('ACTIVE')}
-                        style={{
-                          padding: '12px 14px',
-                          borderRadius: '8px',
-                          backgroundColor: 'rgba(16, 185, 129, 0.08)',
-                          border: '1px solid rgba(16, 185, 129, 0.25)',
-                          cursor: 'pointer',
-                          transition: 'all 0.15s ease-in-out'
-                        }}
+                        className="reports-summary-tile"
+                        data-tone="success"
                         title="Bấm để xem danh sách nhân sự còn đang làm việc"
                       >
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <span style={{ fontSize: '12px', fontWeight: 600, color: '#059669' }}>Đang làm việc</span>
-                          <span className="badge badge-success" style={{ fontSize: '10px' }}>ACTIVE</span>
+                          <span className="reports-summary-label">Đang làm việc</span>
+                          <span className="badge reports-summary-badge">ACTIVE</span>
                         </div>
-                        <div style={{ fontSize: '20px', fontWeight: 700, color: '#047857', marginTop: '4px' }}>
-                          {monthlyStatusFull?.total_active_employees ?? activeEmployeesCount} <span style={{ fontSize: '12px', fontWeight: 400, color: 'var(--text-tertiary)' }}>nhân sự</span>
+                        <div className="reports-summary-count">
+                          {monthlyStatusFull?.total_active_employees ?? activeEmployeesCount} <span style={{ fontSize: '12px', fontWeight: 400, color: 'var(--text-secondary)' }}>nhân sự</span>
                         </div>
                         <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
                           Chính thức: {monthlyStatusFull?.total_official_employees ?? ((monthlyStatusFull?.total_active_employees || 0) - (monthlyStatusFull?.total_probation_employees || 0))} • Thử việc: {monthlyStatusFull?.total_probation_employees ?? 0} ({monthlyStatusFull?.active_percent || 0}%)
@@ -2038,22 +1861,16 @@ export function ReportsPage({ user }: ReportsPageProps) {
 
                       <div
                         onClick={() => handleHeadcountKpiClick('ON_LEAVE')}
-                        style={{
-                          padding: '12px 14px',
-                          borderRadius: '8px',
-                          backgroundColor: 'rgba(245, 158, 11, 0.08)',
-                          border: '1px solid rgba(245, 158, 11, 0.25)',
-                          cursor: 'pointer',
-                          transition: 'all 0.15s ease-in-out'
-                        }}
+                        className="reports-summary-tile"
+                        data-tone="warning"
                         title="Bấm để xem danh sách nhân sự đang nghỉ phép trong tháng"
                       >
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <span style={{ fontSize: '12px', fontWeight: 600, color: '#d97706' }}>Nghỉ phép trong tháng</span>
-                          <span className="badge badge-warning" style={{ fontSize: '10px' }}>ON_LEAVE</span>
+                          <span className="reports-summary-label">Nghỉ phép trong tháng</span>
+                          <span className="badge reports-summary-badge">ON_LEAVE</span>
                         </div>
-                        <div style={{ fontSize: '20px', fontWeight: 700, color: '#b45309', marginTop: '4px' }}>
-                          {monthlyStatusFull?.total_on_leave_employees ?? 0} <span style={{ fontSize: '12px', fontWeight: 400, color: 'var(--text-tertiary)' }}>nhân sự</span>
+                        <div className="reports-summary-count">
+                          {monthlyStatusFull?.total_on_leave_employees ?? 0} <span style={{ fontSize: '12px', fontWeight: 400, color: 'var(--text-secondary)' }}>nhân sự</span>
                         </div>
                         <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
                           Phép năm, thai sản, ốm đau có duyệt ({monthlyStatusFull?.on_leave_percent || 0}%)
@@ -2062,22 +1879,16 @@ export function ReportsPage({ user }: ReportsPageProps) {
 
                       <div
                         onClick={() => handleHeadcountKpiClick('RESIGNED')}
-                        style={{
-                          padding: '12px 14px',
-                          borderRadius: '8px',
-                          backgroundColor: 'rgba(239, 68, 68, 0.08)',
-                          border: '1px solid rgba(239, 68, 68, 0.25)',
-                          cursor: 'pointer',
-                          transition: 'all 0.15s ease-in-out'
-                        }}
+                        className="reports-summary-tile"
+                        data-tone="error"
                         title="Bấm để xem danh sách nhân sự đã nghỉ việc / thôi việc"
                       >
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <span style={{ fontSize: '12px', fontWeight: 600, color: '#dc2626' }}>Nghỉ việc / Thôi việc</span>
-                          <span className="badge badge-danger" style={{ fontSize: '10px' }}>RESIGNED</span>
+                          <span className="reports-summary-label">Nghỉ việc / Thôi việc</span>
+                          <span className="badge reports-summary-badge">RESIGNED</span>
                         </div>
-                        <div style={{ fontSize: '20px', fontWeight: 700, color: '#b91c1c', marginTop: '4px' }}>
-                          {monthlyStatusFull?.total_resigned_employees ?? dashboardStats?.resigned_employees ?? 0} <span style={{ fontSize: '12px', fontWeight: 400, color: 'var(--text-tertiary)' }}>nhân sự</span>
+                        <div className="reports-summary-count">
+                          {monthlyStatusFull?.total_resigned_employees ?? dashboardStats?.resigned_employees ?? 0} <span style={{ fontSize: '12px', fontWeight: 400, color: 'var(--text-secondary)' }}>nhân sự</span>
                         </div>
                         <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
                           Trong kỳ: {monthlyStatusFull?.resigned_in_period_employees ?? 0} • Trước đó: {Math.max(0, (monthlyStatusFull?.total_resigned_employees || 0) - (monthlyStatusFull?.resigned_in_period_employees || 0))} ({monthlyStatusFull?.resigned_percent || 0}%)
@@ -2086,22 +1897,16 @@ export function ReportsPage({ user }: ReportsPageProps) {
 
                       <div
                         onClick={() => handleHeadcountKpiClick('NEW_HIRE')}
-                        style={{
-                          padding: '12px 14px',
-                          borderRadius: '8px',
-                          backgroundColor: 'rgba(59, 130, 246, 0.08)',
-                          border: '1px solid rgba(59, 130, 246, 0.25)',
-                          cursor: 'pointer',
-                          transition: 'all 0.15s ease-in-out'
-                        }}
+                        className="reports-summary-tile"
+                        data-tone="info"
                         title="Bấm để xem danh sách nhân sự mới tuyển trong kỳ"
                       >
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <span style={{ fontSize: '12px', fontWeight: 600, color: '#2563eb' }}>Tuyển mới trong kỳ</span>
-                          <span className="badge badge-info" style={{ fontSize: '10px' }}>NEW HIRE</span>
+                          <span className="reports-summary-label">Tuyển mới trong kỳ</span>
+                          <span className="badge reports-summary-badge">NEW HIRE</span>
                         </div>
-                        <div style={{ fontSize: '20px', fontWeight: 700, color: '#1d4ed8', marginTop: '4px' }}>
-                          {monthlyStatusFull?.total_new_hires ?? dashboardStats?.new_hires ?? 0} <span style={{ fontSize: '12px', fontWeight: 400, color: 'var(--text-tertiary)' }}>nhân sự</span>
+                        <div className="reports-summary-count">
+                          {monthlyStatusFull?.total_new_hires ?? dashboardStats?.new_hires ?? 0} <span style={{ fontSize: '12px', fontWeight: 400, color: 'var(--text-secondary)' }}>nhân sự</span>
                         </div>
                         <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
                           Tiếp nhận gia nhập mới trong tháng {period}
@@ -2111,7 +1916,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
                   </div>
 
                   {/* PHẦN 2: BÁO CÁO CƠ CẤU THÔNG TIN NHÂN SỰ: TRÌNH ĐỘ, MỨC LƯƠNG, THÂM NIÊN */}
-                  <div className="card" style={{ padding: '16px 20px', backgroundColor: 'var(--surface-primary, #ffffff)', border: '1px solid var(--border-default)' }}>
+                  <div className="card reports-summary-panel">
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '14px' }}>
                       <div>
                         <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 600, color: 'var(--text-primary)' }}>
@@ -2135,42 +1940,42 @@ export function ReportsPage({ user }: ReportsPageProps) {
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
                       <div
                         onClick={handleDemographicsOverviewClick}
-                        style={{ padding: '12px 14px', borderRadius: '8px', backgroundColor: 'var(--surface-secondary, #f8fafc)', border: '1px solid var(--border-subtle, #e2e8f0)', cursor: 'pointer' }}
+                        className="reports-summary-tile"
                         title="Bấm để xem chi tiết trình độ học vấn từng nhân sự"
                       >
                         <div style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-secondary)' }}>1. Cơ cấu trình độ học vấn</div>
                         <div style={{ fontSize: '16px', fontWeight: 700, color: 'var(--text-primary)', marginTop: '4px' }}>
                           {demographics?.education?.length || 0} bậc đào tạo
                         </div>
-                        <div style={{ fontSize: '11.5px', color: 'var(--text-tertiary)', marginTop: '2px' }}>
+                        <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)', marginTop: '2px' }}>
                           Chiếm tỷ trọng cao nhất: <strong style={{ color: 'var(--text-primary)' }}>{demographics?.summary?.top_education || '—'}</strong>
                         </div>
                       </div>
 
                       <div
                         onClick={handleDemographicsOverviewClick}
-                        style={{ padding: '12px 14px', borderRadius: '8px', backgroundColor: 'var(--surface-secondary, #f8fafc)', border: '1px solid var(--border-subtle, #e2e8f0)', cursor: 'pointer' }}
+                        className="reports-summary-tile"
                         title="Bấm để xem chi tiết mức lương hợp đồng từng nhân sự"
                       >
                         <div style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-secondary)' }}>2. Mức lương HĐ trung bình</div>
-                        <div style={{ fontSize: '16px', fontWeight: 700, color: CHART_COLORS.primary, marginTop: '4px', fontFamily: 'monospace' }}>
+                        <div style={{ fontSize: '16px', fontWeight: 700, color: 'var(--reports-info-text)', marginTop: '4px', fontFamily: 'monospace' }}>
                           {formatFullCurrency(demographics?.summary?.avg_basic_salary || 0)}
                         </div>
-                        <div style={{ fontSize: '11.5px', color: 'var(--text-tertiary)', marginTop: '2px' }}>
+                        <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)', marginTop: '2px' }}>
                           Biên độ: {formatChartCurrency(demographics?.summary?.min_basic_salary || 0)} → {formatChartCurrency(demographics?.summary?.max_basic_salary || 0)}
                         </div>
                       </div>
 
                       <div
                         onClick={handleDemographicsOverviewClick}
-                        style={{ padding: '12px 14px', borderRadius: '8px', backgroundColor: 'var(--surface-secondary, #f8fafc)', border: '1px solid var(--border-subtle, #e2e8f0)', cursor: 'pointer' }}
+                        className="reports-summary-tile"
                         title="Bấm để xem chi tiết thâm niên từng nhân sự"
                       >
                         <div style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-secondary)' }}>3. Thâm niên công tác trung bình</div>
-                        <div style={{ fontSize: '16px', fontWeight: 700, color: '#059669', marginTop: '4px' }}>
+                        <div style={{ fontSize: '16px', fontWeight: 700, color: 'var(--reports-success-text)', marginTop: '4px' }}>
                           {demographics?.summary?.avg_seniority_years || 0} năm
                         </div>
-                        <div style={{ fontSize: '11.5px', color: 'var(--text-tertiary)', marginTop: '2px' }}>
+                        <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)', marginTop: '2px' }}>
                           Nhóm chủ đạo: <strong style={{ color: 'var(--text-primary)' }}>{demographics?.summary?.top_seniority_group || '—'}</strong>
                         </div>
                       </div>
@@ -2211,7 +2016,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
                               <XAxis dataKey="month" stroke="var(--text-tertiary)" fontSize={11} />
                               <YAxis stroke="var(--text-tertiary)" fontSize={11} allowDecimals={false} />
                               <Tooltip content={<CustomChartTooltip />} />
-                              <Legend wrapperStyle={{ fontSize: '12px', paddingTop: '10px' }} />
+                              <Legend formatter={reportLegendLabel} wrapperStyle={{ fontSize: '12px', paddingTop: '10px' }} />
                               <Area
                                 type="monotone"
                                 dataKey="active_total"
@@ -2346,7 +2151,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
                                 ))}
                               </Pie>
                               <Tooltip content={<CustomChartTooltip />} />
-                              <Legend wrapperStyle={{ fontSize: '12px' }} />
+                              <Legend formatter={reportLegendLabel} wrapperStyle={{ fontSize: '12px' }} />
                             </PieChart>
                           </ResponsiveContainer>
                         )}
@@ -2412,7 +2217,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
                         </tbody>
                         {monthlyStatusList.length > 0 && (
                           <tfoot>
-                            <tr style={{ backgroundColor: 'var(--surface-secondary, #f8fafc)', fontWeight: 700 }}>
+                            <tr style={{ backgroundColor: 'var(--surface-subtle)', fontWeight: 700 }}>
                               <td>TỔNG CỘNG TOÀN HỆ THỐNG</td>
                               <td style={{ textAlign: 'center' }}>
                                 {monthlyStatusList.reduce((acc, s) => acc + (s.total_staff || 0), 0)}
@@ -2429,7 +2234,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
                               <td style={{ textAlign: 'center', color: 'var(--status-danger)' }}>
                                 {monthlyStatusList.reduce((acc, s) => acc + (s.resigned_staff || 0), 0)}
                               </td>
-                              <td style={{ textAlign: 'right', fontFamily: 'monospace', color: CHART_COLORS.primary }}>
+                              <td style={{ textAlign: 'right', fontFamily: 'monospace', color: 'var(--reports-info-text)' }}>
                                 {formatFullCurrency(monthlyStatusList.reduce((acc, s) => acc + (s.total_contract_salary || 0), 0))}
                               </td>
                             </tr>
@@ -2480,11 +2285,11 @@ export function ReportsPage({ user }: ReportsPageProps) {
                                   />
                                 }
                               />
-                              <Legend wrapperStyle={{ fontSize: '12px', paddingTop: '10px' }} />
+                              <Legend formatter={reportLegendLabel} wrapperStyle={{ fontSize: '12px', paddingTop: '10px' }} />
                               <Bar
                                 dataKey="gross_total"
                                 name="Tổng Gross"
-                                fill={CHART_COLORS.primaryLight}
+                                fill="var(--reports-info-text)"
                                 radius={[4, 4, 0, 0]}
                                 isAnimationActive={isChartAnimated}
                                 onClick={(entry) => handlePayrollTrendClick(entry)}
@@ -2493,7 +2298,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
                               <Bar
                                 dataKey="net_total"
                                 name="Thực chi Net"
-                                fill={CHART_COLORS.navy}
+                                fill="var(--reports-success-text)"
                                 radius={[4, 4, 0, 0]}
                                 isAnimationActive={isChartAnimated}
                                 onClick={(entry) => handlePayrollTrendClick(entry)}
@@ -2553,7 +2358,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
                                   />
                                 }
                               />
-                              <Legend wrapperStyle={{ fontSize: '11.5px' }} />
+                              <Legend formatter={reportLegendLabel} wrapperStyle={{ fontSize: '11.5px' }} />
                             </PieChart>
                           </ResponsiveContainer>
                         )}
@@ -2585,25 +2390,25 @@ export function ReportsPage({ user }: ReportsPageProps) {
                       <div className="stat-grid-4">
                         <div className="stat-card" style={{ padding: '12px' }}>
                           <span className="stat-card-label">Tổng thu nhập Gross</span>
-                          <div className="stat-card-value" style={{ fontSize: '18px', color: CHART_COLORS.primary }}>
+                          <div className="stat-card-value" style={{ fontSize: '18px', color: 'var(--reports-info-text)' }}>
                             {formatFullCurrency(payrollFund?.total_gross_income || 0)}
                           </div>
                         </div>
                         <div className="stat-card" style={{ padding: '12px' }}>
                           <span className="stat-card-label">Tổng trích nộp BHXH</span>
-                          <div className="stat-card-value" style={{ fontSize: '18px', color: CHART_COLORS.error }}>
+                          <div className="stat-card-value" style={{ fontSize: '18px', color: 'var(--reports-error-text)' }}>
                             {formatFullCurrency(payrollFund?.total_insurance_deducted || 0)}
                           </div>
                         </div>
                         <div className="stat-card" style={{ padding: '12px' }}>
                           <span className="stat-card-label">Thuế TNCN khấu trừ</span>
-                          <div className="stat-card-value" style={{ fontSize: '18px', color: CHART_COLORS.purple }}>
+                          <div className="stat-card-value" style={{ fontSize: '18px', color: 'var(--role-director-text)' }}>
                             {formatFullCurrency(payrollFund?.total_tax_deducted || 0)}
                           </div>
                         </div>
                         <div className="stat-card" style={{ padding: '12px' }}>
                           <span className="stat-card-label">Thực trả nhân viên (Net)</span>
-                          <div className="stat-card-value" style={{ fontSize: '18px', color: CHART_COLORS.success }}>
+                          <div className="stat-card-value" style={{ fontSize: '18px', color: 'var(--reports-success-text)' }}>
                             {formatFullCurrency(payrollFund?.total_net_salary || 0)}
                           </div>
                         </div>
@@ -2659,7 +2464,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
                                   />
                                 }
                               />
-                              <Legend wrapperStyle={{ fontSize: '12px' }} />
+                              <Legend formatter={reportLegendLabel} wrapperStyle={{ fontSize: '12px' }} />
                             </PieChart>
                           </ResponsiveContainer>
                         )}
@@ -2706,7 +2511,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
                                   />
                                 }
                               />
-                              <Legend wrapperStyle={{ fontSize: '12px' }} />
+                              <Legend formatter={reportLegendLabel} wrapperStyle={{ fontSize: '12px' }} />
                             </PieChart>
                           </ResponsiveContainer>
                         )}
@@ -2747,14 +2552,14 @@ export function ReportsPage({ user }: ReportsPageProps) {
                         </div>
                         <div className="stat-card" style={{ padding: '12px' }}>
                           <span className="stat-card-label">Tỷ lệ đúng giờ tiêu chuẩn</span>
-                          <div className="stat-card-value" style={{ fontSize: '18px', color: CHART_COLORS.success }}>
+                          <div className="stat-card-value" style={{ fontSize: '18px', color: 'var(--reports-success-text)' }}>
                             {attendanceSummary?.on_time_rate ? `${attendanceSummary.on_time_rate.toFixed(1)}%` : '0%'}
                           </div>
                         </div>
                         <div className="stat-card" style={{ padding: '12px' }}>
                           <span className="stat-card-label">Tổng giờ làm việc & OT</span>
-                          <div className="stat-card-value" style={{ fontSize: '18px', color: CHART_COLORS.primary }}>
-                            {attendanceSummary?.total_working_hours || 0}h <span style={{ fontSize: '12px', color: CHART_COLORS.warning }}>(OT: {attendanceSummary?.total_ot_hours || 0}h)</span>
+                          <div className="stat-card-value" style={{ fontSize: '18px', color: 'var(--reports-info-text)' }}>
+                            {attendanceSummary?.total_working_hours || 0}h <span style={{ fontSize: '12px', color: 'var(--reports-warning-text)' }}>(OT: {attendanceSummary?.total_ot_hours || 0}h)</span>
                           </div>
                         </div>
                         <div className="stat-card" style={{ padding: '12px' }}>
@@ -2810,7 +2615,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
                                   <td style={{ textAlign: 'right', fontFamily: 'monospace' }}>
                                     {stats.workingHours.toLocaleString('vi-VN')}h
                                   </td>
-                                  <td style={{ textAlign: 'right', fontFamily: 'monospace', color: stats.otHours > 0 ? CHART_COLORS.warning : 'inherit', fontWeight: stats.otHours > 0 ? 600 : 400 }}>
+                                  <td style={{ textAlign: 'right', fontFamily: 'monospace', color: stats.otHours > 0 ? 'var(--reports-warning-text)' : 'inherit', fontWeight: stats.otHours > 0 ? 600 : 400 }}>
                                     {stats.otHours.toLocaleString('vi-VN')}h
                                   </td>
                                   <td style={{ textAlign: 'center' }}>
@@ -2824,7 +2629,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
                           </tbody>
                           {monthlyStatusList.length > 0 && (
                             <tfoot>
-                              <tr style={{ backgroundColor: 'var(--surface-secondary, #f8fafc)', fontWeight: 700 }}>
+                              <tr style={{ backgroundColor: 'var(--surface-subtle)', fontWeight: 700 }}>
                                 <td colSpan={2} style={{ textAlign: 'center' }}>TỔNG CỘNG / TRUNG BÌNH HỆ THỐNG</td>
                                 <td style={{ textAlign: 'center' }}>
                                   {monthlyStatusList.reduce((acc, s) => acc + (s.working_staff ?? s.active_staff ?? 0), 0)} NS
@@ -2834,10 +2639,10 @@ export function ReportsPage({ user }: ReportsPageProps) {
                                     {attendanceSummary?.on_time_rate ? `${attendanceSummary.on_time_rate.toFixed(1)}%` : '0%'}
                                   </span>
                                 </td>
-                                <td style={{ textAlign: 'right', fontFamily: 'monospace', color: CHART_COLORS.primary }}>
+                                <td style={{ textAlign: 'right', fontFamily: 'monospace', color: 'var(--reports-info-text)' }}>
                                   {(attendanceSummary?.total_working_hours || 0).toLocaleString('vi-VN')}h
                                 </td>
-                                <td style={{ textAlign: 'right', fontFamily: 'monospace', color: CHART_COLORS.warning }}>
+                                <td style={{ textAlign: 'right', fontFamily: 'monospace', color: 'var(--reports-warning-text)' }}>
                                   {(attendanceSummary?.total_ot_hours || 0).toLocaleString('vi-VN')}h
                                 </td>
                                 <td style={{ textAlign: 'center' }}>
@@ -3145,7 +2950,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
                                   </td>
                                   <td
                                     className="matrix-cell-interactive"
-                                    style={{ textAlign: 'right', fontFamily: 'monospace', fontWeight: 800, color: CHART_COLORS.success, background: 'var(--status-info-bg)' }}
+                                    style={{ textAlign: 'right', fontFamily: 'monospace', fontWeight: 800, color: 'var(--reports-success-text)', background: 'var(--status-info-bg)' }}
                                     onClick={() => openSubform({
                                       title: `Tổng hợp nhân sự & lương: ${row.store_name}`,
                                       subtitle: `Năm ${matrixYear} - Tổng Net: ${formatFullCurrency(row.total_net)}`,
@@ -3157,7 +2962,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
                                   >
                                     {formatFullCurrency(row.total_net)}
                                   </td>
-                                  <td style={{ textAlign: 'right', fontFamily: 'monospace', color: CHART_COLORS.primary }}>
+                                  <td style={{ textAlign: 'right', fontFamily: 'monospace', color: 'var(--reports-info-text)' }}>
                                     {formatFullCurrency(row.total_gross)}
                                   </td>
                                   <td style={{ textAlign: 'center', fontWeight: 600 }}>
@@ -3225,7 +3030,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
                                   <td style={{ textAlign: 'right', fontFamily: 'monospace' }}>{formatFullCurrency(emp.q2_net)}</td>
                                   <td style={{ textAlign: 'right', fontFamily: 'monospace' }}>{formatFullCurrency(emp.q3_net)}</td>
                                   <td style={{ textAlign: 'right', fontFamily: 'monospace' }}>{formatFullCurrency(emp.q4_net)}</td>
-                                  <td style={{ textAlign: 'right', fontFamily: 'monospace', fontWeight: 800, color: CHART_COLORS.success, background: 'var(--status-info-bg)' }}>
+                                  <td style={{ textAlign: 'right', fontFamily: 'monospace', fontWeight: 800, color: 'var(--reports-success-text)', background: 'var(--status-info-bg)' }}>
                                     {formatFullCurrency(emp.total_net)}
                                   </td>
                                   <td style={{ textAlign: 'center' }}>
@@ -3541,13 +3346,13 @@ export function ReportsPage({ user }: ReportsPageProps) {
 
       {/* Modal In & Xuất PDF A4 */}
       <ReportsPrintModal
-        isOpen={isPrintModalOpen}
+        isOpen={isPrintModalOpen && !printLoading}
         onClose={() => setIsPrintModalOpen(false)}
         period={period}
         stats={dashboardStats}
         demographics={demographics}
         payrollFund={payrollFund}
-        attendance={attendanceSummary}
+        attendance={attendanceSummary ?? null}
         sales={salesReport}
         monthlyStatus={monthlyStatus}
         currentUser={user}

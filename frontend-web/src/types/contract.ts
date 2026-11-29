@@ -51,6 +51,10 @@ export interface ContractStats {
   expired: number;
   terminated: number;
   draft: number;
+  filter_options?: {
+    departments: { department_id: number; department_name: string }[];
+    positions: { position_id: number; position_name: string }[];
+  };
 }
 
 export interface ContractListResponse {

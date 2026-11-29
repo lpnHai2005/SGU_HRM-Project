@@ -1,10 +1,11 @@
 import { toast } from 'sonner'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { api } from '../services/api'
 import { DatePicker } from '../components/common/DatePicker'
 import { Icons } from '../components/common/Icons'
 import { formatQualityFlag } from '../utils/formatters'
+import { operationToday, scheduleLabels } from '../utils/operations'
 import {
   AttendanceResolutionModal,
   type DecisionType,
@@ -12,9 +13,6 @@ import {
 } from './EmployeeAttendanceDetailModal'
 import './MonthlyAttendancePage.css'
 import './ActivityPage.css'
-
-export const operationToday = () =>
-  new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' })
 
 export const attendanceLabels: Record<string, string> = {
   NORMAL: 'Đúng giờ',
@@ -26,13 +24,6 @@ export const attendanceLabels: Record<string, string> = {
   UNPAID_LEAVE: 'Nghỉ không lương',
   SICK_LEAVE: 'Nghỉ ốm',
   MATERNITY_LEAVE: 'Nghỉ thai sản',
-}
-
-export const scheduleLabels: Record<string, string> = {
-  MATCHED: 'Khớp ca',
-  UNSCHEDULED: 'Ngoài lịch ca',
-  SHIFT_MISMATCH: 'Sai ca phân công',
-  LEGACY_UNKNOWN: 'Chưa có snapshot',
 }
 
 export const qualityLabels: Record<string, { label: string; className: string }> = {
@@ -258,6 +249,9 @@ export function ActivityPage({
   const [kind, setKind] = useState(search.get('kind') || 'all')
   const [searchTerm, setSearchTerm] = useState('')
   const [data, setData] = useState<ActivityData | null>(null)
+  const [isExporting, setIsExporting] = useState(false)
+  const [sessionDetails, setSessionDetails] = useState<Record<number, ActivitySession[] | 'error'>>({})
+  const activeActivity = useRef<object | null>(null)
   const [options, setOptions] = useState<any>({
     employees: [],
     departments: [],
@@ -380,7 +374,7 @@ export function ActivityPage({
   useEffect(() => {
     let active = true
     api
-      .get('/operations/filter-options')
+      .getShared('/operations/filter-options')
       .then(value => {
         if (active) setOptions(value)
       })
@@ -433,11 +427,7 @@ export function ActivityPage({
     }
   }
 
-  // Fetch Activity Data
-  useEffect(() => {
-    let active = true
-    setData(null)
-
+  const activityParams = useMemo(() => {
     const params: Record<string, any> = {
       personal: !manager,
     }
@@ -452,23 +442,47 @@ export function ActivityPage({
     if (applied.employee_id) params.employee_id = applied.employee_id
     if (applied.department_id) params.department_id = applied.department_id
     if (applied.store_id) params.store_id = applied.store_id
+    return params
+  }, [applied, manager])
 
-    api
-      .get<ActivityData>('/operations/activity', params)
+  const activityScope = useMemo(() => ({}), [activityParams, refreshTrigger, user?.user_id])
+  useEffect(() => {
+    activeActivity.current = activityScope
+    setData(null)
+    setSessionDetails({})
+    const params = { ...activityParams, detail: false }
+    const request = refreshTrigger === 0
+      ? api.getShared<ActivityData>('/operations/activity', params)
+      : api.get<ActivityData>('/operations/activity', params)
+    request
       .then(value => {
-        if (active) {
+        if (activeActivity.current === activityScope) {
           setData(value)
           setError('')
         }
       })
       .catch(reason => {
-        if (active) setError(reason.message)
+        if (activeActivity.current === activityScope) setError(reason.message)
       })
 
     return () => {
-      active = false
+      activeActivity.current = null
     }
-  }, [applied, manager, refreshTrigger])
+  }, [activityParams, activityScope, refreshTrigger])
+
+  const loadSessionDetails = async (employeeId: number) => {
+    if (Array.isArray(sessionDetails[employeeId])) return
+    let sessions: ActivitySession[] | 'error'
+    try {
+      const result = await api.getShared<ActivityData>('/operations/activity', { ...activityParams, employee_id: employeeId })
+      sessions = result.employees[0]?.sessions || []
+    } catch {
+      sessions = 'error'
+    }
+    if (activeActivity.current === activityScope) {
+      setSessionDetails(previous => ({ ...previous, [employeeId]: sessions }))
+    }
+  }
 
   // Filter and Group employees & sessions
   const grouped = useMemo(() => {
@@ -596,10 +610,20 @@ export function ActivityPage({
   }
 
   // Export CSV handler (Mục 8)
-  const handleExportCsv = () => {
+  const handleExportCsv = async () => {
     if (!data?.employees?.length) {
       toast.warning('Không có dữ liệu để xuất CSV.')
       return
+    }
+    setIsExporting(true)
+    let exportData: ActivityData
+    try {
+      exportData = await api.get<ActivityData>('/operations/activity', activityParams)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Không thể tải dữ liệu xuất CSV.')
+      return
+    } finally {
+      setIsExporting(false)
     }
 
     const headers = [
@@ -627,7 +651,7 @@ export function ActivityPage({
 
     const rows: string[][] = []
 
-    for (const person of data.employees) {
+    for (const person of exportData.employees) {
       if (!person.sessions.length) {
         rows.push([
           applied.dateMode === 'range' ? `${applied.fromDate} đến ${applied.toDate}` : applied.day,
@@ -727,6 +751,7 @@ export function ActivityPage({
             type="button"
             className="btn btn-secondary"
             onClick={handleExportCsv}
+            disabled={isExporting}
             style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
             title="Xuất bảng dữ liệu hiện hành ra file Excel CSV"
           >
@@ -1046,6 +1071,11 @@ export function ActivityPage({
           </div>
 
           {people.map(person => {
+            const employeeDetails = sessionDetails[person.employee_id]
+            const sessionIds = new Set(person.sessions.map(session => session.attendance_id))
+            const visibleSessions = Array.isArray(employeeDetails)
+              ? employeeDetails.filter(session => sessionIds.has(session.attendance_id))
+              : []
             const flaggedCount = person.sessions.filter(
               s =>
                 (s.session_quality_status && s.session_quality_status !== 'NORMAL') ||
@@ -1053,7 +1083,9 @@ export function ActivityPage({
             ).length
 
             return (
-              <details key={`${groupTitle}-${person.employee_id}`}>
+              <details key={`${groupTitle}-${person.employee_id}`} onToggle={event => {
+                if (event.currentTarget.open && person.sessions.length) void loadSessionDetails(person.employee_id)
+              }}>
                 <summary>
                   <span className="activity-expand-indicator" aria-hidden="true">
                     {Icons.chevronRight}
@@ -1084,6 +1116,18 @@ export function ActivityPage({
                   )}
                 </summary>
 
+                {person.sessions.length > 0 && employeeDetails === 'error' ? (
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => {
+                    setSessionDetails(previous => {
+                      const next = { ...previous }
+                      delete next[person.employee_id]
+                      return next
+                    })
+                    void loadSessionDetails(person.employee_id)
+                  }}>Thử tải lại chi tiết</button>
+                ) : person.sessions.length > 0 && !employeeDetails ? (
+                  <p role="status">Đang tải chi tiết chấm công…</p>
+                ) : (
                 <div className="table-container">
                   <table className="data-table">
                     <thead>
@@ -1103,7 +1147,7 @@ export function ActivityPage({
                       </tr>
                     </thead>
                     <tbody>
-                      {person.sessions.map(session => {
+                      {visibleSessions.map(session => {
                         const isLateViolation = Boolean(session.is_valid_late || (session.late_minutes && session.late_minutes > 15))
                         const isGraceLate = Boolean(session.is_grace_late || (session.late_minutes && session.late_minutes > 0 && session.late_minutes <= 15))
                         const isEarlyViolation = Boolean(session.is_valid_early || (session.early_minutes && session.early_minutes > 0))
@@ -1383,6 +1427,7 @@ export function ActivityPage({
                     </tbody>
                   </table>
                 </div>
+                )}
               </details>
             )
           })}

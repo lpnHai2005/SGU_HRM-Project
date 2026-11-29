@@ -134,6 +134,7 @@ export class ApiHttpError extends Error {
 
 class ApiClient {
   private baseUrl: string;
+  private pendingReads = new Map<string, Promise<unknown>>();
 
   constructor(baseUrl: string) {
     this.baseUrl = baseUrl;
@@ -172,6 +173,7 @@ class ApiClient {
     const { params, ...fetchOptions } = options;
     const url = this.buildUrl(endpoint, params);
     const isFormData = fetchOptions.body instanceof FormData;
+    const requestToken = tokenService.get();
 
     const config: RequestInit = {
       ...fetchOptions,
@@ -191,7 +193,7 @@ class ApiClient {
       // configuration problem, not a user session problem.
       if (response.status === 401) {
         const token = tokenService.get();
-        if (token) {
+        if (requestToken && token === requestToken) {
           // The backend rejected our own JWT → genuine session expiry.
           clearAuth();
           window.location.href = '/login';
@@ -222,6 +224,15 @@ class ApiClient {
   // HTTP Methods
   get<T>(endpoint: string, params?: Record<string, any>): Promise<T> {
     return this.request<T>(endpoint, { method: 'GET', params });
+  }
+
+  getShared<T>(endpoint: string, params?: Record<string, any>): Promise<T> {
+    const key = JSON.stringify([tokenService.get(), this.buildUrl(endpoint, params)]);
+    const pending = this.pendingReads.get(key);
+    if (pending) return pending as Promise<T>;
+    const request = this.get<T>(endpoint, params).finally(() => this.pendingReads.delete(key));
+    this.pendingReads.set(key, request);
+    return request;
   }
 
   async getBlob(endpoint: string, params?: Record<string, any>): Promise<Blob> {
@@ -313,8 +324,8 @@ export const authApi = {
     return response;
   },
 
-  getMe: async (): Promise<UserProfile> => {
-    return api.get<UserProfile>('/auth/me');
+  getMe: async (sharePending = false): Promise<UserProfile> => {
+    return sharePending ? api.getShared<UserProfile>('/auth/me') : api.get<UserProfile>('/auth/me');
   },
 
   changePassword: async (currentPassword: string, newPassword: string): Promise<{ message: string }> => {
@@ -362,6 +373,7 @@ export const authApi = {
 import type {
   Employee,
   EmployeeCreate,
+  EmployeeOption,
   EmployeeUpdate,
   Contract,
   ContractCreate,
@@ -370,6 +382,19 @@ import type {
 } from '../types';
 
 export const employeeApi = {
+  getPage: (params: {
+    page: number
+    page_size: number
+    store_id?: number
+    status?: string
+    position_id?: number
+    search?: string
+    conditions?: string
+  }) => api.get<{ data: Employee[]; total: number; page: number }>('/employees/metadata/page', params),
+
+  getOptions: (params?: { store_id?: number; status?: string }) =>
+    api.getShared<EmployeeOption[]>('/employees/metadata/options', params),
+
   getAll: async (params?: {
     store_id?: number
     department_id?: number
@@ -417,7 +442,7 @@ export const employeeApi = {
   },
 
   getLookups: async (): Promise<Lookups> => {
-    return api.get<Lookups>('/employees/metadata/lookups');
+    return api.getShared<Lookups>('/employees/metadata/lookups');
   },
 };
 
@@ -1020,50 +1045,50 @@ export const payrollApi = {
 
 export const reportApi = {
   getCompanyProfile: async (): Promise<any> => {
-    return api.get('/reports/company-profile');
+    return api.getShared('/reports/company-profile');
   },
 
   getDashboardStats: async (period?: string, storeId?: number): Promise<any> => {
     const params: Record<string, any> = {};
     if (period) params.period = period;
     if (storeId) params.store_id = storeId;
-    return api.get('/reports/dashboard-stats', Object.keys(params).length ? params : undefined);
+    return api.getShared('/reports/dashboard-stats', Object.keys(params).length ? params : undefined);
   },
 
   getMonthlyStatus: async (period?: string, storeId?: number): Promise<any> => {
     const params: Record<string, any> = {};
     if (period) params.period = period;
     if (storeId) params.store_id = storeId;
-    return api.get('/reports/monthly-status', Object.keys(params).length ? params : undefined);
+    return api.getShared('/reports/monthly-status', Object.keys(params).length ? params : undefined);
   },
 
   getDemographics: async (storeId?: number, includeResigned: boolean = false): Promise<any> => {
     const params: Record<string, any> = {};
     if (storeId) params.store_id = storeId;
     if (includeResigned) params.include_resigned = true;
-    return api.get('/reports/demographics', Object.keys(params).length ? params : undefined);
+    return api.getShared('/reports/demographics', Object.keys(params).length ? params : undefined);
   },
 
   getHeadcountTrend: async (months: number = 6): Promise<any> => {
-    return api.get('/reports/headcount-trend', { months });
+    return api.getShared('/reports/headcount-trend', { months });
   },
 
   getPayrollTrend: async (limit: number = 6): Promise<any> => {
-    return api.get('/reports/payroll-trend', { limit });
+    return api.getShared('/reports/payroll-trend', { limit });
   },
 
   getAttendanceSummary: async (period?: string, storeId?: number): Promise<any> => {
     const params: Record<string, any> = {};
     if (period) params.period = period;
     if (storeId) params.store_id = storeId;
-    return api.get('/reports/attendance-summary', Object.keys(params).length ? params : undefined);
+    return api.getShared('/reports/attendance-summary', Object.keys(params).length ? params : undefined);
   },
 
   getLeaveSummary: async (period?: string, storeId?: number): Promise<any> => {
     const params: Record<string, any> = {};
     if (period) params.period = period;
     if (storeId) params.store_id = storeId;
-    return api.get('/reports/leave-summary', Object.keys(params).length ? params : undefined);
+    return api.getShared('/reports/leave-summary', Object.keys(params).length ? params : undefined);
   },
 
   getPayrollFund: async (period?: string, storeId?: number, budgetCap?: number): Promise<any> => {
@@ -1071,11 +1096,11 @@ export const reportApi = {
     if (period) params.period = period;
     if (storeId) params.store_id = storeId;
     if (budgetCap) params.budget_cap = budgetCap;
-    return api.get('/reports/payroll-fund', Object.keys(params).length ? params : undefined);
+    return api.getShared('/reports/payroll-fund', Object.keys(params).length ? params : undefined);
   },
 
   getSalesPerformance: async (params?: { period?: string; store_id?: number }): Promise<any> => {
-    return api.get('/reports/sales-performance', params);
+    return api.getShared('/reports/sales-performance', params);
   },
 
   exportOverviewExcel: async (period?: string, storeId?: number): Promise<Blob> => {
@@ -1110,23 +1135,23 @@ export const reportApi = {
   getQuarterlyPayrollMatrix: async (year: number = 2026, storeId?: number): Promise<any> => {
     const params: Record<string, any> = { year };
     if (storeId) params.store_id = storeId;
-    return api.get('/reports/matrix/quarterly-payroll', params);
+    return api.getShared('/reports/matrix/quarterly-payroll', params);
   },
 
   getPayrollMatrixByStore: async (year: number = 2026): Promise<any> => {
-    return api.get('/reports/matrix/by-store', { year });
+    return api.getShared('/reports/matrix/by-store', { year });
   },
 
   getPayrollMatrixByEmployee: async (year: number = 2026, storeId?: number): Promise<any> => {
     const params: Record<string, any> = { year };
     if (storeId) params.store_id = storeId;
-    return api.get('/reports/matrix/by-employee', params);
+    return api.getShared('/reports/matrix/by-employee', params);
   },
 };
 
 export const storeApi = {
   getAll: async (): Promise<any[]> => {
-    return api.get<any[]>('/stores');
+    return api.getShared<any[]>('/stores');
   },
 };
 

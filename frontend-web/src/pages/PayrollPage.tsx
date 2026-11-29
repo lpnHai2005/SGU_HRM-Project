@@ -45,15 +45,6 @@ interface PayrollPeriodCacheEntry {
 const payrollPeriodCache = new Map<string, PayrollPeriodCacheEntry>()
 const annualSummaryCache = new Map<string, any>()
 
-function getPreviousPeriodKey(period: string): string | null {
-  const parts = period.split('-')
-  if (parts.length !== 2) return null
-  const year = Number(parts[0])
-  const month = Number(parts[1])
-  if (!year || !month) return null
-  const d = new Date(year, month - 2, 1)
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
-}
 
 function getStatusBadgeClass(status?: string): string {
   switch (status) {
@@ -531,100 +522,63 @@ export function PayrollPage({ user }: PayrollPageProps) {
     }
   }, [])
 
-  // Load payrolls (kết hợp In-Memory Cache + Promise.all song song giúp tải nhanh gấp nhiều lần)
+  const payrollLoad = useRef(0)
+  const payrollScope = JSON.stringify([user?.user_id, user?.roles, canRunPayroll])
   const fetchPayrolls = useCallback(async (forceRefresh = true): Promise<Payroll[]> => {
-    const cached = payrollPeriodCache.get(selectedPeriod)
-    if (cached && !forceRefresh) {
-      setPayrolls(cached.payrolls)
-      setWorkingDaysInfo(cached.workingDaysInfo)
-      setImportStatus(cached.importStatus)
-      setLastCalculatedAt(cached.lastCalculatedAt)
-      setIsLoading(false)
-      // Nếu dữ liệu cache mới tải trong vòng 45 giây thì dùng ngay không cần gọi lại mạng
-      if (Date.now() - cached.fetchedAt < 45_000) {
-        return cached.payrolls
-      }
-    } else if (cached) {
-      // Hiển thị tức thì dữ liệu kỳ đã có trên màn hình trong khi cập nhật ngầm
-      setPayrolls(cached.payrolls)
-    } else {
-      setIsLoading(true)
+    const load = ++payrollLoad.current
+    const cacheKey = `${payrollScope}:${selectedPeriod}`
+    const cached = payrollPeriodCache.get(cacheKey)
+    if (!forceRefresh || !cached) {
+      setPayrolls(cached?.payrolls || [])
+      setWorkingDaysInfo(cached?.workingDaysInfo || null)
+      setImportStatus(cached?.importStatus || null)
+      setLastCalculatedAt(cached?.lastCalculatedAt || null)
+    }
+    setIsLoading(!cached)
+    if (!forceRefresh && cached && Date.now() - cached.fetchedAt < 45_000) {
+      return cached.payrolls
     }
 
+    let rows: Payroll[]
     try {
-      const [data, wdInfo, impInfo, calcRun] = await Promise.all([
-        payrollApi.getAll({ period: selectedPeriod }),
-        payrollApi.getWorkingDays(selectedPeriod).catch(() => null),
-        canRunPayroll ? payrollApi.getImportStatus(selectedPeriod).catch(() => null) : Promise.resolve(null),
-        payrollApi.getCalculationRun(selectedPeriod).catch(() => null),
-      ])
-
-      const rows = data || []
-      const calcAt = calcRun?.calculated_at || null
-
-      setPayrolls(rows)
-      setWorkingDaysInfo(wdInfo)
-      if (canRunPayroll) setImportStatus(impInfo)
-      setLastCalculatedAt(calcAt)
-
-      payrollPeriodCache.set(selectedPeriod, {
-        payrolls: rows,
-        workingDaysInfo: wdInfo,
-        importStatus: impInfo,
-        lastCalculatedAt: calcAt,
-        fetchedAt: Date.now(),
-      })
-
-      if (rows.length > 0) {
-        setSelectedPayroll(prev => {
-          if (!prev) return null
-          return (
-            rows.find(p => p.payroll_id === prev.payroll_id) ||
-            rows.find(p => p.employee_id === prev.employee_id && p.salary_period === prev.salary_period) ||
-            null
-          )
-        })
-      } else {
-        setSelectedPayroll(null)
-      }
-
-      // Tải trước (prefetch) ngầm kỳ lương liền trước vào cache để người dùng chuyển tháng là hiện ngay
-      const prevPeriod = getPreviousPeriodKey(selectedPeriod)
-      if (prevPeriod && !payrollPeriodCache.has(prevPeriod)) {
-        Promise.all([
-          payrollApi.getAll({ period: prevPeriod }),
-          payrollApi.getWorkingDays(prevPeriod).catch(() => null),
-          canRunPayroll ? payrollApi.getImportStatus(prevPeriod).catch(() => null) : Promise.resolve(null),
-          payrollApi.getCalculationRun(prevPeriod).catch(() => null),
-        ])
-          .then(([pRows, pWd, pImp, pRun]) => {
-            payrollPeriodCache.set(prevPeriod, {
-              payrolls: pRows || [],
-              workingDaysInfo: pWd,
-              importStatus: pImp,
-              lastCalculatedAt: pRun?.calculated_at || null,
-              fetchedAt: Date.now(),
-            })
-          })
-          .catch(() => {})
-      }
-
-      return rows
+      rows = (await payrollApi.getAll({ period: selectedPeriod })) || []
     } catch (err: any) {
-      console.error('Error fetching payrolls:', err)
-      setFeedbackMessage({ type: 'error', text: err.message || 'Lỗi khi tải danh sách bảng lương' })
-      if (!cached) setPayrolls([])
+      if (load === payrollLoad.current) {
+        console.error('Error fetching payrolls:', err)
+        setFeedbackMessage({ type: 'error', text: err.message || 'Lỗi khi tải danh sách bảng lương' })
+        setIsLoading(false)
+      }
       return cached?.payrolls || []
-    } finally {
-      setIsLoading(false)
     }
-  }, [selectedPeriod, canRunPayroll])
+    if (load !== payrollLoad.current) return rows
+
+    setPayrolls(rows)
+    setSelectedPayroll(prev => prev
+      ? rows.find(p => p.payroll_id === prev.payroll_id) ||
+        rows.find(p => p.employee_id === prev.employee_id && p.salary_period === prev.salary_period) || null
+      : null)
+    setIsLoading(false)
+
+    const [workingDaysInfo, importStatus, calcRun] = await Promise.all([
+      payrollApi.getWorkingDays(selectedPeriod).catch(() => null),
+      canRunPayroll ? payrollApi.getImportStatus(selectedPeriod).catch(() => null) : Promise.resolve(null),
+      payrollApi.getCalculationRun(selectedPeriod).catch(() => null),
+    ])
+    if (load === payrollLoad.current) {
+      const lastCalculatedAt = calcRun?.calculated_at || null
+      setWorkingDaysInfo(workingDaysInfo)
+      setImportStatus(importStatus)
+      setLastCalculatedAt(lastCalculatedAt)
+      payrollPeriodCache.set(cacheKey, { payrolls: rows, workingDaysInfo, importStatus, lastCalculatedAt, fetchedAt: Date.now() })
+    }
+    return rows
+  }, [selectedPeriod, canRunPayroll, payrollScope])
 
   useEffect(() => {
-    fetchPayrolls(false)
-  }, [fetchPayrolls, selectedPeriod])
+    void fetchPayrolls(false)
+    return () => { payrollLoad.current++ }
+  }, [fetchPayrolls])
 
-  // Fetch annual data when annual tab is active or selected employee changes (có cache)
   const fetchAnnualSummary = useCallback(async (empId: number, year: string) => {
     const cacheKey = `${empId}:${year}`
     const cached = annualSummaryCache.get(cacheKey)

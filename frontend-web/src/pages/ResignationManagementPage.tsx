@@ -20,7 +20,7 @@ import {
 } from '../components/ResignationActionDialogs'
 import { resignationApi } from '../services/resignationService'
 import { contractApi } from '../services/contractService'
-import { default as api } from '../services/api'
+import { employeeApi } from '../services/api'
 import { formatDate, getInitials } from '../utils/formatters'
 import {
   type Resignation,
@@ -156,12 +156,7 @@ export function ResignationManagementPage({ user }: ResignationManagementPagePro
 
   // Load employees for create modal
   useEffect(() => {
-    api
-      .get<any>('/employees', { page_size: 200, employment_status: 'ACTIVE' })
-      .then((res) => {
-        const list = Array.isArray(res) ? res : res.data || []
-        setEmployees(list)
-      })
+    employeeApi.getOptions().then(setEmployees)
       .catch(console.error)
   }, [])
 

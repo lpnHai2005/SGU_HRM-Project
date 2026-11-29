@@ -9,7 +9,7 @@ import { EmptyState } from '../components/common/EmptyState'
 import { EmployeeSearchSelect } from '../components/common/EmployeeSearchSelect'
 import { LEAVE_STATUS_LABELS } from '../constants/navigation'
 import { formatDate } from '../utils/formatters'
-import type { LeaveRequest, LeaveBalance, LeaveType, LeaveRequestCreate, Employee, PublicHoliday } from '../types'
+import type { LeaveRequest, LeaveBalance, LeaveType, LeaveRequestCreate, EmployeeOption, PublicHoliday } from '../types'
 import { leaveApi, employeeApi, payrollApi } from '../services/api'
 import { TablePagination, useClientPagination } from '../components/common/TablePagination'
 import './PayslipPrint.css'
@@ -177,7 +177,7 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
   const [rejectModalRequest, setRejectModalRequest] = useState<LeaveRequest | null>(null)
 
   // Form states
-  const [employeeList, setEmployeeList] = useState<Employee[]>([])
+  const [employeeList, setEmployeeList] = useState<EmployeeOption[]>([])
   const [selectedEmpBalance, setSelectedEmpBalance] = useState<LeaveBalance | null>(null)
   const [loadingEmployees, setLoadingEmployees] = useState(false)
 
@@ -244,10 +244,10 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
     return leaveTypes.find(t => t.leave_type_id === newRequest.leave_type_id)
   }, [leaveTypes, newRequest.leave_type_id])
 
-  const handleSelectEmployee = async (empOrId: Employee | number | string | null, empObj?: any) => {
+  const handleSelectEmployee = async (empOrId: EmployeeOption | number | string | null, empObj?: any) => {
     let numericId: number | null = null
     if (typeof empOrId === 'object' && empOrId !== null) {
-      numericId = (empOrId as Employee).employee_id
+      numericId = (empOrId as EmployeeOption).employee_id
     } else if (empOrId) {
       numericId = Number(empOrId)
     }
@@ -428,50 +428,57 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
     })
   }
 
-  // Fetch all leave data
+  const leaveLoad = useRef(0)
+  const [isLoadingLeaveForm, setIsLoadingLeaveForm] = useState(true)
   const fetchLeaveData = useCallback(async () => {
+    const load = ++leaveLoad.current
     setIsLoading(true)
     try {
-      const [requests, balance, types, stats, holidays] = await Promise.all([
-        leaveApi.getAll(isPersonalView ? { employee_id: user.employee_id } : undefined),
-        leaveApi.getMyBalance(),
-        leaveApi.getTypes(),
-        isPersonalView ? Promise.resolve(null) : leaveApi.getStats().catch(() => null),
-        payrollApi.getHolidays().catch(() => [] as PublicHoliday[]),
-      ])
-      // Thôi việc xử lý ở /resignations & /my-resignation, không hiện ở trang nghỉ phép
+      const requests = await leaveApi.getAll(isPersonalView ? { employee_id: user.employee_id } : undefined)
+      if (load !== leaveLoad.current) return
       const leaveOnly = (requests || []).filter(req => !isResignationRecord(req))
       setLeaveRequests(isPersonalView ? leaveOnly.filter(req => req.employee_id === user.employee_id) : leaveOnly)
-      setLeaveBalance(balance)
-      setPublicHolidays(holidays || [])
-      const leaveTypesOnly = (types || []).filter(t => t.type_code !== 'THOI_VIEC' && t.leave_type_id !== 6)
-      setLeaveTypes(leaveTypesOnly)
-      setLeaveStats(stats)
-      if (leaveTypesOnly.length > 0 && !newRequest.leave_type_id) {
-        setNewRequest(prev => ({ ...prev, leave_type_id: leaveTypesOnly[0].leave_type_id }))
-      }
-
-      if (!isPersonalView) {
-        setLoadingEmployees(true)
-        employeeApi.getAll({ status: 'ACTIVE' })
-          .then(emps => setEmployeeList(emps || []))
-          .catch(err => console.error('Error fetching employees:', err))
-          .finally(() => setLoadingEmployees(false))
-      }
     } catch (err) {
-      console.error('Error fetching leave data:', err)
+      console.error('Error fetching leave requests:', err)
     } finally {
-      setIsLoading(false)
+      if (load === leaveLoad.current) setIsLoading(false)
     }
-  }, [newRequest.leave_type_id, isPersonalView, user.employee_id])
+    if (load !== leaveLoad.current) return
+
+    const [balance, types, stats, holidays] = await Promise.all([
+      leaveApi.getMyBalance().catch(() => null),
+      leaveApi.getTypes().catch(() => [] as LeaveType[]),
+      isPersonalView ? Promise.resolve(null) : leaveApi.getStats().catch(() => null),
+      payrollApi.getHolidays().catch(() => [] as PublicHoliday[]),
+    ])
+    if (load !== leaveLoad.current) return
+    setLeaveBalance(balance)
+    setPublicHolidays(holidays || [])
+    const leaveTypesOnly = (types || []).filter(t => t.type_code !== 'THOI_VIEC' && t.leave_type_id !== 6)
+    setLeaveTypes(leaveTypesOnly)
+    setLeaveStats(stats)
+    if (leaveTypesOnly.length > 0) {
+      setNewRequest(prev => prev.leave_type_id ? prev : { ...prev, leave_type_id: leaveTypesOnly[0].leave_type_id })
+    }
+    setIsLoadingLeaveForm(false)
+
+    if (!isPersonalView) {
+      setLoadingEmployees(true)
+      employeeApi.getOptions({ status: 'ACTIVE' })
+        .then(emps => { if (load === leaveLoad.current) setEmployeeList(emps || []) })
+        .catch(err => console.error('Error fetching employees:', err))
+        .finally(() => { if (load === leaveLoad.current) setLoadingEmployees(false) })
+    }
+  }, [isPersonalView, user.employee_id])
 
   // Open Create Modal and optionally preselect employee
   const handleOpenCreateModal = async (targetEmpId?: number) => {
+    if (isLoadingLeaveForm) return
     let activeEmployees = employeeList
     if (!isPersonalView && employeeList.length === 0) {
       setLoadingEmployees(true)
       try {
-        const emps = await employeeApi.getAll({ status: 'ACTIVE' })
+        const emps = await employeeApi.getOptions({ status: 'ACTIVE' })
         activeEmployees = emps || []
         setEmployeeList(activeEmployees)
       } catch (err) {
@@ -528,7 +535,9 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
   }, [isPersonalView, user.employee_id])
 
   useEffect(() => {
-    fetchLeaveData()
+    setIsLoadingLeaveForm(true)
+    void fetchLeaveData()
+    return () => { leaveLoad.current++ }
   }, [fetchLeaveData])
 
   useEffect(() => {
@@ -929,7 +938,7 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
           </p>
         </div>
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-          <button className="btn btn-primary" onClick={() => handleOpenCreateModal()}>
+          <button className="btn btn-primary" disabled={isLoadingLeaveForm} onClick={() => handleOpenCreateModal()}>
             {Icons.plus}
             {isPersonalView ? 'Tạo đơn xin nghỉ phép' : 'Tạo đơn cho nhân viên'}
           </button>

@@ -29,7 +29,7 @@ import {
 import { MonthlyVerifiedOvertimePanel } from './MonthlyVerifiedOvertimePanel'
 import { EmployeeAttendanceDetailModal } from './EmployeeAttendanceDetailModal'
 import { EmployeeAttendancePrintModal } from './EmployeeAttendancePrintModal'
-import { scheduleLabels } from './ActivityPage'
+import { scheduleLabels } from '../utils/operations'
 import './MonthlyAttendancePage.css'
 
 type QuickStatusType = 'ALL' | 'LATE' | 'EARLY' | 'REVIEW' | 'STANDARD'
@@ -83,6 +83,8 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
 
   // Modals state
   const [selectedEmployeeForDetail, setSelectedEmployeeForDetail] = useState<any | null>(null)
+  const [detailEmployeeId, setDetailEmployeeId] = useState<number | null>(null)
+  const [printEmployeeId, setPrintEmployeeId] = useState<number | null>(null)
   const [highlightedAttendanceId, setHighlightedAttendanceId] = useState<number | null>(null)
   const [highlightedWorkDate, setHighlightedWorkDate] = useState<string | null>(null)
   const handledDeepLinkRef = useRef<string | null>(null)
@@ -109,7 +111,7 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
   )
 
   useEffect(() => {
-    api.get('/operations/filter-options').then(setOptions).catch(e => setError(e.message))
+    api.getShared('/operations/filter-options').then(setOptions).catch(e => setError(e.message))
   }, [])
 
   const [refreshCount, setRefreshCount] = useState(0)
@@ -117,11 +119,11 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
   useEffect(() => {
     let active = true
     setLoading(true)
-    api
-      .get<any>(
-        '/operations/monthly-attendance',
-        Object.fromEntries(Object.entries({ period, ...filters }).filter(([, v]) => v !== ''))
-      )
+    const params = Object.fromEntries(Object.entries({ period, ...filters, detail: false }).filter(([, v]) => v !== ''))
+    const request = refreshCount === 0
+      ? api.getShared<any>('/operations/monthly-attendance', params)
+      : api.get<any>('/operations/monthly-attendance', params)
+    request
       .then(data => {
         if (active) {
           const freshEmployees = data.employees || []
@@ -139,12 +141,6 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
               penalty: data.late_penalty_amount,
             })
           }
-          if (selectedEmployeeForDetail) {
-            const updated = freshEmployees.find(
-              (e: any) => e.employee_id === selectedEmployeeForDetail.employee_id
-            )
-            if (updated) setSelectedEmployeeForDetail(updated)
-          }
           if (deepLinkEmployeeId && (!deepLinkPeriod || deepLinkPeriod === period)) {
             const deepKey = `${period}|${deepLinkEmployeeId}|${deepLinkAttendanceId || ''}|${deepLinkWorkDate || ''}`
             if (handledDeepLinkRef.current !== deepKey) {
@@ -153,7 +149,7 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
               )
               if (target) {
                 handledDeepLinkRef.current = deepKey
-                setSelectedEmployeeForDetail(target)
+                setDetailEmployeeId(target.employee_id)
                 const parsedAttId = deepLinkAttendanceId ? Number(deepLinkAttendanceId) : NaN
                 setHighlightedAttendanceId(Number.isFinite(parsedAttId) ? parsedAttId : null)
                 setHighlightedWorkDate(deepLinkWorkDate || null)
@@ -173,6 +169,39 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
       active = false
     }
   }, [period, filters, refreshCount])
+
+  useEffect(() => {
+    let active = true
+    const loadEmployee = async (employeeId: number, select: (value: any) => void) => {
+      try {
+        const params = Object.fromEntries(
+          Object.entries({ period, ...filters, employee_id: employeeId }).filter(([, value]) => value !== '')
+        )
+        const result = await (refreshCount === 0
+          ? api.getShared<{ employees: any[] }>('/operations/monthly-attendance', params)
+          : api.get<{ employees: any[] }>('/operations/monthly-attendance', params))
+        if (active) select(result.employees[0] ?? null)
+      } catch (error) {
+        if (active) {
+          setError(error instanceof Error ? error.message : 'Không tải được chi tiết bảng công.')
+          select(null)
+        }
+      }
+    }
+    if (detailEmployeeId !== null) {
+      void loadEmployee(detailEmployeeId, value => {
+        setSelectedEmployeeForDetail(value)
+        if (!value) setDetailEmployeeId(null)
+      })
+    }
+    if (printEmployeeId !== null) {
+      void loadEmployee(printEmployeeId, value => {
+        setSelectedEmployeeForPrint(value)
+        setPrintEmployeeId(null)
+      })
+    }
+    return () => { active = false }
+  }, [period, filters, refreshCount, detailEmployeeId, printEmployeeId])
 
   // Lọc danh sách theo searchTerm và quickStatus
   const filteredRows = useMemo(() => {
@@ -650,7 +679,7 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
                     : getValidLateDates(p.sessions || [])
                   const unreviewedLateMins = p.unreviewed_late_minutes ?? 0
                   const unreviewedEarlyMins = p.unreviewed_early_minutes ?? 0
-                  const sessionTotal = p.sessions?.length || 0
+                  const sessionTotal = p.session_count ?? p.sessions?.length ?? 0
                   const latePenalty = p.late_penalty_amount ?? (p.late_session_count || 0) * policySettings.penalty
 
                   return (
@@ -665,7 +694,7 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
                             <button
                               type="button"
                               className="hr-emp-name-btn"
-                              onClick={() => setSelectedEmployeeForDetail(p)}
+                              onClick={() => setDetailEmployeeId(p.employee_id)}
                               title="Bấm để xem chi tiết từng phiên"
                             >
                               {p.employee_name}
@@ -908,7 +937,7 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
                           <button
                             type="button"
                             className="btn btn-secondary btn-sm btn-icon hr-btn-detail"
-                            onClick={() => setSelectedEmployeeForDetail(p)}
+                            onClick={() => setDetailEmployeeId(p.employee_id)}
                             title="Mở pop-up xem danh sách chi tiết các phiên chấm công"
                             aria-label={`Chi tiết bảng công ${p.employee_name}`}
                           >
@@ -919,7 +948,7 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
                           <button
                             type="button"
                             className="btn btn-outline btn-sm btn-icon hr-btn-pdf"
-                            onClick={() => setSelectedEmployeeForPrint(p)}
+                            onClick={() => setPrintEmployeeId(p.employee_id)}
                             title="Mở bảng xem trước & in bảng công cá nhân chuẩn A4"
                             aria-label={`Xuất PDF bảng công ${p.employee_name}`}
                           >
@@ -964,6 +993,9 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
       )}
 
       {/* 5. POP-UP MODAL CHI TIẾT CÔNG NHÂN VIÊN */}
+      {((detailEmployeeId !== null && !selectedEmployeeForDetail) || printEmployeeId !== null) && (
+        <p role="status">Đang tải chi tiết bảng công…</p>
+      )}
       {selectedEmployeeForDetail && (
         <EmployeeAttendanceDetailModal
           employee={selectedEmployeeForDetail}
@@ -974,6 +1006,7 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
           highlightAttendanceId={highlightedAttendanceId}
           highlightWorkDate={highlightedWorkDate}
           onClose={() => {
+            setDetailEmployeeId(null)
             setSelectedEmployeeForDetail(null)
             setHighlightedAttendanceId(null)
             setHighlightedWorkDate(null)
@@ -1333,7 +1366,7 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
           employeeId={filters.employee_id}
           user={user}
           attendanceSessions={rows.flatMap((p: any) =>
-            (p.sessions || []).map((s: any) => ({
+            (p.session_refs || p.sessions || []).map((s: any) => ({
               ...s,
               employee_name: p.employee_name,
               employee_code: p.employee_code,

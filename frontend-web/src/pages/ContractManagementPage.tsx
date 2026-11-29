@@ -16,6 +16,7 @@ import { ContractTerminateDialog } from '../components/ContractTerminateDialog'
 import { contractApi } from '../services/contractService'
 import { employeeApi, default as api } from '../services/api'
 import { formatDate, formatCurrency, getInitials } from '../utils/formatters'
+import type { Lookups } from '../types'
 import {
   type Contract,
   type ContractStats,
@@ -43,7 +44,7 @@ export function ContractManagementPage({ user }: ContractManagementPageProps) {
   const [pageSize, setPageSize] = useState(20)
 
   // Lookups & Employees for forms and filters
-  const [lookups, setLookups] = useState<any>(null)
+  const [lookups, setLookups] = useState<Lookups | null>(null)
   const [employees, setEmployees] = useState<any[]>([])
 
   // Filters
@@ -106,17 +107,17 @@ export function ContractManagementPage({ user }: ContractManagementPageProps) {
   const canManage = useMemo(() => {
     return userRoles.includes('HR_MANAGER') || userRoles.includes('DIRECTOR')
   }, [userRoles])
+  const branchOnly = userRoles.includes('STORE_MANAGER') && !canManage
+  const departmentOptions = (branchOnly ? stats?.filter_options?.departments : lookups?.departments) ?? []
+  const positionOptions = (branchOnly ? stats?.filter_options?.positions : lookups?.positions) ?? []
 
   // Load lookups and employees
   useEffect(() => {
+    if (branchOnly) return
     employeeApi.getLookups().then(data => setLookups(data)).catch(console.error)
-    api.get<any>('/employees', { page_size: 200, employment_status: 'ACTIVE' })
-      .then(res => {
-        const list = Array.isArray(res) ? res : res.data || []
-        setEmployees(list)
-      })
+    employeeApi.getOptions().then(setEmployees)
       .catch(console.error)
-  }, [])
+  }, [branchOnly])
 
   // Fetch contracts
   const fetchContracts = useCallback(async () => {
@@ -645,9 +646,10 @@ export function ContractManagementPage({ user }: ContractManagementPageProps) {
               <option value="INDEFINITE">Không xác định thời hạn</option>
             </select>
 
-            {lookups?.departments && lookups.departments.length > 0 && (
+            {departmentOptions.length > 0 && (
               <select
                 className="form-select"
+                aria-label="Lọc theo phòng ban"
                 value={departmentFilter}
                 onChange={(e) => {
                   setDepartmentFilter(e.target.value)
@@ -656,7 +658,7 @@ export function ContractManagementPage({ user }: ContractManagementPageProps) {
                 style={{ width: 'auto', minWidth: '150px' }}
               >
                 <option value="">Tất cả phòng ban</option>
-                {lookups.departments.map((d: any) => (
+                {departmentOptions.map(d => (
                   <option key={d.department_id} value={d.department_id}>
                     {d.department_name}
                   </option>
@@ -664,9 +666,10 @@ export function ContractManagementPage({ user }: ContractManagementPageProps) {
               </select>
             )}
 
-            {lookups?.positions && lookups.positions.length > 0 && (
+            {positionOptions.length > 0 && (
               <select
                 className="form-select"
+                aria-label="Lọc theo chức vụ"
                 value={positionFilter}
                 onChange={(e) => {
                   setPositionFilter(e.target.value)
@@ -675,7 +678,7 @@ export function ContractManagementPage({ user }: ContractManagementPageProps) {
                 style={{ width: 'auto', minWidth: '150px' }}
               >
                 <option value="">Tất cả chức vụ</option>
-                {lookups.positions.map((p: any) => (
+                {positionOptions.map(p => (
                   <option key={p.position_id} value={p.position_id}>
                     {p.position_name}
                   </option>

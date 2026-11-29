@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { createPortal } from 'react-dom'
 import { Icons } from '../components/common/Icons'
 import { EmptyState } from '../components/common/EmptyState'
-import { TablePagination, useClientPagination } from '../components/common/TablePagination'
+import { TablePagination } from '../components/common/TablePagination'
 import { DatePicker } from '../components/common/DatePicker'
 import { ContractHistory } from '../components/ContractHistory'
 import { getInitials, getRoleFromUser, formatDate, formatCurrency } from '../utils/formatters'
@@ -52,6 +52,8 @@ const todayVietnam = () => new Intl.DateTimeFormat('en-CA', {
 export function EmployeeListPage({ user }: EmployeeListPageProps) {
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
+  const role = getRoleFromUser(user)
+  const canFilterStore = role !== 'STORE_MANAGER'
   const [employees, setEmployees] = useState<Employee[]>([])
   const [searchTerm, setSearchTerm] = useState(() => searchParams.get('search') || '')
   const [filterStatus, setFilterStatus] = useState('all')
@@ -215,26 +217,43 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
     }
   }, [openMenuId])
 
+  const [pageSize, setPageSize] = useState(20)
+  const [pagination, setPagination] = useState({ key: '', page: 1 })
+  const [employeeTotal, setEmployeeTotal] = useState(0)
+  const [resultPage, setResultPage] = useState(1)
+  const employeeLoad = useRef(0)
+  const storeFilter = canFilterStore ? filterStore : null
+  const filterKey = JSON.stringify([storeFilter, filterStatus, filterPosition, searchTerm, advancedSearch])
+  const page = pagination.key === filterKey ? pagination.page : 1
+
   const fetchEmployees = useCallback(async () => {
+    const load = ++employeeLoad.current
     setIsLoading(true)
     try {
       const { employeeApi } = await import('../services/api')
-      const params: any = {}
-      if (filterStore) params.store_id = filterStore
-      if (filterStatus !== 'all') params.status = filterStatus
-      if (searchTerm) params.search = searchTerm
-      if (advancedSearch.length) params.conditions = JSON.stringify(advancedSearch.map(toSearchPayload))
-
-      const data = await employeeApi.getAll(params)
-      setEmployees(data || [])
+      const result = await employeeApi.getPage({
+        page, page_size: pageSize,
+        store_id: storeFilter || undefined,
+        status: filterStatus === 'all' ? undefined : filterStatus,
+        position_id: filterPosition || undefined,
+        search: searchTerm || undefined,
+        conditions: advancedSearch.length ? JSON.stringify(advancedSearch.map(toSearchPayload)) : undefined,
+      })
+      if (load !== employeeLoad.current) return
+      setEmployees(result.data || [])
+      setEmployeeTotal(result.total)
+      setResultPage(result.page)
     } catch (err: any) {
+      if (load !== employeeLoad.current) return
       console.error('Error fetching employees:', err)
       setEmployees([])
+      setEmployeeTotal(0)
+      setResultPage(1)
       if (advancedSearch.length) showToast('error', err?.message || 'Điều kiện tìm kiếm nâng cao không hợp lệ')
     } finally {
-      setIsLoading(false)
+      if (load === employeeLoad.current) setIsLoading(false)
     }
-  }, [filterStore, filterStatus, searchTerm, advancedSearch, showToast])
+  }, [page, pageSize, storeFilter, filterStatus, filterPosition, searchTerm, advancedSearch, showToast])
 
   const fetchLookups = useCallback(async () => {
     try {
@@ -247,9 +266,17 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
   }, [])
 
   useEffect(() => {
-    fetchEmployees()
-    fetchLookups()
-  }, [fetchEmployees, fetchLookups])
+    void fetchEmployees()
+    return () => { employeeLoad.current++ }
+  }, [fetchEmployees])
+
+  useEffect(() => {
+    void fetchLookups()
+  }, [fetchLookups])
+
+  useEffect(() => {
+    setPagination(previous => previous.key === filterKey ? previous : { key: filterKey, page: 1 })
+  }, [filterKey])
 
   useEffect(() => {
     fetch('/data/province.json')
@@ -259,20 +286,12 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
   }, [])
 
 
-  // Từ khóa đã được server lọc (không dấu); lọc lại ở client sẽ loại mất kết quả không dấu
-  const filteredEmployees = employees.filter(emp => !filterPosition || emp.position_id === filterPosition)
-  const { pageItems: pagedEmployees, paginationProps } = useClientPagination(
-    filteredEmployees,
-    `${filterStore}|${filterStatus}|${filterPosition}|${searchTerm}|${JSON.stringify(advancedSearch)}`,
-  )
-
   const clearAdvancedSearch = () => {
     setAdvancedSearch([])
   }
 
 
 
-  const role = getRoleFromUser(user)
   // ADMIN chỉ xem; thêm/sửa/cho thôi việc dành cho HR và Giám đốc.
   const canView = role === 'ADMIN' || role === 'HR_MANAGER' || role === 'DIRECTOR'
   const canManage = role === 'HR_MANAGER' || role === 'DIRECTOR'
@@ -1181,7 +1200,6 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
     if (openMenuId === null || !menuPos) return null
 
     const emp =
-      filteredEmployees.find((e) => e.employee_id === openMenuId) ||
       employees.find((e) => e.employee_id === openMenuId)
     if (!emp) return null
 
@@ -1304,7 +1322,7 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
                 onChange={(e) => setSearchTerm(e.target.value)}
               />
             </div>
-            {lookups?.stores && lookups.stores.length > 0 && (
+            {canFilterStore && lookups?.stores && lookups.stores.length > 0 && (
               <select
                 className="form-select"
                 value={filterStore || ''}
@@ -1393,7 +1411,7 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredEmployees.length === 0 ? (
+                  {employees.length === 0 ? (
                     <tr>
                       <td colSpan={8} style={{ padding: '36px 16px', textAlign: 'center' }}>
                         <EmptyState
@@ -1404,7 +1422,7 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
                       </td>
                     </tr>
                   ) : (
-                    pagedEmployees.map((emp, index) => (
+                    employees.map((emp, index) => (
                       <tr key={emp.employee_id}>
                         <td>
                           <div className="table-user-cell">
@@ -1482,7 +1500,7 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
                                 className={`btn btn-secondary btn-sm btn-icon ${openMenuId === emp.employee_id ? 'active' : ''}`}
                                 disabled={role === 'STORE_MANAGER' && emp.employee_id === user?.employee_id}
                                   title={role === 'STORE_MANAGER' && emp.employee_id === user?.employee_id ? 'Bạn không thể tự quản lý hồ sơ/phân ca của chính mình.' : 'Tùy chọn'}
-                                onClick={(e) => handleToggleMenu(e, emp.employee_id, index, pagedEmployees.length)}
+                                onClick={(e) => handleToggleMenu(e, emp.employee_id, index, employees.length)}
                               >
                                 {Icons.moreVertical}
                               </button>
@@ -1495,7 +1513,13 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
                 </tbody>
               </table>
             </div>
-            <TablePagination {...paginationProps} />
+            <TablePagination
+              page={resultPage}
+              pageSize={pageSize}
+              total={employeeTotal}
+              onPageChange={next => setPagination({ key: filterKey, page: next })}
+              onPageSizeChange={size => { setPageSize(size); setPagination({ key: filterKey, page: 1 }) }}
+            />
           </>
         )}
       </div>

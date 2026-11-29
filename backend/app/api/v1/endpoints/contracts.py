@@ -42,6 +42,25 @@ router = APIRouter()
 # 1. DANH SÁCH HỢP ĐỒNG VÀ THỐNG KÊ
 # ===============================================================================
 
+CONTRACT_DEPARTMENT = "COALESCE(c.department_id, e.department_id)"
+CONTRACT_POSITION = "COALESCE(c.position_id, e.position_id)"
+
+
+def _contract_read_scope(user: dict) -> tuple[str, dict, bool]:
+    roles = user.get("roles", [])
+    if "HR_MANAGER" in roles or "DIRECTOR" in roles:
+        return "", {}, False
+    if "STORE_MANAGER" in roles:
+        store_id = user.get("store_id")
+        if not store_id:
+            raise HTTPException(status_code=403, detail="Tài khoản chưa được gán cửa hàng")
+        return " AND e.store_id = :user_store_id", {"user_store_id": store_id}, True
+    employee_id = user.get("employee_id")
+    if not employee_id:
+        raise HTTPException(status_code=403, detail="Tài khoản chưa được liên kết nhân viên")
+    return " AND c.employee_id = :user_employee_id", {"user_employee_id": employee_id}, False
+
+
 @router.get("", summary="Danh sách hợp đồng lao động")
 async def list_contracts(
     status: Optional[str] = Query(None, description="Lọc theo trạng thái"),
@@ -67,9 +86,10 @@ async def list_contracts(
     """
     roles = current_user.get("roles", [])
     is_hr = "HR_MANAGER" in roles or "DIRECTOR" in roles
+    scope, params, branch_only = _contract_read_scope(current_user)
 
     # Base query
-    q = """
+    q = f"""
         SELECT c.contract_id, c.contract_number, c.employee_id, c.contract_type,
                c.start_date, c.end_date, c.basic_salary, c.insurance_salary,
                c.signed_date, c.status, c.notes, c.contract_file_url,
@@ -82,26 +102,11 @@ async def list_contracts(
         FROM contracts c
         JOIN employees e ON c.employee_id = e.employee_id
         LEFT JOIN stores s ON e.store_id = s.store_id
-        LEFT JOIN departments d ON COALESCE(c.department_id, e.department_id) = d.department_id
-        LEFT JOIN positions pos ON COALESCE(c.position_id, e.position_id) = pos.position_id
+        LEFT JOIN departments d ON {CONTRACT_DEPARTMENT} = d.department_id
+        LEFT JOIN positions pos ON {CONTRACT_POSITION} = pos.position_id
         LEFT JOIN contracts pc ON c.previous_contract_id = pc.contract_id
-        WHERE 1=1
+        WHERE 1=1 {scope}
     """
-    params = {}
-
-    # RBAC filtering
-    if not is_hr:
-        if "STORE_MANAGER" in roles:
-            if not current_user.get("store_id"):
-                raise HTTPException(status_code=403, detail="Tài khoản chưa được gán cửa hàng")
-            q += " AND e.store_id = :user_store_id"
-            params["user_store_id"] = current_user["store_id"]
-        else:
-            # EMPLOYEE - only own contracts
-            if not current_user.get("employee_id"):
-                raise HTTPException(status_code=403, detail="Tài khoản chưa được liên kết nhân viên")
-            q += " AND c.employee_id = :user_employee_id"
-            params["user_employee_id"] = current_user["employee_id"]
 
     # Apply filters
     if status:
@@ -126,11 +131,12 @@ async def list_contracts(
         params["store_id"] = store_id
 
     if department_id:
-        q += " AND e.department_id = :department_id"
+        department_column = CONTRACT_DEPARTMENT if branch_only else "e.department_id"
+        q += f" AND {department_column} = :department_id"
         params["department_id"] = department_id
 
     if position_id:
-        q += " AND (c.position_id = :position_id OR (c.position_id IS NULL AND e.position_id = :position_id))"
+        q += f" AND {CONTRACT_POSITION} = :position_id"
         params["position_id"] = position_id
 
     if search:
@@ -191,21 +197,8 @@ async def get_contract_stats(
     """
     Thống kê số lượng hợp đồng theo trạng thái.
     """
-    roles = current_user.get("roles", [])
-    is_hr = "HR_MANAGER" in roles or "DIRECTOR" in roles
-
-    base_where = "WHERE 1=1"
-    params = {}
-
-    if not is_hr:
-        if "STORE_MANAGER" in roles:
-            if current_user.get("store_id"):
-                base_where += " AND e.store_id = :store_id"
-                params["store_id"] = current_user["store_id"]
-        else:
-            if current_user.get("employee_id"):
-                base_where += " AND c.employee_id = :emp_id"
-                params["emp_id"] = current_user["employee_id"]
+    scope, params, branch_only = _contract_read_scope(current_user)
+    base_where = "WHERE 1=1" + scope
 
     # Active contracts (status = 'ACTIVE' and end_date is NULL or >= CURRENT_DATE)
     active_q = text(f"""
@@ -256,13 +249,34 @@ async def get_contract_stats(
     res = await db.execute(draft_q, params)
     draft_count = res.mappings().first()["count"]
 
-    return {
+    stats = {
         "active": active_count,
         "expiring_soon": expiring_count,
         "expired": expired_count,
         "terminated": terminated_count,
         "draft": draft_count
     }
+    if branch_only:
+        rows = (await db.execute(text(f"""
+            SELECT DISTINCT d.department_id, d.department_name, p.position_id, p.position_name
+            FROM contracts c JOIN employees e ON c.employee_id = e.employee_id
+            LEFT JOIN departments d ON d.department_id = {CONTRACT_DEPARTMENT}
+            LEFT JOIN positions p ON p.position_id = {CONTRACT_POSITION}
+            {base_where}
+        """), params)).mappings().all()
+        departments = {r["department_id"]: r["department_name"] for r in rows if r["department_id"] is not None}
+        positions = {r["position_id"]: r["position_name"] for r in rows if r["position_id"] is not None}
+        stats["filter_options"] = {
+            "departments": [
+                {"department_id": id_, "department_name": name}
+                for id_, name in sorted(departments.items(), key=lambda item: (item[1], item[0]))
+            ],
+            "positions": [
+                {"position_id": id_, "position_name": name}
+                for id_, name in sorted(positions.items(), key=lambda item: (item[1], item[0]))
+            ],
+        }
+    return stats
 
 
 # ===============================================================================

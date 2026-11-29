@@ -179,16 +179,16 @@ def _unaccent_match(columns, param: str) -> str:
     ) + ")"
 
 
-@router.get("", response_model=List[EmployeeOut], summary="Danh sách nhân sự chuỗi TechZone")
-async def list_employees(
-    store_id: Optional[int] = Query(None, description="Lọc theo chi nhánh cửa hàng"),
-    department_id: Optional[int] = Query(None, description="Lọc theo phòng ban"),
-    status: Optional[str] = Query(None, description="Lọc theo trạng thái"),
-    search: Optional[str] = Query(None, description="Tìm theo họ tên, mã NV, SĐT"),
-    conditions: Optional[str] = Query(None, description="Tìm nâng cao: JSON [{join, not, field, op, value, value2}]"),
-    current_user: dict = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db)
-):
+EMPLOYEE_LIST_FROM = """
+        FROM employees e
+        LEFT JOIN stores s ON e.store_id = s.store_id
+        JOIN departments d ON e.department_id = d.department_id
+        JOIN positions pos ON e.position_id = pos.position_id
+        JOIN education_levels edu ON e.education_level_id = edu.education_level_id
+"""
+
+
+def _employee_list_scope(current_user, store_id, department_id, employment_status, search, conditions, position_id=None):
     # Kiểm tra quyền: DIRECTOR, HR_MANAGER, STORE_MANAGER được phép xem danh sách nhân sự
     user_roles = current_user.get("roles", [])
     if not any(role in user_roles for role in ["DIRECTOR", "HR_MANAGER", "STORE_MANAGER"]):
@@ -200,44 +200,104 @@ async def list_employees(
     # Store Manager chỉ xem nhân viên chi nhánh mình phụ trách
     if "STORE_MANAGER" in user_roles and "HR_MANAGER" not in user_roles and "DIRECTOR" not in user_roles:
         store_id = current_user.get("store_id")
+        if not store_id:
+            raise HTTPException(403, "Tài khoản chưa được gán cửa hàng.")
 
-    base_query = f"""
+    where = " WHERE 1=1"
+    params = {}
+    if store_id:
+        where += " AND e.store_id = :store_id"
+        params["store_id"] = store_id
+    if department_id:
+        where += " AND e.department_id = :department_id"
+        params["department_id"] = department_id
+    if employment_status:
+        where += " AND e.employment_status = :status"
+        params["status"] = employment_status
+    if search:
+        where += " AND " + _unaccent_match(("e.full_name", "e.employee_code", "e.phone"), "search")
+        params["search"] = f"%{search}%"
+    if conditions:
+        # Bọc ngoặc rồi AND với bộ lọc/phạm vi ở trên để OR không vượt được giới hạn cửa hàng
+        advanced_sql = build_advanced_search(conditions, user_roles, params)
+        if advanced_sql:
+            where += " AND " + advanced_sql
+
+    if position_id:
+        where += " AND e.position_id = :position_id"
+        params["position_id"] = position_id
+    return where, params, user_roles
+
+
+def _employee_list_select(user_roles):
+    return f"""
         SELECT e.employee_id, e.employee_code, e.first_name, e.last_name, e.full_name,
                e.gender, e.dob, e.identity_card, e.phone, e.personal_email, e.company_email,
                e.permanent_address, e.current_address, e.store_id, e.department_id,
                e.position_id, e.education_level_id, e.join_date, e.employment_status,
                e.bank_account_number, e.bank_name, e.created_at,
                s.store_name, d.department_name, pos.position_name, edu.level_name as education_level_name{profile_detail_columns(user_roles)}
-        FROM employees e
-        LEFT JOIN stores s ON e.store_id = s.store_id
-        JOIN departments d ON e.department_id = d.department_id
-        JOIN positions pos ON e.position_id = pos.position_id
-        JOIN education_levels edu ON e.education_level_id = edu.education_level_id
-        WHERE 1=1
     """
-    params = {}
-    if store_id:
-        base_query += " AND e.store_id = :store_id"
-        params["store_id"] = store_id
-    if department_id:
-        base_query += " AND e.department_id = :department_id"
-        params["department_id"] = department_id
-    if status:
-        base_query += " AND e.employment_status = :status"
-        params["status"] = status
-    if search:
-        base_query += " AND " + _unaccent_match(("e.full_name", "e.employee_code", "e.phone"), "search")
-        params["search"] = f"%{search}%"
-    if conditions:
-        # Bọc ngoặc rồi AND với bộ lọc/phạm vi ở trên để OR không vượt được giới hạn cửa hàng
-        advanced_sql = build_advanced_search(conditions, user_roles, params)
-        if advanced_sql:
-            base_query += " AND " + advanced_sql
 
-    base_query += " ORDER BY e.employee_id ASC"
 
-    res = await db.execute(text(base_query), params)
-    return res.mappings().all()
+@router.get("", response_model=List[EmployeeOut], summary="Danh sách nhân sự chuỗi TechZone")
+async def list_employees(
+    store_id: Optional[int] = Query(None, description="Lọc theo chi nhánh cửa hàng"),
+    department_id: Optional[int] = Query(None, description="Lọc theo phòng ban"),
+    status: Optional[str] = Query(None, description="Lọc theo trạng thái"),
+    search: Optional[str] = Query(None, description="Tìm theo họ tên, mã NV, SĐT"),
+    conditions: Optional[str] = Query(None, description="Tìm nâng cao: JSON [{join, not, field, op, value, value2}]"),
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    where, params, user_roles = _employee_list_scope(
+        current_user, store_id, department_id, status, search, conditions
+    )
+    query = _employee_list_select(user_roles) + EMPLOYEE_LIST_FROM + where
+    result = await db.execute(text(query + " ORDER BY e.employee_id ASC"), params)
+    return result.mappings().all()
+
+
+@router.get("/metadata/page", summary="Danh sách nhân sự có phân trang")
+async def list_employee_page(
+    store_id: Optional[int] = None,
+    department_id: Optional[int] = None,
+    status: Optional[str] = None,
+    search: Optional[str] = None,
+    conditions: Optional[str] = None,
+    position_id: Optional[int] = None,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    where, params, user_roles = _employee_list_scope(
+        current_user, store_id, department_id, status, search, conditions, position_id
+    )
+    source = EMPLOYEE_LIST_FROM + where
+    total = (await db.execute(text("SELECT count(*) " + source), params)).scalar_one()
+    page = min(page, max(1, (total + page_size - 1) // page_size))
+    query = _employee_list_select(user_roles) + source + " ORDER BY e.employee_id ASC LIMIT :limit OFFSET :offset"
+    rows = (await db.execute(text(query), {**params, "limit": page_size, "offset": (page - 1) * page_size})).mappings()
+    return {"data": [EmployeeOut.model_validate(dict(row)) for row in rows], "total": total, "page": page}
+
+
+@router.get("/metadata/options", summary="Danh sách rút gọn cho bộ chọn nhân viên")
+async def list_employee_options(
+    store_id: Optional[int] = None,
+    status: Optional[str] = None,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    where, params, _ = _employee_list_scope(current_user, store_id, None, status, None, None)
+    query = """
+        SELECT e.employee_id, e.employee_code, e.first_name, e.last_name, e.full_name,
+               e.store_id, s.store_name, e.department_id, d.department_name,
+               e.position_id, pos.position_name, e.employment_status
+    """ + EMPLOYEE_LIST_FROM + where + " ORDER BY e.employee_id ASC"
+    rows = (await db.execute(text(query), params)).mappings().all()
+    return [dict(row) for row in rows]
+
 
 @router.get("/metadata/lookups", summary="Danh mục tham chiếu (phòng ban, cửa hàng, chức vụ, học vấn)")
 async def get_lookups(db: AsyncSession = Depends(get_db)):

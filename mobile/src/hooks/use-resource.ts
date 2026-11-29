@@ -1,14 +1,15 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { useSession } from '@/contexts/session';
 import { ApiError, request } from '@/services/attendance';
 export function useResource<T>(path: string | null, refreshInterval = 0) {
-  const { token, signOut } = useSession();
+  const { token, signOut, getProfile } = useSession();
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [version, setVersion] = useState(0);
+  const lastReload = useRef(0);
   useFocusEffect(useCallback(() => {
     if (!token || !path) return;
     let active = true;
@@ -19,7 +20,9 @@ export function useResource<T>(path: string | null, refreshInterval = 0) {
       fetching = true;
       if (foreground) setLoading(true);
       try {
-        const value = await request<T>(path, token);
+        const force = lastReload.current !== version;
+        lastReload.current = version;
+        const value = path === '/auth/me' ? await getProfile(force) as T : await request<T>(path, token);
         if (active && revision === version) { setData(value); setError(''); }
       } catch (e) {
         if (active) setError(e instanceof Error ? e.message : 'Không tải được dữ liệu.');
@@ -38,6 +41,6 @@ export function useResource<T>(path: string | null, refreshInterval = 0) {
       if (AppState.currentState === 'active') void load();
     }, refreshInterval) : undefined;
     return () => { active = false; subscription.remove(); clearInterval(timer); };
-  }, [path, token, signOut, version, refreshInterval]));
+  }, [path, token, signOut, version, refreshInterval, getProfile]));
   return { data, loading, error, reload: () => setVersion(v => v + 1) };
 }

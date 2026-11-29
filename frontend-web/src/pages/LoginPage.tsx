@@ -85,7 +85,7 @@ export function LoginPage({ onLogin, portal = 'staff' }: LoginPageProps) {
                 />
                 <button
                   type="button"
-                  className="password-toggle-btn"
+                  className="login-password-toggle"
                   onClick={() => setShowPassword(!showPassword)}
                   aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
                   aria-pressed={showPassword}

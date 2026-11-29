@@ -2,11 +2,15 @@
 import asyncio
 import unittest
 
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 
+from app.api.deps import get_current_user
 from app.api.v1.endpoints.payrolls import export_annual_payroll_excel, list_payrolls
 from app.api.v1.endpoints.leaves import get_leave_calendar
+from app.api.v1.endpoints.reports import router as reports_router
 from app.core.ai_chatbot_tools import get_employee_payroll
+from app.core.database import get_db
 
 
 class Result:
@@ -102,6 +106,49 @@ class StoreManagerPayrollTests(unittest.TestCase):
         res = asyncio.run(get_employee_payroll({'employee_code': 'TZ-009', 'salary_period': '2026-10'},
                                                {'roles': ['STORE_MANAGER'], 'store_id': 1, 'employee_id': 5}, Db()))
         self.assertIn('error', res)
+
+
+class BranchDashboardScopeTests(unittest.TestCase):
+    def setUp(self):
+        app = FastAPI()
+        app.include_router(reports_router, prefix='/reports')
+        self.user = {'roles': ['STORE_MANAGER'], 'store_id': 7, 'employee_id': 12}
+        app.dependency_overrides[get_current_user] = lambda: self.user
+        self.app = app
+        self.client = TestClient(app)
+
+    def test_branch_dashboard_uses_assigned_store_for_every_query(self):
+        class DashboardDb(RecordingDb):
+            async def execute(self, statement, params=None):
+                await super().execute(statement, params)
+                return self
+
+            def scalar(self):
+                return 0
+
+            def first(self):
+                return (0, 0)
+
+            def one(self):
+                return (0, 0, 0)
+
+        db = DashboardDb()
+        self.app.dependency_overrides[get_db] = lambda: db
+        response = self.client.get('/reports/branch-dashboard-stats?period=2026-11&store_id=99')
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(db.queries)
+        for query, params in db.queries:
+            self.assertIn('store_id = :store_id', query)
+            self.assertEqual(params['store_id'], 7)
+
+    def test_wrong_roles_and_unassigned_manager_are_denied(self):
+        self.app.dependency_overrides[get_db] = DenyDb
+        self.assertEqual(self.client.get('/reports/dashboard-stats').status_code, 403)
+        self.user['store_id'] = None
+        self.assertEqual(self.client.get('/reports/branch-dashboard-stats').status_code, 403)
+        for role in ('EMPLOYEE', 'ADMIN'):
+            self.user.update(roles=[role], store_id=7)
+            self.assertEqual(self.client.get('/reports/branch-dashboard-stats').status_code, 403)
 
 
 if __name__ == '__main__':

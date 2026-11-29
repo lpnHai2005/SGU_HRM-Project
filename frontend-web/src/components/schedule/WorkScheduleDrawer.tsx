@@ -3,7 +3,7 @@ import { toast } from 'sonner'
 import { Icons } from '../common/Icons'
 import { DatePicker } from '../common/DatePicker'
 import { workScheduleApi, employeeApi, leaveApi } from '../../services/api'
-import type { Employee, Lookups, WorkSchedule, WorkScheduleWrite, Contract, LeaveRequest } from '../../types'
+import type { EmployeeOption, Lookups, WorkSchedule, WorkScheduleWrite, Contract, LeaveRequest } from '../../types'
 
 export interface WorkScheduleDrawerProps {
   isOpen: boolean
@@ -14,7 +14,7 @@ export interface WorkScheduleDrawerProps {
   initialStoreId?: number
   user: any
   lookups: Lookups | null
-  employees: Employee[]
+  employees: EmployeeOption[]
   existingSchedules: WorkSchedule[]
   onSuccess: (message: string) => void
 }

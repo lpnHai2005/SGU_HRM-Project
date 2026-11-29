@@ -1,25 +1,27 @@
-import { useMemo, useState } from 'react'
+import { lazy, Suspense, useMemo, useState } from 'react'
 import { Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { Toaster, toast } from 'sonner'
 import { Icons } from '../components/common/Icons'
 import { ErrorBoundary } from '../components/common/ErrorBoundary'
 import { ConfirmHost, confirmAction } from '../components/common/ConfirmDialog'
-import { UserAccessPage } from '../pages/UserAccessPage'
-import { StoresPage } from '../pages/StoreManagementPage'
-import { AuditLogPage } from '../pages/AuditLogPage'
-import { AccountPage } from '../pages/AccountPage'
-import { OverviewPage } from '../pages/OverviewPage'
-import { PersonalSchedulesPage } from '../pages/PersonalSchedulesPage'
-import { AttendancePage } from '../pages/AttendancePage'
-import { LeaveRequestsPage } from '../pages/LeaveRequestsPage'
-import { OvertimeRequestsPage } from '../pages/OvertimeRequestsPage'
-import { MyResignationPage } from '../pages/MyResignationPage'
-import { MyPayslipPage } from '../pages/MyPayslipPage'
-import { ProjectsPage } from '../pages/ProjectsPage'
-import { ActivityPage } from '../pages/ActivityPage'
 import { StaffScope, toStaffRoles } from '../contexts/AuthContext'
 import { adminApi } from '../services/api'
 import { getInitials } from '../utils/formatters'
+
+const UserAccessPage = lazy(() => import('../pages/UserAccessPage').then(module => ({ default: module.UserAccessPage })))
+const StoresPage = lazy(() => import('../pages/StoreManagementPage').then(module => ({ default: module.StoresPage })))
+const AuditLogPage = lazy(() => import('../pages/AuditLogPage').then(module => ({ default: module.AuditLogPage })))
+const AccountPage = lazy(() => import('../pages/AccountPage').then(module => ({ default: module.AccountPage })))
+const OverviewPage = lazy(() => import('../pages/OverviewPage').then(module => ({ default: module.OverviewPage })))
+const PersonalSchedulesPage = lazy(() => import('../pages/PersonalSchedulesPage').then(module => ({ default: module.PersonalSchedulesPage })))
+const AttendancePage = lazy(() => import('../pages/AttendancePage').then(module => ({ default: module.AttendancePage })))
+const LeaveRequestsPage = lazy(() => import('../pages/LeaveRequestsPage').then(module => ({ default: module.LeaveRequestsPage })))
+const OvertimeRequestsPage = lazy(() => import('../pages/OvertimeRequestsPage').then(module => ({ default: module.OvertimeRequestsPage })))
+const MyResignationPage = lazy(() => import('../pages/MyResignationPage').then(module => ({ default: module.MyResignationPage })))
+const MyPayslipPage = lazy(() => import('../pages/MyPayslipPage').then(module => ({ default: module.MyPayslipPage })))
+const ProjectsPage = lazy(() => import('../pages/ProjectsPage').then(module => ({ default: module.ProjectsPage })))
+const ActivityPage = lazy(() => import('../pages/ActivityPage').then(module => ({ default: module.ActivityPage })))
+const pageLoading = <div className="page-container" role="status">Đang tải trang…</div>
 
 const NAV = [
   { path: '/admin/users', label: 'Tài khoản & Phân quyền', icon: 'shield', section: 'Quản trị hệ thống' },
@@ -205,6 +207,7 @@ export function AdminApp({ user, onLogout, theme, onToggleTheme, onCheckIn, onCh
 
       <main className="main-content">
         <ErrorBoundary>
+          <Suspense fallback={pageLoading}>
           <Routes>
             <Route path="/admin" element={<Navigate to="/admin/users" replace />} />
             <Route path="/admin/users" element={<UserAccessPage currentUserId={user.user_id} />} />
@@ -225,6 +228,7 @@ export function AdminApp({ user, onLogout, theme, onToggleTheme, onCheckIn, onCh
             <Route path="/my-resignation" element={staff(<MyResignationPage />)} />
             <Route path="*" element={<Navigate to="/admin" replace />} />
           </Routes>
+          </Suspense>
         </ErrorBoundary>
       </main>
     </div>

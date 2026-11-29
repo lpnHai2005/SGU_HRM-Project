@@ -46,7 +46,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
         // Optionally verify token still valid
         try {
-          const profile = await authApi.getMe();
+          const profile = await authApi.getMe(true);
           setUser({
             user_id: profile.user_id,
             username: profile.username,

@@ -17,10 +17,10 @@ from app.core.excel_exporter import create_styled_excel, create_multisheet_excel
 router = APIRouter()
 
 
-async def _dashboard_kpis(db: AsyncSession, current_user: dict, today: date) -> dict:
+async def _dashboard_kpis(db: AsyncSession, current_user: dict, today: date, *, branch_only: bool = False) -> dict:
     """Four workforce cards are independent of payroll and sales availability."""
     roles = set(current_user.get("roles", []))
-    manager_scope = "STORE_MANAGER" in roles and not roles.intersection({"HR_MANAGER", "DIRECTOR"})
+    manager_scope = branch_only or ("STORE_MANAGER" in roles and not roles.intersection({"HR_MANAGER", "DIRECTOR"}))
     store_id = current_user.get("store_id") if manager_scope else None
     if manager_scope and not store_id:
         raise HTTPException(403, "Tài khoản chưa được gán cửa hàng.")
@@ -75,6 +75,19 @@ async def get_dashboard_stats(
     current_user: dict = Depends(require_strict_roles(["DIRECTOR", "HR_MANAGER"])),
     db: AsyncSession = Depends(get_db)
 ):
+    return await _dashboard_stats(period, store_id, current_user, db)
+
+
+@router.get("/branch-dashboard-stats", summary="Số liệu tổng quan của chi nhánh đang quản lý")
+async def get_branch_dashboard_stats(
+    period: Optional[str] = Query(None, description="Kỳ thống kê (YYYY-MM)"),
+    current_user: dict = Depends(require_strict_roles(["STORE_MANAGER"])),
+    db: AsyncSession = Depends(get_db),
+):
+    return await _dashboard_stats(period, None, current_user, db, branch_only=True)
+
+
+async def _dashboard_stats(period, store_id, current_user, db, *, branch_only=False):
     """
     Số liệu KPI tổng hợp cho trang chủ Quản trị & Quản lý chi nhánh:
     - Tổng nhân sự đang làm việc tính theo mốc kỳ thống kê (Point-in-time headcount)
@@ -88,7 +101,7 @@ async def get_dashboard_stats(
     params = {"period": period}
 
     filter_store_id = store_id
-    store_manager_scope = "STORE_MANAGER" in roles and "HR_MANAGER" not in roles and "DIRECTOR" not in roles
+    store_manager_scope = branch_only or ("STORE_MANAGER" in roles and "HR_MANAGER" not in roles and "DIRECTOR" not in roles)
     if store_manager_scope:
         user_store_id = current_user.get("store_id")
         if not user_store_id:
@@ -159,7 +172,10 @@ async def get_dashboard_stats(
     resigned_employees = (await db.execute(text(total_resigned_query), params)).scalar() or 0
 
     # 5. Cửa hàng đang hoạt động
-    total_stores = (await db.execute(text("SELECT count(*) FROM stores WHERE is_active = TRUE"))).scalar() or 0
+    store_count_filter = " AND store_id = :store_id" if branch_only else ""
+    total_stores = (await db.execute(text(
+        "SELECT count(*) FROM stores WHERE is_active = TRUE" + store_count_filter
+    ), params)).scalar() or 0
 
     # 6. Quỹ lương kỳ
     pr_query = f"""
@@ -177,7 +193,7 @@ async def get_dashboard_stats(
     total_sales = float((await db.execute(text(sales_query), params)).scalar() or 0)
 
     # Chỉ số chấm công / nghỉ phép
-    kpis = await _dashboard_kpis(db, current_user, today)
+    kpis = await _dashboard_kpis(db, current_user, today, branch_only=branch_only)
 
     return {
         **kpis,
@@ -1233,58 +1249,41 @@ async def get_headcount_trend(
     - Tổng nhân sự cuối kỳ (active_total / active_count)
     """
     num_months = months if isinstance(months, int) else 6
-    # 1. Sinh danh sách các tháng từ hiện tại trở về trước
-    query_months = text("""
-        WITH RECURSIVE month_series AS (
-            SELECT DATE_TRUNC('month', CURRENT_DATE) AS m, 1 AS step
-            UNION ALL
-            SELECT (m - INTERVAL '1 month')::DATE, step + 1
-            FROM month_series
-            WHERE step < :months
+    rows = (await db.execute(text("""
+        WITH bounds AS (
+            SELECT date_trunc('month', CURRENT_DATE)::date AS current_month
+        ), months AS (
+            SELECT month::date AS month_start,
+                   (month + interval '1 month')::date AS next_month
+            FROM bounds CROSS JOIN LATERAL generate_series(
+                current_month - (:months - 1) * interval '1 month',
+                current_month, interval '1 month'
+            ) AS month
         )
-        SELECT TO_CHAR(m, 'YYYY-MM') as period,
-               (m + INTERVAL '1 month - 1 day')::DATE as month_end
-        FROM month_series
-        ORDER BY period ASC;
-    """)
-    m_rows = (await db.execute(query_months, {"months": num_months})).mappings().all()
+        SELECT to_char(month_start, 'YYYY-MM') AS period,
+               count(*) FILTER (WHERE join_date >= month_start AND join_date < next_month) AS hired,
+               count(*) FILTER (WHERE resignation_date >= month_start AND resignation_date < next_month) AS resigned,
+               count(*) FILTER (
+                   WHERE join_date < next_month
+                     AND (resignation_date IS NULL OR resignation_date >= next_month)
+                     AND employment_status IN ('ACTIVE', 'PROBATION', 'ON_LEAVE')
+               ) AS active
+        FROM months LEFT JOIN employees ON true
+        GROUP BY month_start
+        ORDER BY month_start
+    """), {"months": num_months})).mappings().all()
 
-    # 2. Thống kê theo từng tháng
     result = []
-    for row in m_rows:
+    for row in rows:
         period = row["period"]
-        m_end = row["month_end"]
-
-        # Số tuyển mới trong tháng
-        new_hires_res = await db.execute(text("""
-            SELECT COUNT(*) FROM employees 
-            WHERE TO_CHAR(join_date, 'YYYY-MM') = :period
-        """), {"period": period})
-        new_hires = new_hires_res.scalar() or 0
-
-        # Số thôi việc trong tháng
-        resigned_res = await db.execute(text("""
-            SELECT COUNT(*) FROM employees 
-            WHERE TO_CHAR(resignation_date, 'YYYY-MM') = :period
-        """), {"period": period})
-        resigned = resigned_res.scalar() or 0
-
-        # Tổng quân số đang làm việc tính đến cuối tháng
-        active_res = await db.execute(text("""
-            SELECT COUNT(*) FROM employees 
-            WHERE join_date <= :m_end 
-              AND (resignation_date IS NULL OR resignation_date > :m_end)
-              AND employment_status IN ('ACTIVE', 'PROBATION', 'ON_LEAVE')
-        """), {"m_end": m_end})
-        active_count = active_res.scalar() or 0
-
-        final_active = max(active_count, new_hires)
+        new_hires = row["hired"]
+        final_active = max(row["active"], new_hires)
         result.append({
             "period": period,
             "month": period,
             "new_hires": new_hires,
             "hired": new_hires,
-            "resigned": resigned,
+            "resigned": row["resigned"],
             "active_count": final_active,
             "active_total": final_active
         })

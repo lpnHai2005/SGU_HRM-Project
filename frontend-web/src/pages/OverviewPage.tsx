@@ -1,12 +1,13 @@
 import { MonthPicker } from '../components/common/MonthPicker'
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../services/api'
 import { AttendanceHero, type DashboardPageProps } from './DashboardPage'
-import { AttendancePage } from './AttendancePage'
-import { operationToday } from './ActivityPage'
+import { operationToday } from '../utils/operations'
 import { GreetingAlert } from '../components/common/GreetingAlert'
 import './OverviewPage.css'
+
+const AttendancePage = lazy(() => import('./AttendancePage').then(module => ({ default: module.AttendancePage })))
 
 export function OverviewPage(props: DashboardPageProps) {
   const isChainManager = props.user?.roles?.some((r: string) => ['ADMIN', 'HR_MANAGER', 'DIRECTOR'].includes(r))
@@ -16,23 +17,35 @@ export function OverviewPage(props: DashboardPageProps) {
   const [period, setPeriod] = useState(operationToday().slice(0, 7))
   const [stats, setStats] = useState<any>(null)
   const [leaves, setLeaves] = useState<any>(null)
-  const [error, setError] = useState('')
+  const [statsError, setStatsError] = useState('')
+  const [leaveError, setLeaveError] = useState('')
   const navigate = useNavigate()
 
   useEffect(() => {
     if (!manager || tab !== 'manager') return
     let live = true
     setStats(null)
-    Promise.all([
-      api.get('/reports/dashboard-stats', { period }),
-      api.get('/leaves/summary/stats')
-    ]).then(([a, b]) => {
-      if (live) { setStats(a); setLeaves(b); setError('') }
+    setStatsError('')
+    api.getShared(branch ? '/reports/branch-dashboard-stats' : '/reports/dashboard-stats', { period }).then(data => {
+      if (live) setStats(data)
     }).catch(e => {
-      if (live) setError(e.message)
+      if (live) setStatsError(e.message)
     })
     return () => { live = false }
-  }, [manager, tab, period])
+  }, [branch, manager, tab, period, props.user?.user_id, props.user?.store_id])
+
+  useEffect(() => {
+    if (!manager || tab !== 'manager') return
+    let live = true
+    setLeaves(null)
+    setLeaveError('')
+    api.getShared('/leaves/summary/stats').then(data => {
+      if (live) setLeaves(data)
+    }).catch(e => {
+      if (live) setLeaveError(e.message)
+    })
+    return () => { live = false }
+  }, [branch, manager, tab, props.user?.user_id, props.user?.store_id])
 
   const ratio = stats?.active_employees ? Math.round(stats.attendance_today.checked_in / stats.active_employees * 100) : 0
   const money = (v: number) => new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND', maximumFractionDigits: 0 }).format(v || 0)
@@ -82,7 +95,9 @@ export function OverviewPage(props: DashboardPageProps) {
           />
           {/* Thẻ div bên ngoài class="page-container", ngang hàng với class="attendance-hero" */}
           <div className="personal-timesheet-card">
-            <AttendancePage user={props.user} personal />
+            <Suspense fallback={<p role="status">Đang tải bảng công…</p>}>
+              <AttendancePage user={props.user} personal />
+            </Suspense>
           </div>
         </>
       ) : (
@@ -92,7 +107,7 @@ export function OverviewPage(props: DashboardPageProps) {
               <h2>Quản lý báo cáo tổng hợp</h2>
               <MonthPicker value={period} onChange={setPeriod} label="Chọn kỳ thống kê" inline />
             </header>
-            {error && <p role="alert">{error}</p>}
+            {statsError && <p role="alert">{statsError}</p>}
             <div className="stat-grid-4">
               {[
                 ['Tổng nhân sự', stats?.active_employees, '/activity?kind=all'],
@@ -117,6 +132,7 @@ export function OverviewPage(props: DashboardPageProps) {
             </section>
             <section className="card overview-panel">
               <h2>Cơ cấu xử lý đơn từ & nghỉ phép</h2>
+              {leaveError && <p role="alert">{leaveError}</p>}
               {Object.entries({
                 pending_store_approval: 'Chờ cửa hàng duyệt',
                 pending_hr_approval: 'Chờ HR duyệt',

@@ -1,6 +1,6 @@
 import { useEffect, useState, useMemo, Fragment } from 'react'
 import { api, employeeApi, overtimeRequestApi, userService } from '../services/api'
-import { operationToday } from './ActivityPage'
+import { operationToday } from '../utils/operations'
 import { OvertimeRequestDrawer } from '../components/schedule/OvertimeRequestDrawer'
 import { overtimeStatusClass, overtimeStatusLabel } from '../components/schedule/overtimeDisplay'
 import { Icons } from '../components/common/Icons'

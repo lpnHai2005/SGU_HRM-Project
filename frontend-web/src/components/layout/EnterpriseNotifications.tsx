@@ -44,7 +44,7 @@ export function NotificationBell({ user }: { user: { user_id: number } }) {
     const load = async (showLoading = false) => {
       if (showLoading) setLoading(true)
       try {
-        const rows = normalizeNoticeRows(await api.get<unknown>('/operations/notifications'))
+        const rows = normalizeNoticeRows(await api.getShared<unknown>('/operations/notifications'))
         if (!live) return
         setItems(rows); setError('')
         if (!initial) rows.filter(row => !known.has(row.id) && !row.is_read).forEach(row => {

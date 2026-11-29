@@ -84,6 +84,12 @@ export interface Employee {
   avatar?: string | null;
 }
 
+export type EmployeeOption = Pick<Employee,
+  'employee_id' | 'employee_code' | 'first_name' | 'last_name' | 'full_name' |
+  'store_id' | 'store_name' | 'department_id' | 'department_name' |
+  'position_id' | 'position_name' | 'employment_status'
+>
+
 export interface EmployeeCreate {
   employee_code?: string;
   first_name: string;
@@ -447,6 +453,7 @@ export interface WorkScheduleQuery {
   department_id?: number;
   store_id?: number;
   include_cancelled?: boolean;
+  compact?: boolean;
 }
 
 export interface WorkScheduleWrite {

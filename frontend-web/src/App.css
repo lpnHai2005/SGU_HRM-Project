@@ -1495,7 +1495,8 @@
 }
 
 .login-password-field .form-input {
-  padding-right: 42px;
+  width: 100%;
+  padding-inline-end: 42px;
 }
 
 /* Edge có sẵn nút hiện mật khẩu, ẩn đi để không thành hai icon */
@@ -1503,10 +1504,30 @@
   display: none;
 }
 
-.login-password-field .password-toggle-btn:focus-visible {
+.login-password-toggle {
+  position: absolute;
+  inset-inline-end: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+
+.login-password-toggle:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+
+.login-password-toggle:focus-visible {
   outline: 2px solid var(--primary-color);
   outline-offset: 1px;
-  border-radius: 4px;
 }
 
 .login-submit-btn {

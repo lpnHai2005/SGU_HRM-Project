@@ -1,14 +1,8 @@
-import { AiChatbotWidget } from './components/ai/AiChatbotWidget'
-import { AccountPage } from './pages/AccountPage'
-import { MonthlyAttendancePage } from './pages/MonthlyAttendancePage'
-import { AdminApp } from './admin/AdminApp'
 import { toast } from 'sonner'
 import { Toaster } from 'sonner'
 import { ConfirmHost } from './components/common/ConfirmDialog'
-import { ActivityPage } from './pages/ActivityPage'
-import { PersonalSchedulesPage } from './pages/PersonalSchedulesPage'
 import { assignedShift } from './services/assignedShift'
-import { useState, useEffect, useCallback } from 'react'
+import { lazy, Suspense, useState, useEffect, useCallback } from 'react'
 import { Routes, Route, Navigate, useSearchParams } from 'react-router-dom'
 import './App.css'
 import { useAuth } from './contexts/AuthContext'
@@ -20,28 +14,36 @@ import { BottomNav } from './components/layout/BottomNav'
 import { getRoleFromUser } from './utils/formatters'
 import { IDLE_LOGOUT_FLAG, watchIdle } from './utils/idleWatch'
 import { canAccessPath } from './constants/navigation'
-import { SalesCommissionPage } from './pages/SalesCommissionPage'
-import { MyPayslipPage } from './pages/MyPayslipPage'
-import { ProjectsPage } from './pages/ProjectsPage'
-import { ContractsMovementPage } from './pages/ContractsMovementPage'
-import { ContractManagementPage } from './pages/ContractManagementPage'
-import { ResignationManagementPage } from './pages/ResignationManagementPage'
-import { PromotionRequestsPage } from './pages/PromotionRequestsPage'
-import { CatalogPage } from './pages/CatalogPage'
-import { MyResignationPage } from './pages/MyResignationPage'
-import { PayrollFundPage } from './pages/PayrollFundPage'
-import { PayrollSettlementsPage } from './pages/PayrollSettlementsPage'
 
 // Pages
 import { LoginPage } from './pages/LoginPage'
-import { OverviewPage } from './pages/OverviewPage'
-import { EmployeeListPage } from './pages/EmployeeListPage'
-import { AttendancePage } from './pages/AttendancePage'
-import { LeaveRequestsPage } from './pages/LeaveRequestsPage'
-import { OvertimeRequestsPage } from './pages/OvertimeRequestsPage'
-import { PayrollPage } from './pages/PayrollPage'
-import { ReportsPage, prefetchReportsOverview } from './pages/ReportsPage'
-import { WorkSchedulesPage } from './pages/WorkSchedulesPage'
+
+const AiChatbotWidget = lazy(() => import('./components/ai/AiChatbotWidget').then(module => ({ default: module.AiChatbotWidget })))
+const AccountPage = lazy(() => import('./pages/AccountPage').then(module => ({ default: module.AccountPage })))
+const MonthlyAttendancePage = lazy(() => import('./pages/MonthlyAttendancePage').then(module => ({ default: module.MonthlyAttendancePage })))
+const AdminApp = lazy(() => import('./admin/AdminApp').then(module => ({ default: module.AdminApp })))
+const ActivityPage = lazy(() => import('./pages/ActivityPage').then(module => ({ default: module.ActivityPage })))
+const PersonalSchedulesPage = lazy(() => import('./pages/PersonalSchedulesPage').then(module => ({ default: module.PersonalSchedulesPage })))
+const SalesCommissionPage = lazy(() => import('./pages/SalesCommissionPage').then(module => ({ default: module.SalesCommissionPage })))
+const MyPayslipPage = lazy(() => import('./pages/MyPayslipPage').then(module => ({ default: module.MyPayslipPage })))
+const ProjectsPage = lazy(() => import('./pages/ProjectsPage').then(module => ({ default: module.ProjectsPage })))
+const ContractsMovementPage = lazy(() => import('./pages/ContractsMovementPage').then(module => ({ default: module.ContractsMovementPage })))
+const ContractManagementPage = lazy(() => import('./pages/ContractManagementPage').then(module => ({ default: module.ContractManagementPage })))
+const ResignationManagementPage = lazy(() => import('./pages/ResignationManagementPage').then(module => ({ default: module.ResignationManagementPage })))
+const PromotionRequestsPage = lazy(() => import('./pages/PromotionRequestsPage').then(module => ({ default: module.PromotionRequestsPage })))
+const CatalogPage = lazy(() => import('./pages/CatalogPage').then(module => ({ default: module.CatalogPage })))
+const MyResignationPage = lazy(() => import('./pages/MyResignationPage').then(module => ({ default: module.MyResignationPage })))
+const PayrollFundPage = lazy(() => import('./pages/PayrollFundPage').then(module => ({ default: module.PayrollFundPage })))
+const PayrollSettlementsPage = lazy(() => import('./pages/PayrollSettlementsPage').then(module => ({ default: module.PayrollSettlementsPage })))
+const OverviewPage = lazy(() => import('./pages/OverviewPage').then(module => ({ default: module.OverviewPage })))
+const EmployeeListPage = lazy(() => import('./pages/EmployeeListPage').then(module => ({ default: module.EmployeeListPage })))
+const AttendancePage = lazy(() => import('./pages/AttendancePage').then(module => ({ default: module.AttendancePage })))
+const LeaveRequestsPage = lazy(() => import('./pages/LeaveRequestsPage').then(module => ({ default: module.LeaveRequestsPage })))
+const OvertimeRequestsPage = lazy(() => import('./pages/OvertimeRequestsPage').then(module => ({ default: module.OvertimeRequestsPage })))
+const PayrollPage = lazy(() => import('./pages/PayrollPage').then(module => ({ default: module.PayrollPage })))
+const ReportsPage = lazy(() => import('./pages/ReportsPage').then(module => ({ default: module.ReportsPage })))
+const WorkSchedulesPage = lazy(() => import('./pages/WorkSchedulesPage').then(module => ({ default: module.WorkSchedulesPage })))
+const pageLoading = <div className="page-container" role="status">Đang tải trang…</div>
 
 // ProtectedRoute: chặn EMPLOYEE truy cập các trang quản lý
 function ProtectedRoute({ children, path }: { children: React.ReactNode; path: string }) {
@@ -75,6 +77,7 @@ export function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [attendanceLoading, setAttendanceLoading] = useState(false)
+  const [hasOpenedAi, setHasOpenedAi] = useState(false)
   const [isAiOpen, setIsAiOpen] = useState(false)
   const roles: string[] = user?.roles || []
   const isStandaloneEmployee = roles.includes('EMPLOYEE')
@@ -124,16 +127,6 @@ export function App() {
       else toast.dismiss('idle-warning')
     })
   }, [isAuthenticated, handleLogout])
-
-  // Tải trước dữ liệu báo cáo trong lúc rảnh tay cho Giám đốc / Trưởng phòng nhân sự
-  useEffect(() => {
-    if (isAuthenticated && (roles.includes('DIRECTOR') || roles.includes('HR_MANAGER'))) {
-      const timer = setTimeout(() => {
-        prefetchReportsOverview()
-      }, 1500)
-      return () => clearTimeout(timer)
-    }
-  }, [isAuthenticated, roles])
 
   const handleCheckIn = async () => {
     setAttendanceLoading(true)
@@ -189,8 +182,14 @@ export function App() {
 
   // ADMIN chỉ dùng module quản trị riêng, không thấy giao diện nghiệp vụ.
   if (user?.roles.includes('ADMIN')) {
-    return <AdminApp user={user} onLogout={handleLogout} theme={theme} onToggleTheme={toggleTheme}
-      onCheckIn={handleCheckIn} onCheckOut={handleCheckOut} attendanceLoading={attendanceLoading} />
+    return (
+      <ErrorBoundary>
+        <Suspense fallback={pageLoading}>
+          <AdminApp user={user} onLogout={handleLogout} theme={theme} onToggleTheme={toggleTheme}
+            onCheckIn={handleCheckIn} onCheckOut={handleCheckOut} attendanceLoading={attendanceLoading} />
+        </Suspense>
+      </ErrorBoundary>
+    )
   }
 
   const userRole = getRoleFromUser(user)
@@ -211,10 +210,11 @@ export function App() {
         theme={theme}
         onToggleTheme={toggleTheme}
         onToggleMobileMenu={() => setMobileMenuOpen(prev => !prev)}
-        onOpenAi={() => setIsAiOpen(true)}
+        onOpenAi={() => { setHasOpenedAi(true); setIsAiOpen(true) }}
       />
       <main className="main-content">
         <ErrorBoundary>
+          <Suspense fallback={pageLoading}>
           <Routes>
             <Route
               path="/"
@@ -261,17 +261,20 @@ export function App() {
             <Route path="/login" element={<Navigate to="/" replace />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
+          </Suspense>
         </ErrorBoundary>
       </main>
       <BottomNav
         onOpenMenu={() => setMobileMenuOpen(true)}
         user={user}
       />
-      <AiChatbotWidget
-        isOpen={isAiOpen}
-        onClose={() => setIsAiOpen(false)}
-        user={user}
-      />
+      {hasOpenedAi && (
+        <ErrorBoundary>
+          <Suspense fallback={null}>
+            <AiChatbotWidget isOpen={isAiOpen} onClose={() => setIsAiOpen(false)} user={user} />
+          </Suspense>
+        </ErrorBoundary>
+      )}
     </div>
   )
 }

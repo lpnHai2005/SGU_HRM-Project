@@ -49,7 +49,7 @@ import {
 } from '@/services/pending-attendance';
 
 export default function AttendanceScreen() {
-  const { token, ready, signOut } = useSession();
+  const { token, ready, signOut, getProfile } = useSession();
   const p = usePalette();
   const gpsPreview = useAttendanceGps();
   const [profile, setProfile] = useState<{
@@ -94,7 +94,7 @@ export default function AttendanceScreen() {
       const [state, list, me] = await Promise.all([
         request<Today>('/attendances/today-status', token),
         request<Schedule[]>(`/mobile-attendance/my-schedules?period=${vietnamPeriod()}`, token),
-        request<NonNullable<typeof profile>>('/auth/me', token),
+        getProfile(),
       ]);
       setProfile(me);
       setToday(state);
@@ -120,7 +120,7 @@ export default function AttendanceScreen() {
     } finally {
       setRefreshing(false);
     }
-  }, [token, signOut]);
+  }, [token, signOut, getProfile]);
 
   useFocusEffect(
     useCallback(() => {

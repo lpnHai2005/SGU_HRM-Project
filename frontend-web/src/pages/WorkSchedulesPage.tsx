@@ -10,7 +10,7 @@ import { overtimeStatusClass, overtimeStatusLabel } from '../components/schedule
 import { WorkScheduleCalendar } from '../components/schedule/WorkScheduleCalendar'
 import { ShiftTemplateModal } from '../components/schedule/ShiftTemplateModal'
 import { normalizeText } from '../utils/searchConditions'
-import type { Employee, Lookups, OvertimeRequest, WorkSchedule, WorkScheduleQuery, WorkScheduleWrite } from '../types'
+import type { EmployeeOption, Lookups, OvertimeRequest, WorkSchedule, WorkScheduleQuery, WorkScheduleWrite } from '../types'
 import './WorkSchedulesPage.css'
 
 type ViewMode = 'month' | 'week' | 'day' | 'table'
@@ -101,7 +101,7 @@ export function WorkSchedulesPage({ user }: { user: any }) {
 
   const [schedules, setSchedules] = useState<WorkSchedule[]>([])
   const [overtimeRequests, setOvertimeRequests] = useState<OvertimeRequest[]>([])
-  const [employees, setEmployees] = useState<Employee[]>([])
+  const [employees, setEmployees] = useState<EmployeeOption[]>([])
   const [lookups, setLookups] = useState<Lookups | null>(null)
   const [dialog, setDialog] = useState<DialogState>(null)
   const [cancelFixedScope, setCancelFixedScope] = useState<'day_only' | 'stop_rule'>('day_only')
@@ -139,14 +139,14 @@ export function WorkSchedulesPage({ user }: { user: any }) {
   // Load lookups and employees once
   useEffect(() => {
     let active = true
-    Promise.all([employeeApi.getLookups(), employeeApi.getAll()])
+    Promise.all([employeeApi.getLookups(), employeeApi.getOptions()])
       .then(([lookupData, employeeData]) => {
         if (!active) return
         setLookups(lookupData)
         setEmployees(employeeData)
       })
       .catch((err: unknown) => {
-        if (active) setError(`Không tải được danh mục lịch (GET /employees/metadata/lookups hoặc /employees): ${err instanceof Error ? err.message : 'Lỗi không xác định.'}`)
+        if (active) setError(`Không tải được danh mục lịch (GET /employees/metadata/lookups hoặc /employees/metadata/options): ${err instanceof Error ? err.message : 'Lỗi không xác định.'}`)
       })
     return () => { active = false }
   }, [])
@@ -165,6 +165,7 @@ export function WorkSchedulesPage({ user }: { user: any }) {
       day: selectedDate,
       view: view === 'table' ? 'week' : view,
       include_cancelled: includeCancelled,
+      compact: view === 'month' || undefined,
     }
     if (employeeFilter) params.employee_id = Number(employeeFilter)
     if (departmentFilter) params.department_id = Number(departmentFilter)

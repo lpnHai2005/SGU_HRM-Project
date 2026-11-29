@@ -25,14 +25,13 @@ export const CustomChartTooltip: React.FC<CustomChartTooltipProps> = ({
   return (
     <div
       style={{
-        backgroundColor: 'var(--bg-surface, #ffffff)',
-        border: '1px solid var(--border-default, #e2e8f0)',
+        backgroundColor: 'var(--surface-elevated)',
+        border: '1px solid var(--border-default)',
         borderRadius: '8px',
         padding: '10px 14px',
-        boxShadow: '0 8px 24px rgba(0, 0, 0, 0.12)',
+        boxShadow: 'var(--shadow-card)',
         fontSize: '12px',
         minWidth: '160px',
-        backdropFilter: 'blur(8px)',
       }}
     >
       {label && (

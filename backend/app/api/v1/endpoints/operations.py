@@ -752,7 +752,7 @@ def summarize_work_sessions(rows: list[dict]) -> dict:
 @router.get('/monthly-attendance')
 async def monthly_attendance(period:str=Query(...,pattern=r'^\d{4}-(0[1-9]|1[0-2])$'),
     employee_id:int|None=None,department_id:int|None=None,store_id:int|None=None,status:str|None=None,
-    user=Depends(get_current_user),db:AsyncSession=Depends(get_db)):
+    user=Depends(get_current_user),db:AsyncSession=Depends(get_db),detail:bool=True):
     """Monthly attendance summary with working-hour totals and session details."""
     tolerance_minutes, penalty_amount = await get_late_policy_settings(db)
     
@@ -856,6 +856,10 @@ async def monthly_attendance(period:str=Query(...,pattern=r'^\d{4}-(0[1-9]|1[0-2
         '''), {"ids": ids, "period_start": month_start_utc, "period_end": month_end_utc})).mappings().all()
     ot_verified, ot_session_hours, ot_session_request_ids, ambiguous_ot_sessions = verified_ot_metrics(
         [dict(row) for row in verified_rows], sessions, start, end)
+    sessions_by_employee = defaultdict(list)
+    leaves_by_employee = defaultdict(list)
+    for leave in leaves:
+        leaves_by_employee[leave["employee_id"]].append(leave)
     for s in sessions:
         enrich_session_record(s, tolerance_minutes)
         attendance_id = int(s["attendance_id"])
@@ -864,11 +868,12 @@ async def monthly_attendance(period:str=Query(...,pattern=r'^\d{4}-(0[1-9]|1[0-2
         s["ot_request_ids"] = sorted(ot_session_request_ids.get(attendance_id, set()))
         s["ot_request_id"] = s["ot_request_ids"][0] if len(s["ot_request_ids"]) == 1 else None
         s["verified_ot_attribution_ambiguous"] = attendance_id in ambiguous_ot_sessions
+        sessions_by_employee[s["employee_id"]].append(s)
     result=[]
     for person in people:
-        rows=[r for r in sessions if r['employee_id']==person['employee_id']]
+        rows=sessions_by_employee[person['employee_id']]
         if status and status!='ALL' and not any(r['status']==status for r in rows): continue
-        lr=[r for r in leaves if r['employee_id']==person['employee_id']]
+        lr=leaves_by_employee[person['employee_id']]
         sched_info=planned.get(person['employee_id'],{'hours':0.0,'days':0})
         paid_leave=sum(float(r['total_days']) for r in lr if r.get('is_paid') is True)
         unpaid_leave=sum(float(r['total_days']) for r in lr if r.get('is_paid') is False)
@@ -903,7 +908,6 @@ async def monthly_attendance(period:str=Query(...,pattern=r'^\d{4}-(0[1-9]|1[0-2
 
         work = summarize_work_sessions(rows)
         person.update(
-            sessions=rows,
             scheduled_days=sched_info['days'],
             scheduled_hours=sched_info['hours'],
             **work,
@@ -931,13 +935,18 @@ async def monthly_attendance(period:str=Query(...,pattern=r'^\d{4}-(0[1-9]|1[0-2
             needs_review_session_count=needs_review_session_count,
             flagged_sessions_count=needs_review_session_count,
             standard_working_days=standard_working_days,
-            leave_requests=lr,
             paid_leave_days=paid_leave,
             unpaid_leave_days=unpaid_leave,
             leave_days=None if any(r['start_date']<start or r['end_date']>end for r in lr) else (paid_leave + unpaid_leave),
             attendance_quality_status=reconciled_status,
             statuses=sorted({r['status'] for r in rows})
         )
+        if detail:
+            person.update(sessions=rows, leave_requests=lr)
+        else:
+            reference_fields = ("attendance_id", "shift_name", "check_in_time", "check_out_time", "status")
+            person["session_count"] = len(rows)
+            person["session_refs"] = [{key: row.get(key) for key in reference_fields} for row in rows]
         result.append(person)
     summary_totals={
         'total_employees': len(people),
@@ -1130,7 +1139,7 @@ async def read_notification(notice_id:str,user=Depends(get_current_user),db:Asyn
 @router.get('/activity')
 async def activity(day:date|None=None,from_date:date|None=None,to_date:date|None=None,
                    employee_id:int|None=None,department_id:int|None=None,store_id:int|None=None,
-                   personal:bool=False,user=Depends(get_current_user),db:AsyncSession=Depends(get_db)):
+                   personal:bool=False,user=Depends(get_current_user),db:AsyncSession=Depends(get_db),detail:bool=True):
     tolerance_minutes, penalty_amount = await get_late_policy_settings(db)
 
     # Xử lý tham số ngày: hỗ trợ cả chế độ 1 ngày (day) và khoảng ngày (from_date, to_date)
@@ -1234,7 +1243,7 @@ async def activity(day:date|None=None,from_date:date|None=None,to_date:date|None
 
         attendance_ids = [row['attendance_id'] for row in sessions]
         proofs_by_attendance = {}
-        if attendance_ids:
+        if detail and attendance_ids:
             proofs = [dict(r) for r in (await db.execute(text('''SELECT proof_id, attendance_id, employee_id, check_type, latitude, longitude,
                 distance_meters, radius_meters, verification_status, created_at FROM mobile_attendance_proofs
                 WHERE attendance_id=ANY(:ids) AND verification_status='SUCCESS'
@@ -1421,6 +1430,15 @@ async def activity(day:date|None=None,from_date:date|None=None,to_date:date|None
         'total_sessions': len(sessions)
     }
 
+    if not detail:
+        filter_fields = (
+            'attendance_id', 'work_date', 'check_in_time', 'check_out_time', 'status',
+            'late_minutes', 'early_minutes', 'is_valid_late', 'is_valid_early',
+            'session_quality_status', 'quality_flags',
+        )
+        for person in people:
+            person['sessions'] = [{key: row.get(key) for key in filter_fields} for row in person['sessions']]
+
     return {
         'day': start_date,
         'from_date': start_date,
@@ -1443,8 +1461,10 @@ async def activity_proof(proof_id:int,size:str=Query('thumb',pattern='^(thumb|fu
         WHERE p.proof_id=:proof_id AND p.attendance_id IS NOT NULL
           AND p.verification_status='SUCCESS' '''+where),{'proof_id':proof_id,**params})).mappings().first()
     if not row: raise HTTPException(404,'Không tìm thấy minh chứng hoặc bạn không có quyền xem.')
+    photo_url = row['photo_url']
+    await db.rollback()
     if not settings.CLOUDINARY_CLOUD_NAME or not settings.CLOUDINARY_API_SECRET: raise HTTPException(503,'Cloudinary chưa được cấu hình.')
-    source=urlsplit(row['photo_url'])
+    source=urlsplit(photo_url)
     base_path=f'/{settings.CLOUDINARY_CLOUD_NAME}/image/'
     if source.scheme!='https' or source.hostname!='res.cloudinary.com' or not source.path.startswith(base_path):
         raise HTTPException(502,'Nguồn ảnh minh chứng không hợp lệ.')

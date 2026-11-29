@@ -17,7 +17,7 @@ import { Button, Card, Input, Label, styles, usePalette } from '@/components/att
 import { LoadingBar } from '@/components/loading-bar';
 import { useSession } from '@/contexts/session';
 import { useNotifications } from '@/contexts/notifications';
-import { ApiError, request } from '@/services/attendance';
+import { ApiError } from '@/services/attendance';
 import type { Profile } from '@/services/staff';
 import { storeLabel } from '@/services/presentation';
 import { OvertimeManagement } from '@/components/overtime-management';
@@ -137,7 +137,7 @@ export function formatDateTimeDMY(dateTimeStr: string | null | undefined): strin
 
 export default function RequestsScreen() {
   const p = usePalette();
-  const { token, signOut } = useSession();
+  const { token, signOut, getProfile } = useSession();
 
   // 1. Profile & Roles
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -310,14 +310,14 @@ export default function RequestsScreen() {
     if (!token) return;
     setProfileLoading(true);
     try {
-      const data = await request<Profile>('/auth/me', token);
+      const data = await getProfile();
       setProfile(data);
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) void signOut();
     } finally {
       setProfileLoading(false);
     }
-  }, [token, signOut]);
+  }, [token, signOut, getProfile]);
 
   // Load Leave Data
   const loadLeaveData = useCallback(async () => {

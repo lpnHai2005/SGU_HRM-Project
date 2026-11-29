@@ -2,6 +2,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useEffectEvent,
   useState,
   useCallback,
   useMemo,
@@ -60,7 +61,8 @@ const NotificationContext = createContext<NotificationContextValue | null>(null)
 
 export function NotificationProvider({ children }: { children: ReactNode }) {
   const router = useRouter();
-  const { token } = useSession();
+  const { token, getProfile } = useSession();
+  const [hydratedUserKey, setHydratedUserKey] = useState<string | null>(null);
   const [userProfile, setUserProfile] = useState<Profile | null>(null);
   const [notifications, setNotifications] = useState<AppNotificationItem[]>([]);
   const [prefs, setPrefs] = useState<NotificationPreferences>(defaultNotificationPrefs);
@@ -92,7 +94,7 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
       }
 
       try {
-        const prof = await request<Profile>('/auth/me', token);
+        const prof = await getProfile();
         if (active) setUserProfile(prof);
       } catch {
         // Fallback if offline
@@ -104,7 +106,7 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
     return () => {
       active = false;
     };
-  }, [token]);
+  }, [token, getProfile]);
 
   // Load user-scoped notifications and preferences
   useEffect(() => {
@@ -112,6 +114,7 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
 
     async function initUserNotifications() {
       if (!userKey) {
+        setHydratedUserKey(null);
         if (!token) setNotifications([]);
         return;
       }
@@ -140,6 +143,7 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
       }
 
       setPrefs(savedPrefs);
+      setHydratedUserKey(userKey);
 
       if (savedPrefs.enabled) {
         const { granted, pushToken: pToken } = await setupPushNotificationsAsync();
@@ -320,83 +324,84 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
     [prefs, isManagerUser, notifications, userKey]
   );
 
-  // Polling backend operations notifications periodically and when app becomes active
+  type BackendNotice = {
+    id: string;
+    title: string;
+    href: string;
+    is_read: boolean;
+    category?: string;
+  };
+
+  const processBackendNotices = useEffectEvent(async (notices: BackendNotice[], isActive: () => boolean) => {
+    for (const notice of notices) {
+      if (!isActive()) return;
+      if (notice.is_read) continue;
+
+      // Check if already in notifications list by backendNoticeId or matching title
+      const alreadyExists = notifications.some(
+        n => n.data?.backendNoticeId === notice.id || (n.title === notice.title && Math.abs(n.timestamp - Date.now()) < 60000)
+      );
+      if (alreadyExists) continue;
+
+      let notifType: AppNotificationType = 'system';
+      if (notice.category === 'Đăng ký OT' || notice.href?.includes('overtime')) {
+        notifType = isManagerUser ? 'leave_approval' : 'leave_status';
+      } else if (notice.category === 'Đơn từ & nghỉ phép' || notice.href?.includes('leave')) {
+        notifType = isManagerUser ? 'leave_approval' : 'leave_status';
+      } else if (notice.category === 'Chấm công' || notice.href?.includes('attendance') || notice.href?.includes('activity')) {
+        notifType = 'attendance_alert';
+      }
+
+      let actionUrl = '/(staff)/requests';
+      if (notice.href?.includes('activity') || notice.href?.includes('attendance')) {
+        actionUrl = '/(staff)/activity';
+      } else if (notice.href?.includes('dashboard')) {
+        actionUrl = '/(staff)/dashboard';
+      }
+
+      await dispatchNotification({
+        type: notifType,
+        title: notice.title,
+        body: notice.category ? `[${notice.category}] Nhấn để xem chi tiết.` : 'Nhấn để xem chi tiết trên ứng dụng.',
+        actionUrl,
+        data: {
+          backendNoticeId: notice.id,
+        },
+      });
+    }
+  });
+
   useEffect(() => {
-    if (!token || !userKey) return;
-    let isMounted = true;
+    if (!token || !userKey || hydratedUserKey !== userKey) return;
+    let active = true;
+    let fetching = false;
 
     async function syncBackendNotifs() {
-      if (!token) return;
+      if (!active || fetching || AppState.currentState !== 'active') return;
+      fetching = true;
       try {
-        const notices = await request<Array<{
-          id: string;
-          title: string;
-          href: string;
-          is_read: boolean;
-          category?: string;
-          tone?: string;
-          overtime_status?: string;
-          created_at?: string | null;
-        }>>('/operations/notifications', token);
-
-        if (!isMounted || !Array.isArray(notices)) return;
-
-        for (const notice of notices) {
-          if (notice.is_read) continue;
-
-          // Check if already in notifications list by backendNoticeId or matching title
-          const alreadyExists = notifications.some(
-            n => n.data?.backendNoticeId === notice.id || (n.title === notice.title && Math.abs(n.timestamp - Date.now()) < 60000)
-          );
-          if (alreadyExists) continue;
-
-          let notifType: AppNotificationType = 'system';
-          if (notice.category === 'Đăng ký OT' || notice.href?.includes('overtime')) {
-            notifType = isManagerUser ? 'leave_approval' : 'leave_status';
-          } else if (notice.category === 'Đơn từ & nghỉ phép' || notice.href?.includes('leave')) {
-            notifType = isManagerUser ? 'leave_approval' : 'leave_status';
-          } else if (notice.category === 'Chấm công' || notice.href?.includes('attendance') || notice.href?.includes('activity')) {
-            notifType = 'attendance_alert';
-          }
-
-          let actionUrl = '/(staff)/requests';
-          if (notice.href?.includes('activity') || notice.href?.includes('attendance')) {
-            actionUrl = '/(staff)/activity';
-          } else if (notice.href?.includes('dashboard')) {
-            actionUrl = '/(staff)/dashboard';
-          }
-
-          void dispatchNotification({
-            type: notifType,
-            title: notice.title,
-            body: notice.category ? `[${notice.category}] Nhấn để xem chi tiết.` : 'Nhấn để xem chi tiết trên ứng dụng.',
-            actionUrl,
-            data: {
-              backendNoticeId: notice.id,
-            },
-          });
+        const notices = await request<BackendNotice[]>('/operations/notifications', token ?? undefined);
+        if (active && Array.isArray(notices)) {
+          await processBackendNotices(notices, () => active);
         }
       } catch {
-        // Silent catch for network/offline
+        // Keep notifications already loaded when offline.
+      } finally {
+        fetching = false;
       }
     }
 
     void syncBackendNotifs();
-
     const interval = setInterval(syncBackendNotifs, 30000);
-
-    const appStateSub = AppState.addEventListener('change', (nextState: AppStateStatus) => {
-      if (nextState === 'active') {
-        void syncBackendNotifs();
-      }
+    const subscription = AppState.addEventListener('change', (state: AppStateStatus) => {
+      if (state === 'active') void syncBackendNotifs();
     });
-
     return () => {
-      isMounted = false;
+      active = false;
       clearInterval(interval);
-      appStateSub.remove();
+      subscription.remove();
     };
-  }, [token, userKey, isManagerUser, notifications, dispatchNotification]);
+  }, [token, userKey, hydratedUserKey]);
 
   const markAsRead = useCallback(
     (id: string) => {
