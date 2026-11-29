@@ -23,7 +23,7 @@ class _FakeDb:
         if "FROM positions" in sql:
             return _Result({1: "DIRECTOR", 2: "SALES"}.get(params["id"]))
         if "FROM departments" in sql:
-            return _Result({10: "BGD", 11: "SALES"}.get(params["id"]))
+            return _Result({10: "BGD", 12: "BOD", 11: "SALES"}.get(params["id"]))
         raise AssertionError(sql)
 
 
@@ -41,6 +41,9 @@ def test_hr_cannot_assign_director_position_or_bgd_department():
     assert e.value.status_code == 403
     with pytest.raises(HTTPException) as e:
         _assign(HR, department_id=10)
+    assert e.value.status_code == 403
+    with pytest.raises(HTTPException) as e:
+        _assign(HR, department_id=12)   # BOD: mã Ban Giám đốc đang dùng trong DB
     assert e.value.status_code == 403
 
 

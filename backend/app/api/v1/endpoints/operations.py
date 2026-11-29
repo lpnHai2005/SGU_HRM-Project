@@ -1074,6 +1074,25 @@ async def notifications(user=Depends(get_current_user),db:AsyncSession=Depends(g
                 'category':'Ngoại lệ đối soát OT','overtime_case_id':row['case_id'],
                 'overtime_case_type':row['case_type'],'tone':tone,
                 'created_at':row['created_at'].isoformat() if row['created_at'] else None})
+    # Đề xuất thăng chức / điều chuyển: Giám đốc thấy đề xuất chờ duyệt, HR thấy kết quả duyệt gần đây.
+    if (roles & {'DIRECTOR','HR_MANAGER'}) and (await db.execute(text("SELECT to_regclass('public.promotion_requests') IS NOT NULL"))).scalar_one():
+        promotion_clauses=[]
+        if 'DIRECTOR' in roles:
+            promotion_clauses.append("r.status='PENDING'")
+        if 'HR_MANAGER' in roles:
+            promotion_clauses.append("(r.status IN ('APPROVED','REJECTED') AND r.reviewed_at >= now() - interval '30 days')")
+        promotion_rows=(await db.execute(text('''SELECT r.request_id,r.request_type,r.status,r.reviewed_at,r.requested_at,e.full_name
+            FROM promotion_requests r JOIN employees e ON e.employee_id=r.employee_id
+            WHERE '''+' OR '.join(promotion_clauses)+' ORDER BY r.request_id DESC LIMIT 30'))).mappings().all()
+        type_labels={'PROMOTION':'thăng chức','TRANSFER':'điều chuyển','DEMOTION':'giáng chức'}
+        status_labels={'PENDING':'chờ Giám đốc duyệt','APPROVED':'đã duyệt, cần ký phụ lục','REJECTED':'bị từ chối'}
+        for row in promotion_rows:
+            when=row['reviewed_at'] or row['requested_at']
+            result.append({'id':f"promotion-{row['request_id']}-{row['status']}",
+                'title':f"{row['full_name']} · Đề xuất {type_labels.get(row['request_type'],'nhân sự')} #{row['request_id']}: {status_labels[row['status']]}",
+                'href':'/promotions','category':'Thăng chức & Điều chuyển',
+                'tone':'warning' if row['status']=='PENDING' else 'error' if row['status']=='REJECTED' else 'success',
+                'created_at':when.isoformat() if when else None})
     attendance_params={}
     attendance_scope=scope(user,attendance_params,'e')
     attendance_rows=(await db.execute(text('''SELECT a.attendance_id,a.check_in_time,a.check_out_time,a.late_minutes,e.full_name

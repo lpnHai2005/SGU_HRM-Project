@@ -1,6 +1,6 @@
 # Thăng chức / Điều chuyển có duyệt + Phụ lục hợp đồng
 
-> Trạng thái: **P0, P1, P2 đã viết xong (2026-11-29)**; migration P1 CHƯA áp dụng lên DB nên P2 chưa chạy được ở môi trường thật; P3 (frontend) chưa làm · Ngày: 2026-11-29
+> Trạng thái: **P0–P4 đã làm xong (2026-11-29)**; migration P1 đã áp dụng lên DB · Ngày: 2026-11-29
 >
 > P0 trên endpoint hiện tại (`promote_employee`): bắt buộc HĐ/trạng thái hợp lệ (#2), chặn HR đổi Giám đốc/BGD (#3), không xoá sạch role (#4), đồng bộ `stores.manager_employee_id` + chặn 2 CHT/CHT không cửa hàng (#7), ghi `audit_logs` (#8), số quyết định bắt buộc + không trùng + giới hạn độ dài (#9).
 > Tạm thời `ON_LEAVE` bị chặn vì P0 chưa có ngày hiệu lực; sẽ mở ở P2 theo mục 9.2.
@@ -216,8 +216,8 @@ Router mới `backend/app/api/v1/endpoints/promotions.py`, prefix `/promotions`:
 | **P0 – vá nhanh** (làm được ngay, độc lập) | Kiểm tra điều kiện (#2), chặn HR đổi Giám đốc (#3), sửa xoá role (#4), đồng bộ CHT (#7), audit (#8), bắt buộc số quyết định (#9) trên endpoint hiện tại | Giảm rủi ro trong lúc chờ P1–P3 |
 | **P1 – DB** ✅ viết xong, chưa áp dụng lên DB | Migration bảng + trigger bất biến + `fn_payroll_contract` + phụ cấp theo chức vụ tại kỳ lương | Đã chạy thử trên DB thật trong transaction rollback: 33/33 kiểm tra hành vi đạt, `fn_payroll_contract` không đổi (305/305 lượt), lương chỉ đổi ở kỳ 2026-07 của NV #5 (xem mục 2) |
 | **P2 – Backend** ✅ viết xong | Router `promotions`, endpoint phụ lục, cron áp dụng, renew kế thừa điều khoản hiệu lực, gỡ endpoint cũ | Kịch bản 40 bước + gia hạn đã chạy trên DB thật trong transaction rollback (xem mục 10) |
-| **P3 – Frontend** | Modal đề xuất, hàng chờ duyệt, tab phụ lục | |
-| **P4 – Test** | `backend/tests/test_promotion_workflow.py` | Xem mục 8 |
+| **P3 – Frontend** ✅ xong | Form đề xuất (thay modal cũ), trang `/promotions` (hàng chờ duyệt, in/ký/kích hoạt phụ lục), mục Phụ lục trong lịch sử hợp đồng, thông báo cho Giám đốc / HR | Đã kiểm tra tầng HTTP (25 bước, rollback) và `tsc` + `vite build`; chưa bấm thử giao diện trên trình duyệt |
+| **P4 – Test** ✅ xong | Bộ test PostgreSQL + test đơn vị (xem mục 11) | Mọi mục ở mục 8 đã có test |
 
 ## 8. Test cần có
 
@@ -270,4 +270,50 @@ cron trong `app/core/contract_cron.py`. Kiểm thử: `tests/test_promotion_serv
 - Áp dụng: nhân viên đã nghỉ việc trước ngày hiệu lực → đề xuất `CANCELLED` (phụ lục đã ký giữ nguyên, là bản ghi pháp lý). Cửa hàng đã có cửa hàng trưởng khác → chưa áp dụng, thử lại ở lần cron sau.
 - Gia hạn hợp đồng kế thừa điều khoản hiệu lực (gốc + phụ lục) tại ngày bắt đầu hợp đồng mới. Đề xuất đang mở không chuyển sang hợp đồng gia hạn: hợp đồng hết hạn trước ngày hiệu lực thì không đủ điều kiện duyệt / ký.
 
-**Chưa làm:** giao diện (P3), thông báo cho Giám đốc khi có đề xuất mới, cập nhật `CLAUDE.md` (làm sau khi migration được áp dụng).
+**P3 (giao diện):** `components/PromotionRequestForm.tsx` (form trong modal "Đề xuất thăng chức / điều chuyển" ở Quản lý nhân viên), `pages/PromotionRequestsPage.tsx` + `components/PromotionDetailDialog.tsx` (menu *Quản lý đơn từ → Đề xuất thăng chức*), `components/ContractAmendments.tsx` (phụ lục trong lịch sử hợp đồng), thông báo trong `operations.py` (`/operations/notifications`).
+
+## 11. Bộ test (P4)
+
+Chạy các test PostgreSQL trên **DB thử nghiệm riêng** (loopback, tên DB chứa `test`/`synthetic`/`fixture`/`e2e`, đã có dữ liệu seed):
+
+```bash
+set PROMOTION_TEST_DATABASE_URL=postgresql://user:pass@localhost:5432/hrm_test
+python -m pytest tests/test_promotion_*.py -q
+```
+
+Không đặt biến này thì các test PostgreSQL tự bỏ qua. Mỗi kịch bản chạy trong transaction riêng và luôn rollback; migration tự áp dụng trong transaction nếu DB chưa có.
+
+| File | Nội dung | Ý nghĩa với mục 8 |
+|------|----------|-------------------|
+| `test_promotion_service_rules.py` | đơn vị, không cần DB: ngày hiệu lực, phân loại, chặn trước khi chạm DB, PDF phụ lục | phân loại tự động; tự đề xuất / HR duyệt → 403; ngày không phải ngày 1 → 422 |
+| `test_promotion_amendments_postgres.py` | trigger bất biến, hàm điều khoản hiệu lực, chức vụ theo kỳ, ràng buộc bảng | sửa HĐ / phụ lục ACTIVE bị chặn; chấm dứt HĐ → phụ lục nháp + đề xuất tự huỷ |
+| `test_promotion_workflow_postgres.py` | vòng đời đầy đủ: lập → duyệt → ký → áp dụng, giáng chức, từ chối, huỷ, cửa hàng trưởng, thử việc | luồng chính |
+| `test_promotion_edge_cases_postgres.py` | `eligibility`, `window`, `apply` | mọi lý do không đủ điều kiện; lương ngoài khung → 422; trùng số quyết định → 409; ON_LEAVE; cửa sổ tháng hiệu lực; nghỉ việc / trùng cửa hàng trưởng lúc áp dụng; hạ cấp cửa hàng trưởng |
+| `test_promotion_payroll_postgres.py` | `payroll`, `renew` | tháng trước ngày hiệu lực giữ kết quả cũ (kể cả tính lại sau khi đổi chức vụ), từ ngày hiệu lực dùng lương + phụ cấp mới; gia hạn kế thừa phụ lục |
+| `test_promotion_http_postgres.py` | route, phân quyền, JSON, thông báo, PDF, upload qua ASGI | tầng API |
+
+Hạ tầng dùng chung nằm ở `tests/promotion_pg.py` (phiên rollback, dữ liệu mẫu, hàm `drive` đi hết vòng đời).
+
+**Quan sát khi viết test:**
+- Đề xuất bị huỷ lúc áp dụng (nhân viên nghỉ việc) vẫn để lại phụ lục ACTIVE; phụ lục này tiếp tục phủ lương trong payroll vì là bản ghi pháp lý đã ký.
+- `sp_generate_monthly_payroll` hiện lỗi `more than one row returned by a subquery` khi tính lại một số kỳ trong DB thật (có sẵn từ trước, không do phụ lục); test lương tự chọn các kỳ tính lại được.
+
+## 12. Ràng buộc phòng ban - chức vụ - cửa hàng (2026-11-30)
+
+- Bảng `department_positions` (migration `20261130_department_positions.sql`) ghi chức vụ nào thuộc phòng ban nào; sửa bằng `INSERT` / `DELETE`.
+- Form chọn **phòng ban trước, rồi chức vụ thuộc phòng ban** (`components/DepartmentPositionPicker.tsx`), dùng chung cho form thêm nhân viên và form đề xuất thăng chức / điều chuyển.
+- Chức vụ khối cửa hàng (`positions.is_store_role`) bắt buộc có cửa hàng; chức vụ khối văn phòng không gắn cửa hàng (cửa hàng bị bỏ).
+- Backend kiểm tra bằng `promotion_service.validate_org_assignment` ở cả `POST /promotions` lẫn `POST /employees`. Cặp (phòng ban, chức vụ) cũ ngoài danh mục chỉ bị kiểm tra khi đề xuất làm đổi phòng ban hoặc chức vụ.
+- Thêm nhân viên: bắt buộc họ, tên, ngày sinh, CCCD, điện thoại, email công ty, địa chỉ hiện tại, trình độ, ngày vào làm, phòng ban, chức vụ; lương hợp đồng đầu tiên mặc định là mức tối thiểu của khung và phải nằm trong khung (thay cho mức cố định 8.000.000); thiếu trường trả 422 liệt kê tên trường (trước đây DB báo lỗi 500).
+- Cửa hàng trưởng mới thêm vào cửa hàng đã có người giữ chức bị chặn (409); thêm vào cửa hàng chưa có người thì `stores.manager_employee_id` trỏ tới người đó.
+- Mã phòng ban Ban Giám đốc trong DB là `BOD` (mã cũ `BGD`); cả hai đều được coi là Ban Giám đốc (`BOARD_DEPARTMENT_CODES`).
+- Endpoint danh mục có đăng nhập (`GET /employees/metadata/org-catalog`) vì chứa khung lương; endpoint `GET /employees/metadata/lookups` cũ không yêu cầu đăng nhập nên không thêm khung lương vào đó.
+
+## 13. Trang danh mục chức vụ & khung lương
+
+- Trang `/catalog` ("Danh mục chức vụ & khung lương", menu Nhân sự, HR và Giám đốc) thay cho việc sửa SQL: tab **Khung lương chức vụ** (sửa min/max từng chức vụ) và tab **Chức vụ theo phòng ban** (tích chọn chức vụ thuộc từng phòng ban).
+- Backend `api/v1/endpoints/catalog.py`, prefix `/catalog`; mọi thay đổi ghi audit kèm giá trị cũ và mới.
+- Đổi khung lương **không** đổi hợp đồng đang có: chỉ áp dụng cho lần tuyển / đề xuất sau. Chức vụ có nhân viên đang giữ lương ngoài khung mới được cảnh báo (`out_of_band_count`), không chặn lưu.
+- Gỡ chức vụ khỏi phòng ban không đổi hồ sơ nhân viên đang giữ; chỉ khi đề xuất đổi phòng ban / chức vụ mới phải chọn theo danh mục mới. Giao diện cảnh báo số nhân viên đang giữ trước khi lưu.
+- Chức vụ Giám đốc và Ban Giám đốc chỉ DIRECTOR sửa (HR nhận 403).
+- Chưa có thêm / đổi tên / ngừng dùng chức vụ hay phòng ban; vẫn làm bằng SQL.

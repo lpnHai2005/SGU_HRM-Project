@@ -188,7 +188,8 @@ class EmployeeBase(BaseModel):
 
 
 class EmployeeCreate(EmployeeBase):
-    basic_salary: Optional[float] = 8000000.0
+    # Lương hợp đồng đầu tiên; bỏ trống thì lấy mức tối thiểu trong khung lương của chức vụ
+    basic_salary: Optional[float] = None
 
 
 class EmployeeUpdate(BaseModel):

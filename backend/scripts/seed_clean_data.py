@@ -74,6 +74,8 @@ STORE_LINEUP = ["STORE_MGR", "SALES_LEAD", "SALES_STAFF", "SALES_STAFF", "SALES_
                 "SALES_STAFF", "TECH_STAFF", "TECH_STAFF", "CASHIER"]
 
 # Con trước, cha sau. Các bảng sự kiện append-only được TRUNCATE riêng (trigger chặn DELETE).
+# position_histories và contract_amendments trỏ tới promotion_requests, promotion_requests trỏ tới contracts.
+# department_positions (danh mục phòng ban - chức vụ) là danh mục nên được giữ lại.
 APPEND_ONLY = ["overtime_reconciliation_case_events", "overtime_reconciliation_events", "overtime_request_events"]
 WIPE = ["overtime_reconciliation_cases", "attendance_overtime_approvals", "overtime_reconciliations",
         "overtime_requests", "mobile_attendance_proofs", "attendance_photo_proofs", "attendances",
@@ -81,7 +83,7 @@ WIPE = ["overtime_reconciliation_cases", "attendance_overtime_approvals", "overt
         "leave_requests", "resignation_requests", "payroll_details", "payroll_manual_adjustments", "payrolls",
         "payroll_calculation_runs", "payroll_period_bonuses", "payroll_period_overrides",
         "payroll_import_overrides", "payroll_import_batches", "commissions", "employee_sales",
-        "project_members", "position_histories", "contracts", "ai_chat_action_proposals", "ai_chat_messages",
+        "project_members", "position_histories", "contract_amendments", "promotion_requests", "contracts", "ai_chat_action_proposals", "ai_chat_messages",
         "notification_reads", "notifications", "audit_logs", "user_roles", "users", "employees"]
 
 MALE = ["An", "Bảo", "Cường", "Dũng", "Đạt", "Đức", "Hải", "Hiếu", "Hoàng", "Huy", "Khang", "Khoa", "Kiên",

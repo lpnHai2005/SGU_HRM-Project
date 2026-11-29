@@ -104,7 +104,7 @@ def test_direct_promotion_helpers_still_protect_directors():
                 def scalar(self_inner):
                     if "FROM positions" in sql:
                         return {1: "DIRECTOR", 2: "SALES"}[params["id"]]
-                    return {10: "BGD", 11: "SALES"}[params["id"]]
+                    return {10: "BGD", 12: "BOD", 11: "SALES"}[params["id"]]
             return R()
 
     with pytest.raises(HTTPException) as exc:
@@ -112,6 +112,12 @@ def test_direct_promotion_helpers_still_protect_directors():
     assert exc.value.status_code == 403
     with pytest.raises(HTTPException):
         run(svc.ensure_can_change_current(Db(), HR, 2, 10))
+    with pytest.raises(HTTPException) as exc:   # mã Ban Giám đốc đang dùng trong DB là BOD
+        run(svc.ensure_can_change_current(Db(), HR, 2, 12))
+    assert exc.value.status_code == 403
+    with pytest.raises(HTTPException):
+        run(svc.ensure_can_assign(Db(), HR, 2, 12))
+    run(svc.ensure_can_assign(Db(), DIRECTOR, 1, 12))
     run(svc.ensure_can_change_current(Db(), HR, 2, 11))
     run(svc.ensure_can_change_current(Db(), DIRECTOR, 1, 10))
 

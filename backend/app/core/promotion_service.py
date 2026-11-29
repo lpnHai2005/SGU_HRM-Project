@@ -29,6 +29,7 @@ OPEN_STATUSES = ("PENDING", "APPROVED", "SIGNED")
 TRANSFER, PROMOTION, DEMOTION = "TRANSFER", "PROMOTION", "DEMOTION"
 REQUEST_ROLES = {"HR_MANAGER", "DIRECTOR"}
 LEFT_STATUSES = ("RESIGNED", "TERMINATED")
+BOARD_DEPARTMENT_CODES = ("BOD", "BGD")  # BOD là mã đang dùng; BGD là mã cũ từ migration 20261020
 MAX_DECISION_LEN = 50
 MAX_REASON_LEN = 255
 AUDIT_ACTION_BY_TYPE = {
@@ -81,7 +82,7 @@ async def ensure_can_assign(db: AsyncSession, current_user: dict, position_id: O
             raise HTTPException(status_code=403, detail='Chỉ Giám đốc mới được bổ nhiệm chức vụ Giám đốc')
     if department_id is not None:
         code = (await db.execute(text("SELECT department_code FROM departments WHERE department_id = :id"), {"id": department_id})).scalar()
-        if code == 'BGD':
+        if code in BOARD_DEPARTMENT_CODES:
             raise HTTPException(status_code=403, detail='Chỉ Giám đốc mới được điều chuyển nhân sự vào Ban Giám đốc')
 
 
@@ -95,7 +96,7 @@ async def ensure_can_change_current(db: AsyncSession, current_user: dict, positi
             raise HTTPException(status_code=403, detail='Chỉ Giám đốc mới được thay đổi chức vụ của Giám đốc')
     if department_id is not None:
         code = (await db.execute(text("SELECT department_code FROM departments WHERE department_id = :id"), {"id": department_id})).scalar()
-        if code == 'BGD':
+        if code in BOARD_DEPARTMENT_CODES:
             raise HTTPException(status_code=403, detail='Chỉ Giám đốc mới được điều chuyển nhân sự thuộc Ban Giám đốc')
 
 
@@ -199,10 +200,8 @@ async def describe_eligibility(db: AsyncSession, current_user: dict, employee_id
     if employee_id == current_user.get("employee_id"):
         blockers.append("Không được tự đề xuất cho chính mình")
 
-    positions = (await db.execute(text("""
-        SELECT position_id, position_code, position_name, base_salary_min, base_salary_max
-        FROM positions ORDER BY position_name
-    """))).mappings().all()
+    catalog = await load_org_catalog(db, current_user, emp["position_id"], emp["department_id"])
+    positions, departments = catalog["positions"], catalog["departments"]
     return {
         "employee_id": employee_id,
         "employee_code": emp["employee_code"], "full_name": emp["full_name"],
@@ -217,7 +216,9 @@ async def describe_eligibility(db: AsyncSession, current_user: dict, employee_id
         "can_change_position": not blockers and not ctx["position_blockers"],
         "blockers": blockers,
         "position_blockers": ctx["position_blockers"],
-        "positions": [dict(p) for p in positions],
+        "positions": positions,
+        "departments": departments,
+        "current_is_store_role": next((p["is_store_role"] for p in positions if p["position_id"] == emp["position_id"]), None),
     }
 
 
@@ -232,6 +233,79 @@ async def _store_manager_conflict(db: AsyncSession, employee_id: int, store_id: 
         return (f'Cửa hàng "{holder["store_name"]}" đang có cửa hàng trưởng là {holder["manager_name"]}. '
                 'Hãy điều chuyển hoặc miễn nhiệm người này trước khi bổ nhiệm.')
     return None
+
+
+async def load_org_catalog(db: AsyncSession, current_user: dict, current_position_id: Optional[int] = None,
+                           current_department_id: Optional[int] = None) -> Dict[str, Any]:
+    """Danh mục cho form chọn nhân sự: phòng ban kèm chức vụ thuộc phòng ban (department_positions), chức vụ kèm cờ
+    khối cửa hàng và khung lương. Chức vụ Giám đốc / Ban Giám đốc chỉ DIRECTOR được chọn (nhân sự đang giữ vẫn hiện)."""
+    positions = [dict(p) for p in (await db.execute(text("""
+        SELECT position_id, position_code, position_name, base_salary_min, base_salary_max, is_store_role
+        FROM positions ORDER BY position_name
+    """))).mappings().all()]
+    departments = [dict(d) for d in (await db.execute(text("""
+        SELECT d.department_id, d.department_code, d.department_name,
+               COALESCE(array_agg(dp.position_id) FILTER (WHERE dp.position_id IS NOT NULL), '{}') AS position_ids
+        FROM departments d
+        LEFT JOIN department_positions dp ON dp.department_id = d.department_id
+        WHERE d.is_active IS NOT FALSE
+        GROUP BY d.department_id ORDER BY d.department_name
+    """))).mappings().all()]
+    if "DIRECTOR" not in _roles(current_user):
+        positions = [p for p in positions if p["position_code"] != "DIRECTOR" or p["position_id"] == current_position_id]
+        departments = [d for d in departments
+                       if d["department_code"] not in BOARD_DEPARTMENT_CODES or d["department_id"] == current_department_id]
+    allowed_positions = {p["position_id"] for p in positions}
+    for d in departments:
+        d["position_ids"] = [pid for pid in d["position_ids"] if pid in allowed_positions]
+    return {"positions": positions, "departments": departments}
+
+
+async def validate_org_assignment(
+    db: AsyncSession, *, department_id: Optional[int], position_id: int, store_id: Optional[int],
+    current_department_id: Optional[int] = None, current_position_id: Optional[int] = None,
+    current_store_id: Optional[int] = None,
+):
+    """Kiểm tra bộ ba (phòng ban, chức vụ, cửa hàng); trả (thông tin chức vụ, cửa hàng đã chuẩn hoá).
+
+    - Chức vụ phải thuộc phòng ban đích. Cặp (phòng ban, chức vụ) hiện tại ngoài danh mục (dữ liệu cũ)
+      chỉ bị kiểm tra khi làm đổi phòng ban hoặc chức vụ.
+    - Chức vụ khối cửa hàng bắt buộc có cửa hàng (còn hoạt động); chức vụ văn phòng không gắn cửa hàng."""
+    position = (await db.execute(text("""
+        SELECT position_code, position_name, base_salary_min, base_salary_max, is_store_role
+        FROM positions WHERE position_id = :id
+    """), {"id": position_id})).mappings().first()
+    if not position:
+        raise HTTPException(status_code=404, detail="Không tìm thấy chức vụ được chọn")
+    if department_id is not None and \
+            (await db.execute(text("SELECT 1 FROM departments WHERE department_id = :id"), {"id": department_id})).scalar() is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy phòng ban được chọn")
+
+    if (position_id, department_id) != (current_position_id, current_department_id):
+        in_catalog = department_id is not None and (await db.execute(text(
+            "SELECT 1 FROM department_positions WHERE department_id = :d AND position_id = :p"
+        ), {"d": department_id, "p": position_id})).scalar()
+        if not in_catalog:
+            department_name = (await db.execute(text("SELECT department_name FROM departments WHERE department_id = :d"),
+                                                {"d": department_id})).scalar() or "đã chọn"
+            raise HTTPException(
+                status_code=422,
+                detail=f'Chức vụ "{position["position_name"]}" không thuộc phòng ban "{department_name}". '
+                       'Hãy chọn phòng ban trước, rồi chọn chức vụ thuộc phòng ban đó'
+            )
+    if position["is_store_role"]:
+        if store_id is None:
+            raise HTTPException(status_code=422, detail=f'Chức vụ "{position["position_name"]}" thuộc khối cửa hàng, vui lòng chọn cửa hàng')
+    else:
+        store_id = None
+
+    if store_id is not None and store_id != current_store_id:
+        store_active = (await db.execute(text("SELECT is_active FROM stores WHERE store_id = :id"), {"id": store_id})).scalar_one_or_none()
+        if store_active is None:
+            raise HTTPException(status_code=404, detail="Không tìm thấy cửa hàng được chọn")
+        if not store_active:
+            raise HTTPException(status_code=409, detail="Không thể gán nhân viên vào cửa hàng đã ngừng hoạt động")
+    return position, store_id
 
 
 # ------------------------------------------------------------------ tạo đề xuất
@@ -277,20 +351,10 @@ async def create_request(db: AsyncSession, current_user: dict, data: dict, today
     if ctx["blockers"]:
         raise HTTPException(status_code=409, detail="; ".join(ctx["blockers"]))
 
-    new_position = (await db.execute(text("""
-        SELECT position_code, position_name, base_salary_min, base_salary_max FROM positions WHERE position_id = :id
-    """), {"id": new_position_id})).mappings().first()
-    if not new_position:
-        raise HTTPException(status_code=404, detail="Không tìm thấy chức vụ được chọn")
-    if new_department_id is not None and \
-            (await db.execute(text("SELECT 1 FROM departments WHERE department_id = :id"), {"id": new_department_id})).scalar() is None:
-        raise HTTPException(status_code=404, detail="Không tìm thấy phòng ban được chọn")
-    if new_store_id != emp["store_id"]:
-        store_active = (await db.execute(text("SELECT is_active FROM stores WHERE store_id = :id"), {"id": new_store_id})).scalar_one_or_none()
-        if store_active is None:
-            raise HTTPException(status_code=404, detail="Không tìm thấy cửa hàng được chọn")
-        if not store_active:
-            raise HTTPException(status_code=409, detail="Không thể chuyển nhân viên vào cửa hàng đã ngừng hoạt động")
+    new_position, new_store_id = await validate_org_assignment(
+        db, department_id=new_department_id, position_id=new_position_id, store_id=new_store_id,
+        current_department_id=emp["department_id"], current_position_id=emp["position_id"], current_store_id=emp["store_id"],
+    )
 
     if contract["basic_salary"] is None:
         raise HTTPException(status_code=409, detail="Hợp đồng hiện hành chưa có lương cơ bản")

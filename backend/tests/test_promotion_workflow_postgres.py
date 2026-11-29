@@ -5,57 +5,16 @@ transaction nếu chưa có. Đặt PROMOTION_TEST_DATABASE_URL (postgresql://..
 test/synthetic/fixture/e2e). Mọi thay đổi nằm trong một transaction và luôn rollback.
 """
 import asyncio
-import ipaddress
-import os
 import re
 from datetime import date
-from urllib.parse import urlparse
 
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import promotion_service as svc
-
-DATABASE_URL = os.getenv("PROMOTION_TEST_DATABASE_URL")
-MIGRATION = os.path.join(os.path.dirname(__file__), "..", "migrations",
-                         "20261129_promotion_requests_and_contract_amendments.sql")
-
-
-class NoFixture(Exception):
-    """DB không có dữ liệu phù hợp để chạy kịch bản."""
-
-
-def _validated_url():
-    if not DATABASE_URL:
-        pytest.skip("Set PROMOTION_TEST_DATABASE_URL to run the PostgreSQL promotion workflow")
-    parsed = urlparse(DATABASE_URL)
-    host = (parsed.hostname or "").lower()
-    try:
-        loopback = ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        loopback = host == "localhost"
-    if not loopback:
-        pytest.fail("Refusing PostgreSQL write test: database host must be loopback")
-    if not re.search(r"(test|synthetic|fixture|e2e)", parsed.path, re.IGNORECASE):
-        pytest.fail("Refusing PostgreSQL write test: database name must identify a test/synthetic database")
-    return DATABASE_URL
-
-
-async def ensure_migration(connection):
-    exists = (await connection.execute(text("SELECT to_regclass('public.contract_amendments')"))).scalar()
-    if exists:
-        return
-    sql = open(MIGRATION, encoding="utf-8").read()
-    sql = re.sub(r"(?m)^\s*(BEGIN|COMMIT);\s*$", "", sql)
-    raw = await connection.get_raw_connection()
-    await raw.driver_connection.execute(sql)
-
-
-def _add_months(day: date, months: int) -> date:
-    index = day.year * 12 + day.month - 1 + months
-    return date(index // 12, index % 12 + 1, 1)
+from promotion_pg import NoFixture, load_fixtures, session_scope, validated_async_url
 
 
 async def _scalar(db, sql, **params):
@@ -80,50 +39,15 @@ async def run_workflow_checks(db: AsyncSession, today: date):
         except HTTPException as exc:
             return exc.status_code, exc.detail
 
-    eff1 = svc.first_of_next_month(today)
-    eff2, eff3 = _add_months(eff1, 1), _add_months(eff1, 2)
-
-    hr = await _row(db, """SELECT u.user_id, u.employee_id FROM users u JOIN user_roles ur USING (user_id)
-                           JOIN roles r USING (role_id) WHERE r.role_code = 'HR_MANAGER' AND u.employee_id IS NOT NULL
-                           ORDER BY u.user_id LIMIT 1""")
-    director = await _row(db, """SELECT u.user_id, u.employee_id FROM users u JOIN user_roles ur USING (user_id)
-                                 JOIN roles r USING (role_id) WHERE r.role_code = 'DIRECTOR' AND u.employee_id IS NOT NULL
-                                 ORDER BY u.user_id LIMIT 1""")
-    if not hr or not director:
-        raise NoFixture("thiếu tài khoản HR_MANAGER / DIRECTOR gắn nhân viên")
-    HR = {"user_id": hr["user_id"], "employee_id": hr["employee_id"], "roles": ["HR_MANAGER"]}
-    DIRECTOR = {"user_id": director["user_id"], "employee_id": director["employee_id"], "roles": ["DIRECTOR"]}
-
-    emp = await _row(db, """
-        SELECT e.employee_id, e.store_id, e.position_id, e.department_id, c.contract_id, c.basic_salary, c.contract_type
-        FROM employees e JOIN contracts c ON c.employee_id = e.employee_id
-        WHERE e.employment_status = 'ACTIVE' AND c.status = 'ACTIVE' AND c.contract_type <> 'PROBATION'
-          AND c.start_date <= :today AND (c.end_date IS NULL OR c.end_date >= :eff3)
-          AND c.basic_salary IS NOT NULL AND e.store_id IS NOT NULL AND e.department_id IS NOT NULL
-          AND e.employee_id NOT IN (:hr_emp, :dir_emp)
-          AND e.position_id NOT IN (SELECT position_id FROM positions WHERE position_code IN ('DIRECTOR', 'STORE_MGR'))
-          AND NOT EXISTS (SELECT 1 FROM promotion_requests r WHERE r.employee_id = e.employee_id AND r.status IN ('PENDING','APPROVED','SIGNED'))
-          AND NOT EXISTS (SELECT 1 FROM resignation_requests rr WHERE rr.employee_id = e.employee_id AND rr.status IN ('PENDING','APPROVED'))
-          AND EXISTS (SELECT 1 FROM users u WHERE u.employee_id = e.employee_id)
-        ORDER BY e.employee_id LIMIT 1
-    """, today=today, eff3=eff3, hr_emp=hr["employee_id"], dir_emp=director["employee_id"])
-    if not emp:
-        raise NoFixture("không có nhân viên chính thức phù hợp")
-    A, salary, old_position = emp["employee_id"], emp["basic_salary"], emp["position_id"]
-    old_store, old_dept, contract_id = emp["store_id"], emp["department_id"], emp["contract_id"]
-
-    new_position = await _scalar(db, """SELECT position_id FROM positions WHERE position_id <> :cur
-                                        AND position_code NOT IN ('DIRECTOR', 'STORE_MGR', 'ADMIN_SYS')
-                                        ORDER BY position_id LIMIT 1""", cur=old_position)
-    store_mgr = await _scalar(db, "SELECT position_id FROM positions WHERE position_code = 'STORE_MGR'")
-    other_store = await _scalar(db, "SELECT store_id FROM stores WHERE is_active AND store_id <> :s ORDER BY store_id LIMIT 1", s=old_store)
-    other_dept = await _scalar(db, "SELECT department_id FROM departments WHERE department_id <> :d AND department_code <> 'BGD' ORDER BY department_id LIMIT 1", d=old_dept)
-    if not all([new_position, store_mgr, other_store, other_dept]):
-        raise NoFixture("thiếu chức vụ / cửa hàng / phòng ban để thay đổi")
-    # Khung lương rộng để không phụ thuộc dữ liệu seed
-    await db.execute(text("UPDATE positions SET base_salary_min = 0, base_salary_max = 1000000000 WHERE position_id IN (:a, :b, :c)"),
-                     {"a": old_position, "b": new_position, "c": store_mgr})
-    raise_salary = salary + 1_000_000
+    fx = await load_fixtures(db, today)
+    eff1, eff2, eff3 = fx.eff1, fx.eff2, fx.eff3
+    HR, DIRECTOR = fx.HR, fx.DIRECTOR
+    director = DIRECTOR
+    A, salary, old_position = fx.a["employee_id"], fx.a["basic_salary"], fx.a["position_id"]
+    old_store, old_dept = fx.a["store_id"], fx.a["department_id"]
+    new_position, store_mgr, other_store, other_dept = fx.new_position, fx.store_mgr, fx.other_store, fx.other_dept
+    B, b_contract = fx.b["employee_id"], fx.b["contract_id"]
+    raise_salary = fx.raise_salary
 
     def payload(**kw):
         data = dict(employee_id=A, new_position_id=new_position, effective_date=eff1,
@@ -173,7 +97,7 @@ async def run_workflow_checks(db: AsyncSession, today: date):
     check("Kích hoạt lần hai bị chặn", code == 409, code)
     check("Chưa tới ngày hiệu lực: hồ sơ nhân viên chưa đổi",
           await _scalar(db, "SELECT position_id FROM employees WHERE employee_id = :a", a=A) == old_position)
-    period_end = _add_months(eff1, 1)
+    period_end = eff2
     payroll = await _row(db, "SELECT basic_salary, position_id FROM fn_payroll_contract(:e, :s, (CAST(:p AS date) - 1))",
                          e=A, s=eff1, p=period_end)
     check("Payroll kỳ hiệu lực đọc lương + chức vụ từ phụ lục", payroll and payroll["basic_salary"] == raise_salary and payroll["position_id"] == new_position, payroll)
@@ -237,22 +161,22 @@ async def run_workflow_checks(db: AsyncSession, today: date):
                                                 JOIN users u USING (user_id) WHERE u.employee_id = :a"""), {"a": A})).scalars().all())
     check("Role: thêm STORE_MANAGER, bỏ EMPLOYEE, giữ role khác", roles_after == (roles_before - {"EMPLOYEE"}) | {"STORE_MANAGER"}, (roles_before, roles_after))
 
-    # ---------- nhân viên thử việc chỉ được điều chuyển ----------
+    # ---------- nhân viên thử việc chỉ được điều chuyển (nhân viên B) ----------
     await db.execute(text("SET LOCAL app.allow_contract_term_edit = 'on'"))
-    await db.execute(text("UPDATE contracts SET contract_type = 'PROBATION' WHERE contract_id = :c"), {"c": contract_id})
+    await db.execute(text("UPDATE contracts SET contract_type = 'PROBATION' WHERE contract_id = :c"), {"c": b_contract})
     await db.execute(text("SET LOCAL app.allow_contract_term_edit = 'off'"))
-    await db.execute(text("UPDATE employees SET employment_status = 'PROBATION' WHERE employee_id = :a"), {"a": A})
+    await db.execute(text("UPDATE employees SET employment_status = 'PROBATION' WHERE employee_id = :b"), {"b": B})
     t2 = eff2
-    code, _ = await outcome(svc.create_request(db, HR, payload(new_position_id=new_position, new_basic_salary=raise_salary,
-                                                                effective_date=eff3, decision_number="QD-IT-005"), t2))
+    code, _ = await outcome(svc.create_request(db, HR, fx.payload(emp=fx.b, new_position_id=fx.new_position_b, effective_date=eff3,
+                                                                  decision_number="QD-IT-005"), t2))
     check("Nhân viên thử việc không được đổi chức vụ", code == 409, code)
-    code, res = await outcome(svc.create_request(db, HR, payload(new_position_id=store_mgr, new_basic_salary=raise_salary,
-                                                                  new_department_id=other_dept, effective_date=eff3,
-                                                                  decision_number="QD-IT-006"), t2))
+    code, res = await outcome(svc.create_request(db, HR, fx.payload(emp=fx.b, new_position_id=fx.b["position_id"],
+                                                                     new_basic_salary=fx.b["basic_salary"], new_department_id=fx.other_dept_b,
+                                                                     effective_date=eff3, decision_number="QD-IT-006"), t2))
     check("Nhân viên thử việc được điều chuyển, HR duyệt luôn", code == 200 and res["request_type"] == "TRANSFER" and res["auto_approved"], res)
     if code == 200:
         tam = await _row(db, "SELECT * FROM contract_amendments WHERE promotion_request_id = :r", r=res["request_id"])
-        check("Phụ lục điều chuyển chỉ đổi phòng ban", tam and tam["department_id"] == other_dept and tam["position_id"] is None and tam["basic_salary"] is None, tam)
+        check("Phụ lục điều chuyển chỉ đổi phòng ban", tam and tam["department_id"] == fx.other_dept_b and tam["position_id"] is None and tam["basic_salary"] is None, tam)
         code, _ = await outcome(svc.cancel_request(db, HR, res["request_id"], "Huỷ điều chuyển"))
         check("Huỷ đề xuất APPROVED: phụ lục nháp bị huỷ theo",
               code == 200 and await _scalar(db, "SELECT status FROM contract_amendments WHERE amendment_id = :i", i=tam["amendment_id"]) == "CANCELLED")
@@ -260,25 +184,15 @@ async def run_workflow_checks(db: AsyncSession, today: date):
 
 
 def test_promotion_workflow():
-    url = _validated_url()
+    url = validated_async_url()
     asyncio.run(_run(url))
 
 
 async def _run(url):
-    engine = create_async_engine(url.replace("postgresql://", "postgresql+asyncpg://", 1))
-    try:
-        async with engine.connect() as connection:
-            outer = await connection.begin()
-            try:
-                await ensure_migration(connection)
-                async with AsyncSession(bind=connection, join_transaction_mode="create_savepoint", expire_on_commit=False) as db:
-                    try:
-                        results = await run_workflow_checks(db, date.today())
-                    except NoFixture as exc:
-                        pytest.skip(str(exc))
-                failed = [f"{name}: {detail}" for name, ok, detail in results if not ok]
-                assert not failed, "\n".join(failed)
-            finally:
-                await outer.rollback()
-    finally:
-        await engine.dispose()
+    async with session_scope(url) as db:
+        try:
+            results = await run_workflow_checks(db, date.today())
+        except NoFixture as exc:
+            pytest.skip(str(exc))
+    failed = [f"{name}: {detail}" for name, ok, detail in results if not ok]
+    assert not failed, "\n".join(failed)

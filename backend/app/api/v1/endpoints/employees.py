@@ -6,13 +6,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import text
 from app.core.database import get_db
 from app.api.deps import get_current_user, require_roles
-from app.core.promotion_service import ensure_can_assign as _ensure_can_assign
+from app.core.promotion_service import (
+    ensure_can_assign as _ensure_can_assign, load_org_catalog, validate_org_assignment, _store_manager_conflict,
+)
 from app.core.contract_service import ContractService
 from app.schemas.schemas import (
     EmployeeCreate, EmployeeUpdate, EmployeeOut
 )
 
 router = APIRouter()
+
+# (trường, tên hiển thị) bắt buộc khi thêm nhân viên mới; khớp các cột NOT NULL của bảng employees
+NEW_EMPLOYEE_REQUIRED_FIELDS = (
+    ("last_name", "họ"), ("first_name", "tên"), ("dob", "ngày sinh"), ("identity_card", "số CCCD"),
+    ("phone", "số điện thoại"), ("company_email", "email công ty"), ("current_address", "địa chỉ hiện tại"),
+    ("education_level_id", "trình độ"), ("join_date", "ngày vào làm"),
+    ("department_id", "phòng ban"), ("position_id", "chức vụ"),
+)
 
 # ===================== Tìm kiếm nâng cao =====================
 # Client gửi danh sách điều kiện [{join, not, field, op, value, value2}] dạng JSON.
@@ -245,6 +255,13 @@ async def get_lookups(db: AsyncSession = Depends(get_db)):
         "work_shifts": shifts
     }
 
+@router.get("/metadata/org-catalog", summary="Danh mục phòng ban - chức vụ - khung lương cho form nhân sự")
+async def get_org_catalog(
+    current_user: dict = Depends(require_roles(["HR_MANAGER", "DIRECTOR"])),
+    db: AsyncSession = Depends(get_db),
+):
+    return await load_org_catalog(db, current_user)
+
 # ===================================================================================
 # ===================================================================================
 # Xem hợp đồng của nhân viên (read-only)
@@ -338,13 +355,28 @@ async def create_employee(
     current_user: dict = Depends(require_roles(["HR_MANAGER", "DIRECTOR"])),
     db: AsyncSession = Depends(get_db)
 ):
-    if emp.store_id is not None:
-        store_active = (await db.execute(text('SELECT is_active FROM stores WHERE store_id=:id'), {'id': emp.store_id})).scalar_one_or_none()
-        if store_active is None:
-            raise HTTPException(status_code=404, detail='Không tìm thấy cửa hàng được chọn')
-        if not store_active:
-            raise HTTPException(status_code=409, detail='Không thể gán nhân viên mới vào cửa hàng đã ngừng hoạt động')
+    # Các cột bắt buộc trong DB: báo rõ trường còn thiếu thay vì để DB trả lỗi 500
+    missing = [label for field, label in NEW_EMPLOYEE_REQUIRED_FIELDS if not getattr(emp, field, None)]
+    if missing:
+        raise HTTPException(status_code=422, detail="Vui lòng nhập: " + ", ".join(missing))
     await _ensure_can_assign(db, current_user, emp.position_id, emp.department_id)
+    position, emp.store_id = await validate_org_assignment(
+        db, department_id=emp.department_id, position_id=emp.position_id, store_id=emp.store_id,
+    )
+    # Lương hợp đồng đầu tiên: mặc định mức tối thiểu của khung lương và phải nằm trong khung
+    low, high = position["base_salary_min"], position["base_salary_max"]
+    if emp.basic_salary is None:
+        emp.basic_salary = float(low) if low is not None else 8000000.0
+    if (low is not None and emp.basic_salary < low) or (high is not None and emp.basic_salary > high):
+        raise HTTPException(
+            status_code=422,
+            detail=f'Lương cơ bản phải nằm trong khung lương của chức vụ "{position["position_name"]}" '
+                   f'({int(low or 0):,} - {int(high or 0):,})'.replace(",", ".")
+        )
+    if position["position_code"] == "STORE_MGR":
+        conflict = await _store_manager_conflict(db, 0, emp.store_id)
+        if conflict:
+            raise HTTPException(status_code=409, detail=conflict)
     # Tự sinh mã nhân viên TZ-xxx nếu chưa nhập
     if not emp.employee_code:
         max_id = (await db.execute(text("SELECT COALESCE(MAX(employee_id), 0) FROM employees"))).scalar() or 0
@@ -375,9 +407,12 @@ async def create_employee(
         ) RETURNING employee_id;
     """)
     emp_data = emp.model_dump()
-    basic_salary = emp_data.pop("basic_salary", 8000000.0) or 8000000.0
+    basic_salary = emp_data.pop("basic_salary")
     emp_res = await db.execute(insert_query, emp_data)
     new_id = emp_res.scalar()
+    if position["position_code"] == "STORE_MGR":
+        await db.execute(text("UPDATE stores SET manager_employee_id = :id WHERE store_id = :sid"),
+                         {"id": new_id, "sid": emp.store_id})
 
     # Tự động tạo hợp đồng lao động ban đầu (status = DRAFT để HR review)
     contract_num = f"HDLD-{emp.employee_code}-2026"

@@ -8,7 +8,7 @@ from app.api.v1.endpoints import (
     auth, users, roles, audit_logs, admin,
     employees, attendances, leaves, payrolls, reports, ai_chatbot, mobile_attendance,
     work_schedules, fixed_schedules, operations, overtime_requests, overtime_reconciliations, contracts, resignations,
-    work_shifts, promotions
+    work_shifts, promotions, catalog
 )
 
 api_router = APIRouter()
@@ -27,6 +27,7 @@ api_router.include_router(users.router, prefix="/users", tags=["Quản lý Ngư�
 api_router.include_router(admin.router, prefix="/admin", tags=["Quản trị hệ thống (Admin)"])
 api_router.include_router(roles.router, prefix="/roles", tags=["Vai trò & Phân quyền (Roles & RBAC)"])
 api_router.include_router(employees.router, prefix="/employees", tags=["Quản lý Nhân sự (Employees)"], dependencies=[Depends(staff_scope)])
+api_router.include_router(catalog.router, prefix="/catalog", tags=["Danh mục chức vụ & khung lương (Catalog)"], dependencies=[Depends(staff_scope)])
 api_router.include_router(promotions.router, prefix="/promotions", tags=["Thăng chức & Điều chuyển (Promotions)"], dependencies=[Depends(staff_scope)])
 api_router.include_router(promotions.amendments_router, prefix="/contracts", tags=["Phụ lục hợp đồng (Contract Amendments)"], dependencies=[Depends(staff_scope)])
 api_router.include_router(contracts.router, prefix="/contracts", tags=["Quản lý Hợp đồng (Contracts)"], dependencies=[Depends(staff_scope)])
