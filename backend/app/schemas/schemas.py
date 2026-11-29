@@ -254,8 +254,8 @@ class PromotionCreate(BaseModel):
     new_position_id: int
     new_store_id: Optional[int] = None
     new_department_id: Optional[int] = None
-    decision_number: str = "QĐ-BN-2026"
-    reason: str = "Thăng cấp chức vụ theo năng lực"
+    decision_number: str = Field(..., min_length=1, max_length=50, description="Số quyết định, bắt buộc, không trùng với quyết định đã dùng")
+    reason: str = Field("Thăng cấp chức vụ theo năng lực", min_length=1, max_length=255)
 
 
 # ===================================================================================

@@ -138,7 +138,7 @@ export interface PromotionCreate {
   new_position_id: number;
   new_store_id?: number;
   new_department_id?: number;
-  decision_number?: string;
+  decision_number: string;
   reason?: string;
 }
 

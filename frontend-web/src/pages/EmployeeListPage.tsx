@@ -124,7 +124,7 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
     decision_number: string
     reason: string
   }>({
-    decision_number: 'QĐ-BN-2026',
+    decision_number: '',
     reason: 'Thăng cấp chức vụ theo năng lực',
   })
 
@@ -336,7 +336,7 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
         new_position_id: employee.position_id || undefined,
         new_store_id: employee.store_id || undefined,
         new_department_id: employee.department_id || undefined,
-        decision_number: 'QĐ-BN-2026',
+        decision_number: '',
         reason: 'Thăng cấp chức vụ theo năng lực',
       })
     } else if (mode === 'contract' && employee) {
@@ -693,6 +693,20 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
       setFormError('Chưa có thay đổi nào về chức vụ, phòng ban hoặc cửa hàng')
       return
     }
+    if (selectedEmployee.employment_status === 'PROBATION' && promotionData.new_position_id !== selectedEmployee.position_id) {
+      setFormError('Nhân viên thử việc chỉ được điều chuyển (giữ nguyên chức vụ). Chỉ thăng chức khi đã có hợp đồng chính thức')
+      return
+    }
+    const decisionNumber = promotionData.decision_number.trim()
+    if (!decisionNumber) {
+      setFormError('Vui lòng nhập số quyết định')
+      return
+    }
+    if (!promotionData.reason.trim()) {
+      setFormError('Vui lòng nhập lý do')
+      return
+    }
+    setFormError('')
     const newPos = lookups?.positions?.find(p => p.position_id === promotionData.new_position_id)
     requestConfirm(
       'promote',
@@ -1119,6 +1133,12 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
           <strong>Cửa hàng:</strong> {selectedEmployee.store_name}
         </div>
 
+        {selectedEmployee.employment_status === 'PROBATION' && (
+          <div className="alert alert-warning">
+            Nhân viên đang thử việc: chỉ được điều chuyển cửa hàng / phòng ban, không đổi chức vụ.
+          </div>
+        )}
+
         {formError && (
           <div className="alert alert-error">
             {formError}
@@ -1173,21 +1193,23 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
         </div>
 
         <div className="form-group">
-          <label className="form-label">Số quyết định</label>
+          <label className="form-label">Số quyết định <span style={{ color: 'red' }}>*</span></label>
           <input
             type="text"
             className="form-input"
             value={promotionData.decision_number}
             onChange={(e) => handlePromotionChange('decision_number', e.target.value)}
-            placeholder="QĐ-BN-2026"
+            placeholder="VD: QĐ-NS-2026-015 (không trùng quyết định đã dùng)"
+            maxLength={50}
           />
         </div>
 
         <div className="form-group">
-          <label className="form-label">Lý do</label>
+          <label className="form-label">Lý do <span style={{ color: 'red' }}>*</span></label>
           <textarea
             className="form-input"
             style={{ minHeight: '80px', resize: 'vertical' }}
+            maxLength={255}
             value={promotionData.reason}
             onChange={(e) => handlePromotionChange('reason', e.target.value)}
             placeholder="Thăng cấp chức vụ theo năng lực"
@@ -1355,7 +1377,7 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
               <span className="action-icon icon-contract">{Icons.fileText}</span>
               <span>Xem hợp đồng</span>
             </button>
-            {emp.employee_id !== user?.employee_id && (
+            {emp.employee_id !== user?.employee_id && ['ACTIVE', 'PROBATION'].includes(emp.employment_status || '') && (
               <button
                 className="action-dropdown-item"
                 onClick={() => {
