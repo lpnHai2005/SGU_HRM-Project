@@ -49,10 +49,12 @@ def test_hr_can_assign_normal_position_and_director_can_assign_director():
     _assign(DIRECTOR, position_id=1, department_id=10)
 
 
-def test_promote_self_is_rejected_before_touching_db():
-    with pytest.raises(HTTPException) as e:
-        asyncio.run(employees.promote_employee(employee_id=7, new_position_id=1, current_user=HR, db=None))
-    assert e.value.status_code == 403
+def test_direct_promotion_endpoints_are_gone():
+    for handler in (employees.promotions_endpoint_removed, employees.promote_employee_removed):
+        with pytest.raises(HTTPException) as e:
+            kwargs = {"employee_id": 5} if handler is employees.promote_employee_removed else {}
+            asyncio.run(handler(current_user=HR, **kwargs))
+        assert e.value.status_code == 410
 
 
 def test_update_schema_drops_org_fields():

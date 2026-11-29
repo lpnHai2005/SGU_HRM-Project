@@ -56,8 +56,23 @@ async def auto_expire_contracts(today):
         logger.error(f"[CRON] Error in auto_expire_contracts: {e}")
 
 
+async def apply_due_promotions(today):
+    """Áp dụng các đề xuất thăng chức / điều chuyển đã ký phụ lục và tới ngày hiệu lực."""
+    try:
+        from app.core.promotion_service import apply_due_requests
+        async with async_session_maker() as db:
+            results = await apply_due_requests(db, today)
+        applied = sum(1 for r in results if r.get("applied"))
+        if results:
+            logger.info(f"[CRON] Promotions: applied {applied}/{len(results)}")
+    except Exception as e:
+        logger.error(f"[CRON] Error in apply_due_promotions: {e}")
+
+
 async def run_daily_jobs():
     today = local_now().date()
+    # Áp dụng thăng chức / điều chuyển trước khi xử lý hết hạn hợp đồng và trạng thái nhân viên
+    await apply_due_promotions(today)
     await auto_expire_contracts(today)
     try:
         async with async_session_maker() as db:

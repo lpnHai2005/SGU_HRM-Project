@@ -1,6 +1,6 @@
 # Thăng chức / Điều chuyển có duyệt + Phụ lục hợp đồng
 
-> Trạng thái: **P0 và P1 đã viết xong (2026-11-29)**; P1 chưa áp dụng lên DB; P2–P4 chưa triển khai · Ngày: 2026-11-29
+> Trạng thái: **P0, P1, P2 đã viết xong (2026-11-29)**; migration P1 CHƯA áp dụng lên DB nên P2 chưa chạy được ở môi trường thật; P3 (frontend) chưa làm · Ngày: 2026-11-29
 >
 > P0 trên endpoint hiện tại (`promote_employee`): bắt buộc HĐ/trạng thái hợp lệ (#2), chặn HR đổi Giám đốc/BGD (#3), không xoá sạch role (#4), đồng bộ `stores.manager_employee_id` + chặn 2 CHT/CHT không cửa hàng (#7), ghi `audit_logs` (#8), số quyết định bắt buộc + không trùng + giới hạn độ dài (#9).
 > Tạm thời `ON_LEAVE` bị chặn vì P0 chưa có ngày hiệu lực; sẽ mở ở P2 theo mục 9.2.
@@ -214,8 +214,8 @@ Router mới `backend/app/api/v1/endpoints/promotions.py`, prefix `/promotions`:
 | Giai đoạn | Nội dung | Ghi chú |
 |-----------|----------|---------|
 | **P0 – vá nhanh** (làm được ngay, độc lập) | Kiểm tra điều kiện (#2), chặn HR đổi Giám đốc (#3), sửa xoá role (#4), đồng bộ CHT (#7), audit (#8), bắt buộc số quyết định (#9) trên endpoint hiện tại | Giảm rủi ro trong lúc chờ P1–P3 |
-| **P1 – DB** ✅ viết xong, chưa áp dụng | Migration bảng + trigger bất biến + `fn_payroll_contract` + phụ cấp theo chức vụ tại kỳ lương | Đã chạy thử trên DB thật trong transaction rollback: 33/33 kiểm tra hành vi đạt, `fn_payroll_contract` không đổi (305/305 lượt), lương chỉ đổi ở kỳ 2026-07 của NV #5 (xem mục 2) |
-| **P2 – Backend** | Router `promotions`, endpoint phụ lục, cron áp dụng, renew kế thừa điều khoản hiệu lực, gỡ endpoint cũ | |
+| **P1 – DB** ✅ viết xong, chưa áp dụng lên DB | Migration bảng + trigger bất biến + `fn_payroll_contract` + phụ cấp theo chức vụ tại kỳ lương | Đã chạy thử trên DB thật trong transaction rollback: 33/33 kiểm tra hành vi đạt, `fn_payroll_contract` không đổi (305/305 lượt), lương chỉ đổi ở kỳ 2026-07 của NV #5 (xem mục 2) |
+| **P2 – Backend** ✅ viết xong | Router `promotions`, endpoint phụ lục, cron áp dụng, renew kế thừa điều khoản hiệu lực, gỡ endpoint cũ | Kịch bản 40 bước + gia hạn đã chạy trên DB thật trong transaction rollback (xem mục 10) |
 | **P3 – Frontend** | Modal đề xuất, hàng chờ duyệt, tab phụ lục | |
 | **P4 – Test** | `backend/tests/test_promotion_workflow.py` | Xem mục 8 |
 
@@ -238,3 +238,36 @@ Router mới `backend/app/api/v1/endpoints/promotions.py`, prefix `/promotions`:
 2. **ON_LEAVE** (thai sản): được tạo đề xuất, ngày hiệu lực phải sau ngày kết thúc kỳ nghỉ.
 3. **Giáng chức** dùng chung luồng, có loại `TRANSFER / PROMOTION / DEMOTION`; giáng chức giảm lương bắt buộc đính kèm biên bản đồng ý của nhân viên.
 4. **Ký phụ lục**: HR tải bản đã ký là đủ, không có bước nhân viên xác nhận trên app.
+
+## 10. Ghi chú triển khai P2 (2026-11-29)
+
+Code: `app/core/promotion_service.py` (nghiệp vụ), `app/api/v1/endpoints/promotions.py` (API), `app/core/amendment_pdf.py` (PDF),
+cron trong `app/core/contract_cron.py`. Kiểm thử: `tests/test_promotion_service_rules.py` (đơn vị),
+`tests/test_promotion_workflow_postgres.py` (vòng đời 40 bước, cần `PROMOTION_TEST_DATABASE_URL`).
+
+**API thực tế** (khác nhẹ so với mục 5):
+
+| Endpoint | Ghi chú |
+|----------|---------|
+| `GET /promotions`, `GET /promotions/{id}` | HR_MANAGER, DIRECTOR |
+| `GET /promotions/eligibility/{employee_id}` | điều kiện + hợp đồng hiện hành + khung lương; cho frontend khoá form |
+| `POST /promotions` | lập đề xuất; loại do hệ thống tự xác định |
+| `POST /promotions/attachments` | tải biên bản đồng ý / quyết định (PDF, JPG, PNG ≤ 10MB) |
+| `POST /promotions/{id}/approve` / `reject` | chỉ DIRECTOR; từ chối bắt buộc lý do |
+| `POST /promotions/{id}/cancel` | huỷ khi `PENDING` hoặc `APPROVED` (phụ lục nháp huỷ theo); người lập hoặc DIRECTOR. `SIGNED` trở đi không huỷ được |
+| `POST /promotions/cron/apply` | áp dụng đề xuất đã ký và tới hạn (cron hằng ngày chạy cùng việc này, trước bước hết hạn hợp đồng) |
+| `GET /contracts/{id}/amendments` | HR, DIRECTOR hoặc chính nhân viên |
+| `POST /contracts/amendments/{id}/file` | tải bản đã ký (PDF) |
+| `GET /contracts/amendments/{id}/pdf` | PDF sinh tự động để in và ký (không lưu; thay cho `generate-pdf` ở mục 5) |
+| `POST /contracts/amendments/{id}/activate` | cần có bản ký; áp dụng luôn nếu đã tới ngày hiệu lực |
+| `POST /employees/promotions`, `POST /employees/{id}/promote` | trả `410 Gone`, không còn đường đổi chức vụ trực tiếp |
+
+**Quy tắc bổ sung khi làm:**
+- Duyệt, ký (kích hoạt) phụ lục chỉ được làm đến hết tháng hiệu lực; quá tháng phải huỷ và lập đề xuất mới. Mục đích: không sửa kỳ lương đã chốt.
+- `TRANSFER` và mọi đề xuất do DIRECTOR lập được duyệt ngay khi tạo (vẫn sinh phụ lục + audit).
+- Loại đề xuất: giữ chức vụ và lương → `TRANSFER`; lương mới thấp hơn → `DEMOTION`; còn lại → `PROMOTION`.
+- Lương mới nằm ngoài khung của chức vụ mới → 422; `DEMOTION` thiếu `attachment_url` → 422.
+- Áp dụng: nhân viên đã nghỉ việc trước ngày hiệu lực → đề xuất `CANCELLED` (phụ lục đã ký giữ nguyên, là bản ghi pháp lý). Cửa hàng đã có cửa hàng trưởng khác → chưa áp dụng, thử lại ở lần cron sau.
+- Gia hạn hợp đồng kế thừa điều khoản hiệu lực (gốc + phụ lục) tại ngày bắt đầu hợp đồng mới. Đề xuất đang mở không chuyển sang hợp đồng gia hạn: hợp đồng hết hạn trước ngày hiệu lực thì không đủ điều kiện duyệt / ký.
+
+**Chưa làm:** giao diện (P3), thông báo cho Giám đốc khi có đề xuất mới, cập nhật `CLAUDE.md` (làm sau khi migration được áp dụng).

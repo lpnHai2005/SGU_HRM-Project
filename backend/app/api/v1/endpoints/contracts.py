@@ -813,9 +813,18 @@ async def renew_contract(
 
     await ContractService.validate_date_range(new_type, new_start, new_end)
 
-    # Terms left empty carry over from the old contract
-    new_salary = renew_data.new_basic_salary if renew_data.new_basic_salary is not None else current_contract["basic_salary"]
-    new_insurance = renew_data.new_insurance_salary if renew_data.new_insurance_salary is not None else current_contract["insurance_salary"]
+    # Terms left empty carry over from the old contract AS AMENDED: hợp đồng gốc phủ các phụ lục ACTIVE
+    # có hiệu lực tới ngày bắt đầu hợp đồng mới (chức vụ / phòng ban / lương sau thăng chức, điều chuyển).
+    terms = (await db.execute(text("""
+        SELECT position_id, department_id, basic_salary, insurance_salary
+        FROM public.fn_contract_effective_terms(:cid, :on)
+    """), {"cid": contract_id, "on": new_start})).mappings().first()
+    carried_position_id = terms["position_id"] if terms else current_contract.get("position_id")
+    carried_department_id = terms["department_id"] if terms else current_contract.get("department_id")
+    carried_salary = terms["basic_salary"] if terms else current_contract["basic_salary"]
+    carried_insurance = terms["insurance_salary"] if terms else current_contract["insurance_salary"]
+    new_salary = renew_data.new_basic_salary if renew_data.new_basic_salary is not None else carried_salary
+    new_insurance = renew_data.new_insurance_salary if renew_data.new_insurance_salary is not None else carried_insurance
     new_hours = renew_data.new_working_hours_per_week or current_contract.get("working_hours_per_week")
 
     # Validate overlap
@@ -856,8 +865,8 @@ async def renew_contract(
         "basic_salary": new_salary,
         "insurance_salary": new_insurance,
         "signed_date": date.today(),
-        "position_id": renew_data.new_position_id or current_contract.get("position_id"),
-        "department_id": current_contract.get("department_id"),
+        "position_id": renew_data.new_position_id or carried_position_id,
+        "department_id": carried_department_id,
         "notes": renew_data.notes,
         "previous_contract_id": contract_id,
         "created_by": user_id,
@@ -878,8 +887,8 @@ async def renew_contract(
         basic_salary=new_salary,
         insurance_salary=new_insurance,
         signed_date=date.today(),
-        position_id=renew_data.new_position_id or current_contract.get("position_id"),
-        department_id=current_contract.get("department_id"),
+        position_id=renew_data.new_position_id or carried_position_id,
+        department_id=carried_department_id,
         working_hours_per_week=new_hours
     )
 

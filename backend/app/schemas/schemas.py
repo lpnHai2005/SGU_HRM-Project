@@ -249,15 +249,6 @@ class EmployeeOut(EmployeeBase):
     model_config = ConfigDict(from_attributes=True)
 
 
-class PromotionCreate(BaseModel):
-    employee_id: int
-    new_position_id: int
-    new_store_id: Optional[int] = None
-    new_department_id: Optional[int] = None
-    decision_number: str = Field(..., min_length=1, max_length=50, description="Số quyết định, bắt buộc, không trùng với quyết định đã dùng")
-    reason: str = Field("Thăng cấp chức vụ theo năng lực", min_length=1, max_length=255)
-
-
 # ===================================================================================
 # 5. CONTRACT SCHEMAS (Contract Management Module)
 # ===================================================================================
