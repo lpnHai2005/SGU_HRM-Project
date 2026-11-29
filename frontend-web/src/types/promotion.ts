@@ -53,6 +53,7 @@ export interface PromotionRequest {
   request_type: PromotionType;
   status: PromotionStatus;
   effective_date: string;
+  appointment_date?: string | null;
   decision_number: string;
   reason: string;
   attachment_url?: string | null;
@@ -129,6 +130,8 @@ export interface PromotionEligibility {
   } | null;
   current_basic_salary?: number | null;
   min_effective_date: string;
+  min_appointment_date: string;
+  open_request?: { request_id: number; status: PromotionStatus; payroll_effective_date?: string } | null;
   leave_end?: string | null;
   can_transfer: boolean;
   can_change_position: boolean;
@@ -145,7 +148,9 @@ export interface PromotionCreatePayload {
   new_department_id?: number | null;
   new_store_id?: number | null;
   new_basic_salary?: number | null;
-  effective_date: string;
+  effective_date?: string;
+  appointment_date?: string;
+  transfer_date?: string;
   decision_number: string;
   reason: string;
   attachment_url?: string | null;

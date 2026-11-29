@@ -306,7 +306,8 @@
   gap: 8px;
 }
 
-.between-inputs-wrap input {
+.between-inputs-wrap > input,
+.between-inputs-wrap > .work-date-field {
   flex: 1 1 0;
   min-width: 0;
 }

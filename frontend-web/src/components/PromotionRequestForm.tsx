@@ -1,16 +1,17 @@
 /**
  * Form đề xuất thăng chức / điều chuyển / giáng chức.
  * Chọn lần lượt: Phòng ban → Chức vụ (chỉ chức vụ thuộc phòng ban) → Cửa hàng (chỉ khi chức vụ khối cửa hàng)
- * → Lương & tháng hiệu lực → Quyết định. Khung bên phải tóm tắt thay đổi và cách duyệt.
- * Không đổi hồ sơ trực tiếp: gửi đề xuất, Giám đốc duyệt, ký phụ lục rồi có hiệu lực từ ngày 1 của tháng.
+ * → Lương & ngày hiệu lực → Quyết định. Khung bên phải tóm tắt thay đổi và cách duyệt.
  */
 import { useEffect, useState } from 'react'
 import { Icons } from './common/Icons'
+import { DatePicker } from './common/DatePicker'
 import { DepartmentPositionPicker, rangeLabel } from './DepartmentPositionPicker'
 import { promotionApi } from '../services/promotionService'
 import { formatCurrency, formatDate, getInitials } from '../utils/formatters'
 import {
   PROMOTION_TYPE_LABELS,
+  PROMOTION_STATUS_LABELS,
   classifyPromotion,
   monthValue,
   type PositionSalaryRange,
@@ -26,23 +27,20 @@ export interface PromotionRequestFormProps {
   lookups: Lookups | null
   canAssignBoard: boolean
   onCancel: () => void
+  onOpenRequest: (requestId: number) => void
   onSubmitted: (result: PromotionCreateResult) => void
 }
 
 const ATTACHMENT_ACCEPT = 'application/pdf,image/jpeg,image/png'
 const MONTHS_AHEAD = 12
 
-function monthOptions(minDate: string) {
+function lastEffectiveMonth(minDate: string) {
   const [year, month] = minDate.split('-').map(Number)
-  return Array.from({ length: MONTHS_AHEAD }, (_, i) => {
-    const index = year * 12 + (month - 1) + i
-    const y = Math.floor(index / 12)
-    const m = (index % 12) + 1
-    return { value: `${y}-${String(m).padStart(2, '0')}`, label: `Tháng ${m}/${y}` }
-  })
+  const last = new Date(Date.UTC(year, month + MONTHS_AHEAD - 2, 1))
+  return Number.isNaN(last.getTime()) ? undefined : last.toISOString().slice(0, 7)
 }
 
-export function PromotionRequestForm({ employee, lookups, canAssignBoard, onCancel, onSubmitted }: PromotionRequestFormProps) {
+export function PromotionRequestForm({ employee, lookups, canAssignBoard, onCancel, onOpenRequest, onSubmitted }: PromotionRequestFormProps) {
   const [info, setInfo] = useState<PromotionEligibility | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
@@ -55,6 +53,7 @@ export function PromotionRequestForm({ employee, lookups, canAssignBoard, onCanc
   const [salary, setSalary] = useState('')
   const [salaryNote, setSalaryNote] = useState('')
   const [month, setMonth] = useState('')
+  const [appointmentDate, setAppointmentDate] = useState('')
   const [decisionNumber, setDecisionNumber] = useState('')
   const [reason, setReason] = useState('')
   const [file, setFile] = useState<File | null>(null)
@@ -72,6 +71,7 @@ export function PromotionRequestForm({ employee, lookups, canAssignBoard, onCanc
         setStoreId(data.store_id ?? '')
         setSalary(data.current_basic_salary != null ? String(Math.round(Number(data.current_basic_salary))) : '')
         setMonth(monthValue(data.min_effective_date))
+        setAppointmentDate(data.min_appointment_date)
       })
       .catch((err: any) => !cancelled && setLoadError(err?.message || 'Không tải được điều kiện đề xuất'))
       .finally(() => !cancelled && setLoading(false))
@@ -128,6 +128,11 @@ export function PromotionRequestForm({ employee, lookups, canAssignBoard, onCanc
     && effectiveStoreId === (info.store_id ?? '') && newSalary === currentSalary
   const needsAttachment = requestType === 'DEMOTION'
   const autoApproved = requestType === 'TRANSFER' || canAssignBoard
+  const hasAppointment = !transferOnly && (requestType === 'PROMOTION' || unchanged || requestType === null)
+  const hasTransferDate = !hasAppointment && (transferOnly || requestType === 'TRANSFER')
+  const effectiveDate = hasAppointment
+    ? appointmentDate && new Date(Date.UTC(Number(appointmentDate.slice(0, 4)), Number(appointmentDate.slice(5, 7)), 1)).toISOString().slice(0, 10)
+    : hasTransferDate ? appointmentDate : month && `${month}-01`
 
   const problem = ((): string => {
     if (!info) return 'Chưa tải được điều kiện đề xuất'
@@ -136,7 +141,8 @@ export function PromotionRequestForm({ employee, lookups, canAssignBoard, onCanc
     if (isStoreRole && storeId === '') return 'Chọn cửa hàng cho chức vụ khối cửa hàng'
     if (!Number.isFinite(newSalary) || newSalary < 0) return 'Nhập lương cơ bản hợp lệ'
     if (unchanged) return 'Chưa có thay đổi nào so với hiện tại'
-    if (!month || month < monthValue(info.min_effective_date)) return 'Chọn tháng hiệu lực'
+    if (hasAppointment && (!appointmentDate || appointmentDate < info.min_appointment_date)) return 'Chọn ngày nhận chức'
+    if (!effectiveDate || effectiveDate < (hasTransferDate ? info.min_appointment_date : info.min_effective_date)) return 'Chọn ngày hiệu lực hợp lệ'
     if (requestType && requestType !== 'TRANSFER' && selectedPosition) {
       const { base_salary_min: low, base_salary_max: high } = selectedPosition
       if ((low != null && newSalary < low) || (high != null && newSalary > high)) {
@@ -162,7 +168,8 @@ export function PromotionRequestForm({ employee, lookups, canAssignBoard, onCanc
         new_department_id: Number(departmentId),
         new_store_id: isStoreRole ? Number(storeId) : undefined,
         new_basic_salary: newSalary,
-        effective_date: `${month}-01`,
+        ...(hasAppointment ? { appointment_date: appointmentDate }
+          : hasTransferDate ? { transfer_date: effectiveDate } : { effective_date: effectiveDate }),
         decision_number: decisionNumber.trim(),
         reason: reason.trim(),
         attachment_url: attachmentUrl,
@@ -188,6 +195,24 @@ export function PromotionRequestForm({ employee, lookups, canAssignBoard, onCanc
       <div className="modal-body">
         <div className="alert alert-error">{loadError || 'Không tải được dữ liệu'}</div>
         <div className="modal-footer"><button className="btn btn-secondary" onClick={onCancel}>Đóng</button></div>
+      </div>
+    )
+  }
+
+  if (info.open_request) {
+    const { request_id: requestId, status, payroll_effective_date: payrollDate } = info.open_request
+    return (
+      <div className="modal-body pr-form">
+        <div className="pr-note">
+          <strong>{payrollDate ? 'Chờ áp dụng lương mới' : `Đề xuất #${requestId} đang xử lý`}</strong>
+          <div>{payrollDate
+            ? `Lương theo đề xuất #${requestId} có hiệu lực từ ${formatDate(payrollDate)}. Có thể lập đề xuất mới từ ngày này.`
+            : PROMOTION_STATUS_LABELS[status]}</div>
+        </div>
+        <div className="pr-footer">
+          <button type="button" className="btn btn-secondary" onClick={onCancel}>Đóng</button>
+          <button type="button" className="btn btn-primary" onClick={() => onOpenRequest(requestId)}>Xem đề xuất #{requestId}</button>
+        </div>
       </div>
     )
   }
@@ -263,9 +288,9 @@ export function PromotionRequestForm({ employee, lookups, canAssignBoard, onCanc
           </div>
 
           <div className="pr-step" data-disabled={blocked || positionId === ''}>
-            <div className="pr-step-title"><span className="pr-step-no">4</span>Lương và hiệu lực</div>
+            <div className="pr-step-title"><span className="pr-step-no">4</span>{hasTransferDate ? 'Hiệu lực điều chuyển' : 'Lương và hiệu lực'}</div>
             <div className="pr-grid2">
-              <div className="form-group" style={{ margin: 0 }}>
+              {!hasTransferDate && <div className="form-group" style={{ margin: 0 }}>
                 <label className="form-label">Lương cơ bản mới (VNĐ)</label>
                 <input type="number" className="form-input" min={0} step={100000} value={salary}
                   disabled={blocked || transferOnly || positionId === '' || submitting}
@@ -278,16 +303,27 @@ export function PromotionRequestForm({ employee, lookups, canAssignBoard, onCanc
                     {delta > 0 ? '+' : ''}{formatCurrency(delta)} ({deltaPct > 0 ? '+' : ''}{deltaPct.toFixed(1)}%)
                   </span>
                 )}
-              </div>
+              </div>}
               <div className="form-group" style={{ margin: 0 }}>
-                <label className="form-label">Có hiệu lực từ</label>
-                <select className="form-select" value={month} disabled={blocked || submitting} onChange={(e) => setMonth(e.target.value)}>
-                  {monthOptions(info.min_effective_date).map((m) => <option key={m.value} value={m.value}>{m.label} (từ ngày 01)</option>)}
-                </select>
-                <small className="pr-field-hint">Luôn bắt đầu từ ngày 1 của tháng để lương không phải chia theo ngày.</small>
+                {hasAppointment ? (
+                  <>
+                    <DatePicker label="Ngày hiệu lực thăng chức" value={appointmentDate} min={info.min_appointment_date}
+                      disabled={blocked || submitting} onChange={setAppointmentDate} />
+                    <small className="pr-field-hint" aria-live="polite">
+                      {effectiveDate && `Lương theo chức vụ mới từ ${formatDate(effectiveDate)}.`}
+                    </small>
+                  </>
+                ) : hasTransferDate ? (
+                  <DatePicker label="Ngày hiệu lực điều chuyển" value={appointmentDate} min={info.min_appointment_date}
+                    disabled={blocked || submitting} onChange={setAppointmentDate} />
+                ) : (
+                  <DatePicker label="Tháng hiệu lực (từ ngày 01)" precision="month" value={month}
+                    min={info.min_effective_date.slice(0, 7)} max={lastEffectiveMonth(info.min_effective_date)}
+                    disabled={blocked || submitting} onChange={setMonth} />
+                )}
               </div>
             </div>
-            {salaryNote && <div className="pr-note info">{salaryNote}</div>}
+            {!hasTransferDate && salaryNote && <div className="pr-note info">{salaryNote}</div>}
           </div>
 
           <div className="pr-step" data-disabled={blocked}>
@@ -342,9 +378,15 @@ export function PromotionRequestForm({ employee, lookups, canAssignBoard, onCanc
                 {diffRow('Chức vụ', info.position_name || '', selectedPosition?.position_name || '')}
                 {diffRow('Cửa hàng', storeName(info.store_id) || 'Không có', positionId === '' ? '' : (isStoreRole ? storeName(storeId) : 'Không có'))}
                 {diffRow('Lương', formatCurrency(currentSalary), Number.isFinite(newSalary) ? formatCurrency(newSalary) : '')}
+                {hasAppointment && (
+                  <div className="pr-diff-row">
+                    <span className="pr-diff-label">Nhận chức và đổi quyền</span>
+                    <span className="pr-diff-to">{formatDate(appointmentDate)}</span>
+                  </div>
+                )}
                 <div className="pr-diff-row">
-                  <span className="pr-diff-label">Hiệu lực</span>
-                  <span className="pr-diff-to">{month ? `01/${month.slice(5)}/${month.slice(0, 4)}` : '--'}</span>
+                  <span className="pr-diff-label">{hasAppointment ? 'Áp dụng lương mới' : 'Hiệu lực'}</span>
+                  <span className="pr-diff-to">{effectiveDate ? formatDate(effectiveDate) : '--'}</span>
                 </div>
               </div>
               <div className="pr-checklist">

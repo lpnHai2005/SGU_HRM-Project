@@ -55,6 +55,7 @@ def generate_amendment_pdf(
     company = company or {}
     comp = {k: company.get(k) or BLANK for k in ("name", "address", "phone", "representative", "title")}
     effective = format_vn_date(amendment.get("effective_date"))
+    appointment = amendment.get("appointment_date")
     signed = format_vn_date(amendment.get("signed_date") or date.today())
 
     story = [
@@ -93,9 +94,13 @@ def generate_amendment_pdf(
     story.append(table)
     if amendment.get("basic_salary") is not None:
         story.append(Paragraph(f"Lương cơ bản mới bằng chữ: <i>{number_to_vietnamese_words(amendment['basic_salary'])}</i>", body))
+    effective_text = f"Phụ lục có hiệu lực kể từ ngày <b>{effective}</b>."
+    if appointment:
+        effective_text = (f"Thay đổi về chức vụ, phòng ban và nơi làm việc được thực hiện từ ngày <b>{format_vn_date(appointment)}</b>. "
+                          f"Lương, phụ cấp theo chức vụ và mức lương đóng bảo hiểm theo nội dung sửa đổi áp dụng từ ngày <b>{effective}</b>.")
     story += [
         Paragraph("<b>ĐIỀU 2: HIỆU LỰC</b>", heading),
-        Paragraph(f"Phụ lục có hiệu lực kể từ ngày <b>{effective}</b>. Các điều khoản khác của Hợp đồng lao động "
+        Paragraph(f"{effective_text} Các điều khoản khác của Hợp đồng lao động "
                   "không được nêu trong Phụ lục này vẫn giữ nguyên giá trị.", body),
         Paragraph("<b>ĐIỀU 3: ĐIỀU KHOẢN CHUNG</b>", heading),
         Paragraph("Phụ lục là bộ phận không tách rời của Hợp đồng lao động, được lập thành 02 bản có giá trị như nhau, "

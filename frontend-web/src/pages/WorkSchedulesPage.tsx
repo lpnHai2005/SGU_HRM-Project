@@ -9,6 +9,7 @@ import { OvertimeRequestDrawer } from '../components/schedule/OvertimeRequestDra
 import { overtimeStatusClass, overtimeStatusLabel } from '../components/schedule/overtimeDisplay'
 import { WorkScheduleCalendar } from '../components/schedule/WorkScheduleCalendar'
 import { ShiftTemplateModal } from '../components/schedule/ShiftTemplateModal'
+import { normalizeText } from '../utils/searchConditions'
 import type { Employee, Lookups, OvertimeRequest, WorkSchedule, WorkScheduleQuery, WorkScheduleWrite } from '../types'
 import './WorkSchedulesPage.css'
 
@@ -86,6 +87,7 @@ export function WorkSchedulesPage({ user }: { user: any }) {
   const [selectedDate, setSelectedDate] = useState(today)
   const [view, setView] = useState<ViewMode>('week')
   const [employeeFilter, setEmployeeFilter] = useState(urlEmployeeId || '')
+  const [employeeSearch, setEmployeeSearch] = useState('')
   const [departmentFilter, setDepartmentFilter] = useState('')
   const [positionFilter, setPositionFilter] = useState('')
   const [shiftFilter, setShiftFilter] = useState('')
@@ -153,6 +155,7 @@ export function WorkSchedulesPage({ user }: { user: any }) {
   useEffect(() => {
     if (urlEmployeeId) {
       setEmployeeFilter(urlEmployeeId)
+      setEmployeeSearch('')
     }
   }, [urlEmployeeId])
 
@@ -201,20 +204,30 @@ export function WorkSchedulesPage({ user }: { user: any }) {
     return () => { active = false }
   }, [selectedDate, view, storeFilter, employeeFilter, refresh])
 
+  const search = normalizeText(employeeSearch)
+  const matchesEmployee = useCallback((row: { employee_name: string; employee_code?: string | null }) =>
+    normalizeText(row.employee_name).includes(search) || normalizeText(row.employee_code).includes(search),
+  [search])
+  const matchingSchedules = useMemo(
+    () => search ? schedules.filter(matchesEmployee) : schedules,
+    [schedules, search, matchesEmployee],
+  )
+
   const sortedSchedules = useMemo(
-    () => [...schedules].sort((a, b) =>
+    () => [...matchingSchedules].sort((a, b) =>
       a.work_date.localeCompare(b.work_date) ||
       a.start_time.localeCompare(b.start_time) ||
       a.employee_name.localeCompare(b.employee_name)
     ),
-    [schedules],
+    [matchingSchedules],
   )
+  const selectedEmployee = employees.find(employee => String(employee.employee_id) === employeeFilter)
 
   // Cảnh báo tuần T2–CN: vượt 48h công chuẩn hoặc không còn ngày OFF.
   const weeklyAlerts = useMemo(() => {
     if (view !== 'week' && view !== 'table') return []
     const byEmployee = new Map<number, { name: string; hours: number; days: Set<string> }>()
-    for (const row of schedules) {
+    for (const row of matchingSchedules) {
       if (row.cancelled_at) continue
       const item = byEmployee.get(row.employee_id) || { name: row.employee_name, hours: 0, days: new Set<string>() }
       item.hours += Number(row.work_hours || 0)
@@ -224,14 +237,14 @@ export function WorkSchedulesPage({ user }: { user: any }) {
     return [...byEmployee.values()]
       .filter(item => item.hours > 48 || item.days.size > 6)
       .map(item => `${item.name}: ${item.days.size} ngày / ${item.hours}h${item.days.size > 6 ? ' (thiếu ngày OFF)' : ''}`)
-  }, [schedules, view])
+  }, [matchingSchedules, view])
 
   const visibleOvertimeRequests = useMemo(() => overtimeRequests.filter(request => {
     const employee = employees.find(row => row.employee_id === request.employee_id)
     if (departmentFilter && employee?.department_id !== Number(departmentFilter)) return false
     if (positionFilter && employee?.position_id !== Number(positionFilter)) return false
-    return true
-  }), [overtimeRequests, employees, departmentFilter, positionFilter])
+    return !search || matchesEmployee({ ...request, employee_code: request.employee_code || employee?.employee_code })
+  }), [overtimeRequests, employees, departmentFilter, positionFilter, search, matchesEmployee])
 
   const openDrawer = (mode: 'daily' | 'recurring', date?: string, shiftId?: number) => {
     setDrawerState({
@@ -451,19 +464,17 @@ export function WorkSchedulesPage({ user }: { user: any }) {
 
         {/* Employee Filter */}
         <label className="form-group">
-          <span className="form-label">Nhân viên</span>
-          <select
-            className="form-select"
-            value={employeeFilter}
-            onChange={event => { setLoading(true); setEmployeeFilter(event.target.value) }}
-          >
-            <option value="">Tất cả nhân viên</option>
-            {employees.map(employee => (
-              <option key={employee.employee_id} value={employee.employee_id}>
-                {employee.full_name || `${employee.last_name} ${employee.first_name}`}
-              </option>
-            ))}
-          </select>
+          <span className="form-label">Tìm nhân viên</span>
+          <input
+            type="search"
+            className="form-input"
+            placeholder="Tên hoặc mã"
+            value={employeeFilter ? selectedEmployee?.full_name || selectedEmployee?.employee_code || employeeFilter : employeeSearch}
+            onChange={event => {
+              setEmployeeFilter('')
+              setEmployeeSearch(event.target.value)
+            }}
+          />
         </label>
 
         {/* Shift Filter */}
@@ -612,17 +623,25 @@ export function WorkSchedulesPage({ user }: { user: any }) {
         {/* Calendar or Table View */}
         {loading ? (
           <div className="work-schedule-loading">Đang tải lịch làm việc...</div>
+        ) : search && view !== 'day' && matchingSchedules.length === 0 && visibleOvertimeRequests.length === 0 ? (
+          <EmptyState
+            icon={Icons.search}
+            title="Không tìm thấy nhân viên phù hợp"
+            description="Thử nhập tên hoặc mã nhân viên khác."
+          />
         ) : view !== 'table' ? (
           <WorkScheduleCalendar
             view={view}
             selectedDate={selectedDate}
-            schedules={schedules}
+            schedules={view === 'day' ? schedules : matchingSchedules}
+            employeeSearch={search}
+            matchesEmployee={matchesEmployee}
             overtimeRequests={visibleOvertimeRequests}
             lookups={lookups}
             showSunday={showSunday}
             user={user}
             onSelectDate={date => setSelectedDate(date)}
-            onSelectView={v => setView(v)}
+            onSelectView={setView}
             onOpenDrawer={(date, shiftId) => openDrawer('daily', date, shiftId)}
             onEditSchedule={s => beginEdit(s)}
             onCancelSchedule={s => beginCancel(s)}
@@ -657,6 +676,7 @@ export function WorkSchedulesPage({ user }: { user: any }) {
                   const isFixed = Boolean(schedule.fixed_rule_id)
                   const isSelf = schedule.employee_id === user?.employee_id
                   const isCancelled = Boolean(schedule.cancelled_at)
+                  const status = isCancelled ? 'cancelled' : schedule.approved_leave ? 'on-leave' : 'active'
 
                   return (
                     <tr key={schedule.schedule_id} className={isCancelled ? 'is-cancelled' : ''}>
@@ -681,8 +701,8 @@ export function WorkSchedulesPage({ user }: { user: any }) {
                       </td>
                       <td>{schedule.notes || '—'}</td>
                       <td>
-                        <span className={`work-schedule-status ${isCancelled ? 'cancelled' : 'active'}`}>
-                          {isCancelled ? 'Đã hủy' : 'Đang hiệu lực'}
+                        <span className={`work-schedule-status ${status}`}>
+                          {status === 'cancelled' ? 'Đã hủy' : status === 'on-leave' ? 'Nghỉ phép đã duyệt' : 'Đang hiệu lực'}
                         </span>
                       </td>
                       <td className="work-schedule-actions">
@@ -733,7 +753,7 @@ export function WorkSchedulesPage({ user }: { user: any }) {
 
         {!loading && (
           <div className="work-schedule-count">
-            {schedules.length} lịch phân công trong kỳ đang xem
+            {matchingSchedules.length} lịch phân công trong kỳ đang xem
           </div>
         )}
       </section>

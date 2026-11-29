@@ -47,8 +47,15 @@ async def listing(db,user,start,end,employee_id=None,department_id=None,store_id
     if not include_cancelled: where+=' AND ws.cancelled_at IS NULL'
     if position_id is not None:
         params['position']=position_id; where+=' AND e.position_id=:position'
-    return [dict(r) for r in (await db.execute(text('''SELECT ws.*,e.full_name AS employee_name,e.department_id,e.position_id,p.position_name,e.employment_status,
-        s.store_name,sh.shift_name,sh.start_time,sh.end_time,sh.work_hours FROM work_schedules ws
+    return [dict(r) for r in (await db.execute(text('''SELECT ws.*,e.full_name AS employee_name,e.employee_code,e.department_id,e.position_id,p.position_name,e.employment_status,
+        s.store_name,sh.shift_name,sh.start_time,sh.end_time,sh.work_hours,
+        EXISTS (
+            SELECT 1 FROM leave_requests lr JOIN leave_types lt USING(leave_type_id)
+            WHERE lr.employee_id=ws.employee_id AND lr.status='HR_APPROVED'
+                AND ws.work_date BETWEEN lr.start_date AND lr.end_date
+                AND lr.leave_type_id<>6 AND lt.type_code<>'THOI_VIEC'
+        ) AS approved_leave
+        FROM work_schedules ws
         JOIN employees e USING(employee_id) JOIN stores s ON s.store_id=ws.store_id JOIN work_shifts sh USING(shift_id)
         LEFT JOIN positions p USING(position_id)
         WHERE ws.work_date BETWEEN :start AND :end'''+where+' ORDER BY ws.work_date,ws.employee_id,ws.schedule_id'),params)).mappings().all()]

@@ -128,6 +128,11 @@ SGU-HRM-Project/
 | `/employees/{id}` | GET | ✅ | - | Chi tiết nhân viên |
 | `/employees` | POST | ✅ | HR_MANAGER | Tạo nhân viên mới: bắt buộc phòng ban + chức vụ thuộc phòng ban, chức vụ khối cửa hàng cần cửa hàng, lương hợp đồng đầu tiên trong khung lương |
 | `/catalog/positions` · `/catalog/departments` | GET | ✅ | HR_MANAGER, DIRECTOR | Chức vụ kèm khung lương, số nhân viên, số người lương ngoài khung · phòng ban kèm chức vụ thuộc phòng ban |
+| `/catalog/positions` | POST | ✅ | DIRECTOR | Thêm chức vụ (mã, tên, khối cửa hàng / văn phòng, khung lương, role mặc định, phòng ban); audit `POSITION_CREATED` |
+| `/catalog/positions/{id}` | PUT | ✅ | DIRECTOR | Sửa tên, role mặc định, ngừng sử dụng (chức vụ hệ thống DIRECTOR, ADMIN_SYS, STORE_MGR bị khoá role / trạng thái); audit `POSITION_UPDATED` |
+| `/catalog/departments` | POST | ✅ | DIRECTOR | Thêm phòng ban; audit `DEPARTMENT_CREATED` |
+| `/catalog/departments/{id}` | PUT | ✅ | DIRECTOR | Đổi tên / ngừng sử dụng (chặn khi còn nhân viên hoặc là Ban Giám đốc); audit `DEPARTMENT_UPDATED` |
+| `/catalog/roles` | GET | ✅ | HR_MANAGER, DIRECTOR | Role chọn được làm role mặc định (EMPLOYEE, STORE_MANAGER, HR_MANAGER) |
 | `/catalog/positions/{id}/salary-band` | PUT | ✅ | HR_MANAGER, DIRECTOR | Sửa khung lương min/max (chức vụ Giám đốc chỉ DIRECTOR); ghi audit `POSITION_SALARY_BAND_UPDATED` |
 | `/catalog/departments/{id}/positions` | PUT | ✅ | HR_MANAGER, DIRECTOR | Đặt danh sách chức vụ của phòng ban (Ban Giám đốc / chức vụ Giám đốc chỉ DIRECTOR); audit `DEPARTMENT_POSITIONS_UPDATED` |
 | `/employees/metadata/org-catalog` | GET | ✅ | HR_MANAGER, DIRECTOR | Phòng ban kèm chức vụ thuộc phòng ban (`department_positions`), cờ khối cửa hàng, khung lương; cho form nhân sự |
@@ -272,7 +277,8 @@ npm run dev
 ## Ghi chú quan trọng
 
 0. **Hợp đồng đã kích hoạt là bất biến** (trigger DB chặn sửa lương, chức vụ, ngày). Thay đổi chức vụ / lương / địa điểm đi qua `promotion_requests` → `contract_amendments` (phụ lục), hiệu lực luôn từ ngày 1 của tháng, cron hằng ngày áp dụng. Chi tiết: `docs/specs/TECHZONE_PROMOTION_WORKFLOW.md`. Sửa dữ liệu khẩn cấp (chỉ DBA): `SET LOCAL app.allow_contract_term_edit = 'on'`. Payroll lấy phụ cấp chức danh theo chức vụ tại kỳ lương (`fn_employee_position_at`).
-1. **Full name generation**: PostgreSQL generated column: `(last_name || ' ' || first_name)`
+0b. **Khung lương chức vụ** (`positions.base_salary_min/max`) chặn lương ở mọi nơi nhập và chấp nhận: thêm nhân viên, tạo / sửa / kích hoạt / gia hạn hợp đồng, lập / duyệt đề xuất thăng chức, ký phụ lục (hàm chung `app/core/salary_band.py`, báo 422). Điều chuyển giữ nguyên lương không bị chặn. Frontend chặn sớm bằng `hooks/useSalaryBands.ts`.
+1. **Full name generation**: PostgreSQL generated column: `(last_name || ' ' || first_name)`. Quy ước tên: `last_name` = **Họ** (vd `Nguyễn`), `first_name` = **Tên đệm + Tên** (vd `Văn An`)
 2. **Promotion workflow**: Tự động update User role nếu thăng lên STORE_MANAGER
 3. **Leave type ID = 6**: Loại nghỉ việc - tự động set employee status = RESIGNED
 4. **Leave workflow**: PENDING → STORE_APPROVED → HR_APPROVED (2 cấp duyệt)

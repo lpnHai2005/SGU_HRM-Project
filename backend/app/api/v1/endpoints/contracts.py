@@ -24,6 +24,7 @@ from app.core.contract_service import (
 from app.core.resignation_service import ResignationService
 from app.core.contract_pdf import generate_contract_pdf
 from app.core.storage import upload_file_to_storage
+from app.core.salary_band import ensure_contract_salary_in_band
 from app.schemas.schemas import (
     ContractCreate,
     ContractUpdate,
@@ -420,6 +421,7 @@ async def create_contract(
     # Validate salary
     if contract.basic_salary < 0:
         raise HTTPException(status_code=400, detail="Lương cơ bản không được âm")
+    await ensure_contract_salary_in_band(db, contract.employee_id, contract.position_id, contract.basic_salary)
 
     # Validate overlap (only for DRAFT -> ACTIVE later)
     # For now, skip overlap check since contract starts as DRAFT
@@ -556,6 +558,10 @@ async def update_contract(
     # Validate salary if provided
     if contract_update.basic_salary is not None and contract_update.basic_salary < 0:
         raise HTTPException(status_code=400, detail="Lương cơ bản không được âm")
+    if data.get("basic_salary") is not None or data.get("position_id") is not None:
+        await ensure_contract_salary_in_band(
+            db, current_contract["employee_id"], data.get("position_id") or current_contract.get("position_id"),
+            data["basic_salary"] if data.get("basic_salary") is not None else current_contract["basic_salary"])
 
     # Build update query
     update_fields = []
@@ -646,6 +652,11 @@ async def activate_contract(
         current_contract["start_date"],
         current_contract["end_date"]
     )
+
+    # Lương phải nằm trong khung lương hiện hành của chức vụ (khung có thể đã đổi từ lúc soạn hợp đồng)
+    await ensure_contract_salary_in_band(
+        db, current_contract["employee_id"], current_contract.get("position_id"), current_contract["basic_salary"],
+        "Lương cơ bản của hợp đồng")
 
     # Validate overlap
     await ContractService.validate_overlap(
@@ -826,6 +837,9 @@ async def renew_contract(
     new_salary = renew_data.new_basic_salary if renew_data.new_basic_salary is not None else carried_salary
     new_insurance = renew_data.new_insurance_salary if renew_data.new_insurance_salary is not None else carried_insurance
     new_hours = renew_data.new_working_hours_per_week or current_contract.get("working_hours_per_week")
+    await ensure_contract_salary_in_band(
+        db, current_contract["employee_id"], renew_data.new_position_id or carried_position_id, new_salary,
+        "Lương cơ bản của hợp đồng gia hạn")
 
     # Validate overlap
     await ContractService.validate_overlap(

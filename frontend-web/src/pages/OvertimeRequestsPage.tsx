@@ -1,3 +1,4 @@
+import { DatePicker } from '../components/common/DatePicker'
 import { confirmAction } from '../components/common/ConfirmDialog'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
@@ -820,8 +821,8 @@ export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequest
                   <div><strong>Bộ lọc nâng cao</strong><small>Mặc định theo tháng hiện tại; phạm vi cửa hàng tuân theo quyền tài khoản.</small></div>
                 </div>
                 <div className={`overtime-filter-fields ${!isPersonalView && isReviewer && stores.length > 0 ? 'has-store-filter' : ''}`}>
-                  <label><span>Từ ngày</span><input type="date" className="form-input" value={draftDateFrom} max={draftDateTo || undefined} onChange={event => setDraftDateFrom(event.target.value)} /></label>
-                  <label><span>Đến ngày</span><input type="date" className="form-input" value={draftDateTo} min={draftDateFrom || undefined} onChange={event => setDraftDateTo(event.target.value)} /></label>
+                  <DatePicker editable label="Từ ngày" value={draftDateFrom} max={draftDateTo || undefined} onChange={value => setDraftDateFrom(value)} />
+                  <DatePicker editable label="Đến ngày" value={draftDateTo} min={draftDateFrom || undefined} onChange={value => setDraftDateTo(value)} />
                   {!isPersonalView && isReviewer && stores.length > 0 && <label className="overtime-store-filter"><span>Cửa hàng</span><select className="form-select" value={draftStoreId} onChange={event => setDraftStoreId(event.target.value)}><option value="">Tất cả cửa hàng</option>{stores.map(store => <option key={store.store_id} value={String(store.store_id)}>{store.store_name}</option>)}</select></label>}
                 </div>
                 <div className="overtime-filter-popover-footer">
@@ -1001,12 +1002,12 @@ export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequest
                         </span>
                       </td>
                       <td data-label="Trạng thái">
-                        <span className={`status-pill ${getStatusBadgeClass(req.status)}`}>
-                          {overtimeStatusLabel(req.status)}
+                        <span
+                          className={`status-pill ${req.is_overdue ? 'warning' : getStatusBadgeClass(req.status)}`}
+                          title={req.is_overdue ? overtimeStatusLabel(req.status) : undefined}
+                        >
+                          {req.is_overdue ? 'Quá hạn' : overtimeStatusLabel(req.status)}
                         </span>
-                        {req.is_overdue && (
-                          <span className="overtime-overdue-badge" style={{ marginLeft: '4px' }}>Quá hạn</span>
-                        )}
                       </td>
                       <td data-label="Cấp 1 (CHT / NV)">
                         {/* Cấp 1 CHT / NV xác nhận */}
@@ -1373,14 +1374,9 @@ export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequest
 
               {/* Ngày tăng ca */}
               <div>
-                <label className="form-label" style={{ fontWeight: 600, marginBottom: '6px' }}>
-                  Ngày làm việc tăng ca <span style={{ color: 'var(--status-error)' }}>*</span>
-                </label>
-                <input
-                  type="date"
-                  className="form-input"
+                <DatePicker editable label="Ngày làm việc tăng ca" required
                   value={createForm.work_date}
-                  onChange={e => setCreateForm(prev => ({ ...prev, work_date: e.target.value }))}
+                  onChange={value => setCreateForm(prev => ({ ...prev, work_date: value }))}
                 />
               </div>
 
@@ -1986,12 +1982,9 @@ export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequest
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
               <div>
-                <label className="form-label">Ngày OT mới:</label>
-                <input
-                  type="date"
-                  className="form-input"
+                <DatePicker editable label="Ngày OT mới"
                   value={amendDate}
-                  onChange={e => setAmendDate(e.target.value)}
+                  onChange={value => setAmendDate(value)}
                 />
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>

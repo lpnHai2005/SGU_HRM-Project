@@ -1,3 +1,4 @@
+import { DatePicker } from '../components/common/DatePicker'
 import { toast } from 'sonner'
 import { confirmAction } from '../components/common/ConfirmDialog'
 import { useCompanyProfile } from '../hooks/useCompanyProfile'
@@ -19,6 +20,20 @@ export interface LeaveRequestsPageProps {
   personal?: boolean
 }
 
+const vietnamDate = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit',
+})
+
+function isAwaitingLeaveApproval(request: LeaveRequest): boolean {
+  return request.status === 'PENDING' || request.status === 'STORE_APPROVED'
+}
+
+function leaveDisplayStatus(request: LeaveRequest, today: string): string {
+  return isAwaitingLeaveApproval(request) && request.end_date && request.end_date < today
+    ? 'OVERDUE'
+    : request.status
+}
+
 function getStatusBadgeClass(status: string): string {
   switch (status) {
     case 'HR_APPROVED':
@@ -27,6 +42,8 @@ function getStatusBadgeClass(status: string): string {
       return 'badge-blue'
     case 'PENDING':
       return 'pending' // amber
+    case 'OVERDUE':
+      return 'warning'
     case 'REJECTED':
       return 'rejected' // red
     case 'CANCELLED':
@@ -51,6 +68,8 @@ function getStatusDisplayLabel(status: string, req?: LeaveRequest | null): strin
       return isChtReq ? 'Chờ HR duyệt' : 'Chờ CHT duyệt'
     case 'STORE_APPROVED':
       return 'Chờ HR duyệt'
+    case 'OVERDUE':
+      return 'Quá hạn'
     case 'HR_APPROVED':
       return req?.director_approved_at ? 'Giám đốc đã duyệt' : 'Đã duyệt'
     case 'REJECTED':
@@ -139,7 +158,8 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
   const [leaveStats, setLeaveStats] = useState<any>(null)
   const [calendarLeaves, setCalendarLeaves] = useState<LeaveRequest[]>([])
 
-  const [activeTab, setActiveTab] = useState<'all' | 'pending' | 'director_pending' | 'approved' | 'rejected' | 'calendar'>('all')
+  const [activeTab, setActiveTab] = useState<'all' | 'pending' | 'overdue' | 'director_pending' | 'approved' | 'rejected' | 'calendar'>('all')
+  const todayVietnam = vietnamDate.format(new Date())
   const [searchTerm, setSearchTerm] = useState('')
   const [selectedTypeFilter, setSelectedTypeFilter] = useState<string>('all')
   const [calendarMonth, setCalendarMonth] = useState<string>(new Date().toISOString().slice(0, 7))
@@ -545,39 +565,6 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
     setCalendarMonth(new Date().toISOString().slice(0, 7))
   }
 
-  // Danh sách các tháng hiển thị trong dropdown: 1 năm trước tháng hiện tại đến 1 năm sau tháng hiện tại
-  const monthOptions = useMemo(() => {
-    const now = new Date()
-    const currentYear = now.getFullYear()
-    const currentMonthNum = now.getMonth() // 0-indexed (0..11)
-
-    const options: Array<{ value: string; label: string }> = []
-    // 1 năm trước (-12 tháng) đến 1 năm sau (+12 tháng)
-    for (let offset = -12; offset <= 12; offset++) {
-      const d = new Date(currentYear, currentMonthNum + offset, 1)
-      const y = d.getFullYear()
-      const mStr = String(d.getMonth() + 1).padStart(2, '0')
-      options.push({
-        value: `${y}-${mStr}`,
-        label: `Tháng ${mStr}-${y}`,
-      })
-    }
-
-    // Đảm bảo calendarMonth người dùng đang chọn luôn có trong dropdown (nếu lùi/tiến vượt khoảng)
-    if (!options.some((opt) => opt.value === calendarMonth)) {
-      const [y, m] = calendarMonth.split('-')
-      if (y && m) {
-        options.push({
-          value: calendarMonth,
-          label: `Tháng ${m}-${y}`,
-        })
-        options.sort((a, b) => a.value.localeCompare(b.value))
-      }
-    }
-
-    return options
-  }, [calendarMonth])
-
   // Helper mở modal xem chi tiết đơn: luôn tải chi tiết mới nhất kèm thông tin duyệt nếu có
   const handleOpenDetailModal = useCallback(async (req: LeaveRequest) => {
     setDetailModalRequest(req)
@@ -725,12 +712,16 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
     return days
   }, [calendarMonth, filteredCalendarLeaves])
 
+  const overdueCount = leaveRequests.filter(req => leaveDisplayStatus(req, todayVietnam) === 'OVERDUE').length
+
   // Filter requests
   const filteredRequests = useMemo(() => {
     return leaveRequests.filter(req => {
       // Tab filter
       if (activeTab === 'pending') {
-        if (req.status !== 'PENDING' && req.status !== 'STORE_APPROVED') return false
+        if (!isAwaitingLeaveApproval(req) || leaveDisplayStatus(req, todayVietnam) === 'OVERDUE') return false
+      } else if (activeTab === 'overdue') {
+        if (leaveDisplayStatus(req, todayVietnam) !== 'OVERDUE') return false
       } else if (activeTab === 'director_pending') {
         if (req.status !== 'PENDING') return false
         const isHrAdmin = Boolean(req.is_hr_or_admin_request || req.position_name === 'Trưởng phòng Nhân sự' || req.position_name === 'Quản trị viên')
@@ -761,7 +752,7 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
 
       return true
     })
-  }, [leaveRequests, activeTab, selectedTypeFilter, searchTerm])
+  }, [leaveRequests, activeTab, selectedTypeFilter, searchTerm, todayVietnam])
 
   const { pageItems: pagedRequests, paginationProps } = useClientPagination(filteredRequests, `${activeTab}|${selectedTypeFilter}|${searchTerm}`)
 
@@ -1059,8 +1050,16 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
             >
               <span>Chờ duyệt</span>
               <span className="leave-tab-badge">
-                {leaveRequests.filter(r => r.status === 'PENDING' || r.status === 'STORE_APPROVED').length}
+                {leaveRequests.filter(isAwaitingLeaveApproval).length - overdueCount}
               </span>
+            </button>
+            <button
+              type="button"
+              className={`leave-tab-btn ${activeTab === 'overdue' ? 'active' : ''}`}
+              onClick={() => setActiveTab('overdue')}
+            >
+              <span>Quá hạn</span>
+              <span className="leave-tab-badge">{overdueCount}</span>
             </button>
             {(isDirector || isAdmin) && (
               <button
@@ -1335,7 +1334,7 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
                         </td>
                         <td>
                           <span
-                            className={`status-pill ${getStatusBadgeClass(req.status)}`}
+                            className={`status-pill ${getStatusBadgeClass(leaveDisplayStatus(req, todayVietnam))}`}
                             style={
                               isRejected
                                 ? {
@@ -1353,7 +1352,7 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
                             title={getStatusDisplayLabel(req.status, req)}
                           >
                             {isRejected && <span style={{ color: 'var(--status-error)', fontWeight: 700, fontSize: '0.85rem' }}>{Icons.x}</span>}
-                            {getStatusDisplayLabel(req.status, req)}
+                            {getStatusDisplayLabel(leaveDisplayStatus(req, todayVietnam), req)}
                           </span>
                         </td>
                         <td>
@@ -1654,25 +1653,9 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
                     {Icons.chevronLeft}
                   </button>
 
-                  <select
-                    className="form-select"
-                    value={calendarMonth}
-                    onChange={(e) => setCalendarMonth(e.target.value)}
-                    style={{
-                      height: '34px',
-                      width: 'auto',
-                      minWidth: '150px',
-                      fontSize: '13px',
-                      fontWeight: 600,
-                      padding: '4px 10px',
-                    }}
-                  >
-                    {monthOptions.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
+                  <DatePicker label="Tháng xem lịch nghỉ" precision="month" hideLabel
+                    className="leave-calendar-month-field" value={calendarMonth}
+                    onChange={value => { if (value) setCalendarMonth(value) }} />
 
                   <button
                     type="button"
@@ -2078,26 +2061,16 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
               {/* Ngày bắt đầu & Ngày kết thúc */}
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '16px' }}>
                 <div>
-                  <label style={{ display: 'block', fontWeight: 600, fontSize: '0.9rem', marginBottom: '6px' }}>
-                    Từ ngày <span style={{ color: 'var(--status-error)' }}>*</span>
-                  </label>
-                  <input
-                    type="date"
-                    className="form-input"
+                  <DatePicker editable label="Từ ngày"
                     value={newRequest.start_date}
-                    onChange={(e) => handleStartDateChange(e.target.value)}
+                    onChange={value => handleStartDateChange(value)}
                     required
                   />
                 </div>
                 <div>
-                  <label style={{ display: 'block', fontWeight: 600, fontSize: '0.9rem', marginBottom: '6px' }}>
-                    Đến ngày <span style={{ color: 'var(--status-error)' }}>*</span>
-                  </label>
-                  <input
-                    type="date"
-                    className="form-input"
+                  <DatePicker editable label="Đến ngày"
                     value={newRequest.end_date}
-                    onChange={(e) => handleEndDateChange(e.target.value)}
+                    onChange={value => handleEndDateChange(value)}
                     required
                   />
                 </div>
@@ -2911,7 +2884,7 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
                   <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary, #6b7280)', textTransform: 'uppercase', fontWeight: 600 }}>Trạng thái</label>
                   <div>
                     <span
-                      className={`status-pill ${getStatusBadgeClass(detailModalRequest.status)}`}
+                      className={`status-pill ${getStatusBadgeClass(leaveDisplayStatus(detailModalRequest, todayVietnam))}`}
                       style={detailModalRequest.status === 'REJECTED' ? {
                         backgroundColor: 'var(--status-error-bg)',
                         color: 'var(--status-error)',
@@ -2923,7 +2896,7 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
                       } : undefined}
                     >
                       {detailModalRequest.status === 'REJECTED' && <span style={{ fontWeight: 900 }}>{Icons.x}</span>}
-                      {getStatusDisplayLabel(detailModalRequest.status, detailModalRequest)}
+                      {getStatusDisplayLabel(leaveDisplayStatus(detailModalRequest, todayVietnam), detailModalRequest)}
                     </span>
                   </div>
                 </div>

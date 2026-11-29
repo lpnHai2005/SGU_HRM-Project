@@ -1,161 +1,292 @@
 import { Icons } from './Icons'
-import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import './DatePicker.css'
 
-const localDate = (date: Date) => {
-  const year = date.getFullYear()
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
+type Precision = 'day' | 'month'
+type CalendarView = 'day' | 'month' | 'year'
+
+const weekdays = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN']
+const pad = (value: number) => String(value).padStart(2, '0')
+
+function calendarDate(year: number, month: number, day: number) {
+  const date = new Date(2000, 0, 1, 12)
+  date.setFullYear(year, month, day)
+  return date
 }
 
-const formatDate = (value: string) => {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
-  return match ? `${match[3]}/${match[2]}/${match[1]}` : ''
+function localDate(date: Date) {
+  return `${String(date.getFullYear()).padStart(4, '0')}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
 }
 
-export function DatePicker({ value, onChange, label, disabled = false, error, min }: {
+function parseInput(text: string, precision: Precision) {
+  const parts = text.trim().split(/[/\-]/)
+  if (parts[0]?.length !== 4) parts.reverse()
+  const value = parts.join('-')
+  const pattern = precision === 'month' ? /^\d{4}-\d{2}$/ : /^\d{4}-\d{2}-\d{2}$/
+  if (!pattern.test(value) || value.startsWith('0000')) return ''
+  const dayValue = precision === 'month' ? `${value}-01` : value
+  const date = new Date(`${dayValue}T12:00:00`)
+  return !Number.isNaN(date.getTime()) && localDate(date) === dayValue ? value : ''
+}
+
+interface DatePickerProps {
   value: string
   onChange: (value: string) => void
   label: string
   disabled?: boolean
+  required?: boolean
   error?: string
-  /** Ngày sớm nhất được chọn (YYYY-MM-DD); các ngày trước đó bị khóa */
   min?: string
-}) {
+  max?: string
+  precision?: Precision
+  editable?: boolean
+  hideLabel?: boolean
+  className?: string
+  inputClassName?: string
+}
+
+export function DatePicker({
+  value, onChange, label, disabled = false, required, error, min, max, precision = 'day', editable = false,
+  hideLabel, className, inputClassName,
+}: DatePickerProps) {
   const pickerRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
+  const headingRef = useRef<HTMLButtonElement>(null)
+  const focusCalendar = useRef(false)
   const inputId = useId()
-  const parsed = new Date(`${value}T00:00:00`)
-  const selected = Number.isNaN(parsed.getTime()) ? new Date() : parsed
   const [open, setOpen] = useState(false)
-  const [visibleMonth, setVisibleMonth] = useState(() => new Date(selected.getFullYear(), selected.getMonth(), 1))
-  const [popoverPosition, setPopoverPosition] = useState({ top: 0, left: 0 })
-  const monthLabel = `${visibleMonth.toLocaleDateString('vi-VN', { month: 'long' })} ${visibleMonth.getFullYear()}`
-  const monthDays = useMemo(() => {
-    const firstOfMonth = new Date(visibleMonth.getFullYear(), visibleMonth.getMonth(), 1)
-    const mondayOffset = (firstOfMonth.getDay() + 6) % 7
-    const gridStart = new Date(firstOfMonth)
-    gridStart.setDate(firstOfMonth.getDate() - mondayOffset)
-    return Array.from({ length: 42 }, (_, index) => {
-      const day = new Date(gridStart)
-      day.setDate(gridStart.getDate() + index)
-      return day
-    })
-  }, [visibleMonth])
+  const [view, setView] = useState<CalendarView>(precision)
+  const [visibleMonth, setVisibleMonth] = useState(() => new Date())
+  const [position, setPosition] = useState({ top: 0, left: 0 })
+  const [draft, setDraft] = useState<{ text: string; value: string } | null>(null)
+
+  const displayValue = draft?.value === value ? draft.text : value.split('-').reverse().join('/')
+  const today = localDate(new Date()).slice(0, precision === 'month' ? 7 : 10)
+  const year = visibleMonth.getFullYear()
+  const month = visibleMonth.getMonth()
+  const firstYear = Math.floor((year - 1) / 12) * 12 + 1
+  const lastYear = Math.min(9999, firstYear + 11)
+  const isOutsideRange = (first: string, last = first) => Boolean((min && last < min) || (max && first > max))
 
   useLayoutEffect(() => {
-    if (!open) return
+    const parsed = parseInput(displayValue, precision)
+    const invalid = displayValue && (!parsed || (min && parsed < min) || (max && parsed > max))
+    inputRef.current?.setCustomValidity(invalid ? (precision === 'month' ? 'Vui lòng nhập tháng hợp lệ.' : 'Vui lòng nhập ngày hợp lệ.') : '')
+  }, [displayValue, precision, min, max])
+
+  useLayoutEffect(() => {
+    if (!open || disabled) return
     const updatePosition = () => {
-      const input = pickerRef.current?.querySelector('input')
-      if (!input) return
-      const rect = input.getBoundingClientRect()
-      const width = popoverRef.current?.offsetWidth || 280
-      const popoverHeight = popoverRef.current?.offsetHeight || 340
+      const rect = inputRef.current?.getBoundingClientRect()
+      const popover = popoverRef.current
+      if (!rect || !popover) return
+      const { offsetWidth: width, offsetHeight: height } = popover
       const spaceBelow = window.innerHeight - rect.bottom
-      const spaceAbove = rect.top
-      setPopoverPosition({
-        top: Math.max(8, Math.min(window.innerHeight - popoverHeight - 8,
-          spaceBelow >= popoverHeight + 8 || spaceBelow >= spaceAbove ? rect.bottom + 6 : rect.top - popoverHeight - 6)),
+      setPosition({
+        top: Math.max(8, Math.min(window.innerHeight - height - 8,
+          spaceBelow >= height + 8 || spaceBelow >= rect.top ? rect.bottom + 6 : rect.top - height - 6)),
         left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
       })
     }
-    const closeOnOutsideClick = (event: MouseEvent) => {
+    updatePosition()
+    if (focusCalendar.current) {
+      const focusTarget = headingRef.current || popoverRef.current?.querySelector('button')
+      focusTarget?.focus({ preventScroll: true })
+      focusCalendar.current = false
+    }
+    const closeOnOutside = (event: PointerEvent) => {
       if (event.target instanceof Node
         && !pickerRef.current?.contains(event.target)
         && !popoverRef.current?.contains(event.target)) setOpen(false)
     }
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false)
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        setOpen(false)
+        inputRef.current?.focus({ preventScroll: true })
+      }
     }
-    document.addEventListener('mousedown', closeOnOutsideClick)
-    document.addEventListener('keydown', closeOnEscape)
+    document.addEventListener('pointerdown', closeOnOutside)
+    document.addEventListener('keydown', closeOnEscape, true)
     window.addEventListener('resize', updatePosition)
     window.addEventListener('scroll', updatePosition, true)
-    updatePosition()
     return () => {
-      document.removeEventListener('mousedown', closeOnOutsideClick)
-      document.removeEventListener('keydown', closeOnEscape)
+      document.removeEventListener('pointerdown', closeOnOutside)
+      document.removeEventListener('keydown', closeOnEscape, true)
       window.removeEventListener('resize', updatePosition)
       window.removeEventListener('scroll', updatePosition, true)
     }
-  }, [open, visibleMonth])
+  }, [open, disabled, view, visibleMonth])
 
-  const showPicker = () => {
-    if (disabled) return
-    setVisibleMonth(new Date(selected.getFullYear(), selected.getMonth(), 1))
-    setOpen(current => !current)
+  const openCalendar = (moveFocus: boolean) => {
+    if (open) {
+      if (moveFocus) headingRef.current?.focus({ preventScroll: true })
+      return
+    }
+    const initial = value || (min && today < min ? min : max && today > max ? max : today)
+    const date = new Date(`${initial.slice(0, 7)}-01T12:00:00`)
+    setVisibleMonth(Number.isNaN(date.getTime()) ? new Date() : date)
+    setView(precision)
+    focusCalendar.current = moveFocus
+    setOpen(true)
   }
 
-  const changeMonth = (offset: number) => {
-    setVisibleMonth(current => new Date(current.getFullYear(), current.getMonth() + offset, 1))
+  const select = (next: string) => {
+    setDraft(null)
+    onChange(next)
+    setOpen(false)
+    inputRef.current?.focus({ preventScroll: true })
   }
+
+  const move = (step: number) => {
+    const target = view === 'day' ? calendarDate(year, month + step, 1)
+      : calendarDate(year + step * (view === 'year' ? 12 : 1), month, 1)
+    if (target.getFullYear() >= 1 && target.getFullYear() <= 9999) setVisibleMonth(target)
+  }
+
+  const firstOfMonth = calendarDate(year, month, 1)
+  const mondayOffset = (firstOfMonth.getDay() + 6) % 7
+  const monthLabel = `Tháng ${month + 1} ${year}`
+  const period = view === 'day' ? 'Tháng' : view === 'month' ? 'Năm' : '12 năm'
+  const dialogLabel = label.toLowerCase().startsWith('chọn ') ? label : `Chọn ${label.toLowerCase()}`
 
   return (
-    <div className="form-group work-date-field" ref={pickerRef}>
-      <label className="form-label" htmlFor={inputId}>{label}</label>
+    <div className={`work-date-field${hideLabel ? '' : ' form-group'}${className ? ` ${className}` : ''}`} ref={pickerRef}>
+      {!hideLabel && <label className="form-label" htmlFor={inputId}>{label}{required && <span className="work-date-required"> *</span>}</label>}
       <div className="work-date-input-wrap">
         <input
+          ref={inputRef}
           id={inputId}
-          className="form-input"
+          className={inputClassName || 'form-input'}
           type="text"
-          value={formatDate(value)}
-          placeholder="DD/MM/YYYY"
-          readOnly
+          value={displayValue}
+          placeholder={precision === 'month' ? 'MM/YYYY' : 'DD/MM/YYYY'}
+          readOnly={!editable}
           disabled={disabled}
+          required={required}
+          autoComplete="off"
+          aria-label={hideLabel ? label : undefined}
           aria-haspopup="dialog"
-          aria-expanded={open}
-          aria-invalid={Boolean(error)}
+          aria-expanded={open && !disabled}
+          aria-controls={open && !disabled ? `${inputId}-calendar` : undefined}
+          aria-invalid={error ? true : undefined}
           aria-describedby={error ? `${inputId}-error` : undefined}
-          onClick={showPicker}
+          onClick={() => openCalendar(false)}
+          onChange={event => {
+            const text = event.target.value
+            const next = parseInput(text, precision)
+            if (!text || (next && !isOutsideRange(next))) {
+              setDraft(null)
+              onChange(next)
+            } else {
+              setDraft({ text, value })
+            }
+            setOpen(false)
+          }}
           onKeyDown={event => {
-            if (event.key === 'Enter' || event.key === ' ') {
+            if ((event.altKey && event.key === 'ArrowDown') || (!editable && (event.key === 'Enter' || event.key === ' '))) {
               event.preventDefault()
-              showPicker()
+              openCalendar(true)
             }
           }}
         />
-        <button type="button" className="work-date-trigger" aria-label={`Chọn ${label.toLowerCase()}`} onClick={showPicker} disabled={disabled}>
+        <button
+          type="button"
+          className="work-date-trigger"
+          aria-label={dialogLabel}
+          aria-haspopup="dialog"
+          aria-expanded={open && !disabled}
+          disabled={disabled}
+          onClick={() => open ? setOpen(false) : openCalendar(true)}
+        >
           {Icons.calendar}
         </button>
       </div>
-      {open && createPortal(
-        <div ref={popoverRef} className="work-date-popover" style={popoverPosition} role="dialog" aria-label={`Chọn ${label.toLowerCase()}`}>
+      {open && !disabled && createPortal(
+        <div id={`${inputId}-calendar`} ref={popoverRef} className="work-date-popover" style={position} role="dialog" aria-label={dialogLabel}>
           <div className="work-date-calendar-header">
-            <button type="button" className="btn btn-secondary btn-sm" aria-label="Tháng trước" onClick={() => changeMonth(-1)}>{Icons.chevronLeft}</button>
-            <strong>{monthLabel}</strong>
-            <button type="button" className="btn btn-secondary btn-sm" aria-label="Tháng sau" onClick={() => changeMonth(1)}>{Icons.chevronRight}</button>
+            <button type="button" className="work-date-nav" aria-label={`${period} trước`} onClick={() => move(-1)}>{Icons.chevronLeft}</button>
+            {view === 'year' ? <strong>{firstYear}–{lastYear}</strong> : (
+              <button
+                ref={headingRef}
+                type="button"
+                className="work-date-heading"
+                title={view === 'day' ? 'Chọn tháng' : 'Chọn năm'}
+                aria-label={view === 'day' ? `${monthLabel}, chọn tháng` : `${year}, chọn năm`}
+                onClick={() => {
+                  focusCalendar.current = true
+                  setView(view === 'day' ? 'month' : 'year')
+                }}
+              >
+                {view === 'day' ? monthLabel : year}
+              </button>
+            )}
+            <button type="button" className="work-date-nav" aria-label={`${period} sau`} onClick={() => move(1)}>{Icons.chevronRight}</button>
           </div>
-          <div className="work-date-calendar-grid" role="grid">
-            {['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'].map((weekday, index) => (
-              <span key={weekday} className="work-date-weekday" role="columnheader" aria-label={['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7', 'Chủ nhật'][index]}>{weekday}</span>
-            ))}
-            {monthDays.map(day => {
-              const dayValue = localDate(day)
-              const isSelected = dayValue === value
-              const isCurrentMonth = day.getMonth() === visibleMonth.getMonth()
-              const isBeforeMin = Boolean(min && dayValue < min)
-              return (
-                <button
+          {view === 'day' && (
+            <div className="work-date-calendar-grid">
+              {weekdays.map(weekday => <span key={weekday} className="work-date-weekday">{weekday}</span>)}
+              {Array.from({ length: 42 }, (_, index) => {
+                const day = calendarDate(year, month, index - mondayOffset + 1)
+                const key = localDate(day)
+                return <button
+                  key={key}
                   type="button"
-                  key={dayValue}
-                  role="gridcell"
-                  aria-pressed={isSelected}
-                  disabled={isBeforeMin}
+                  className={`work-date-day${key === value ? ' selected' : ''}${day.getMonth() !== month ? ' outside-month' : ''}`}
+                  aria-pressed={key === value}
+                  aria-current={key === today ? 'date' : undefined}
                   aria-label={day.toLocaleDateString('vi-VN', { day: 'numeric', month: 'long', year: 'numeric' })}
-                  className={`work-date-day ${isSelected ? 'selected' : ''} ${isCurrentMonth ? '' : 'outside-month'}`}
+                  disabled={day.getFullYear() < 1 || day.getFullYear() > 9999 || isOutsideRange(key)}
+                  onClick={() => select(key)}
+                >{day.getDate()}</button>
+              })}
+            </div>
+          )}
+          {view !== 'day' && (
+            <div className="work-date-period-grid" role="group" aria-label={view === 'month' ? 'Chọn tháng' : 'Chọn năm'}>
+              {view === 'month' ? Array.from({ length: 12 }, (_, index) => {
+                const key = localDate(calendarDate(year, index, 1)).slice(0, 7)
+                const last = localDate(calendarDate(year, index + 1, 0))
+                return <button
+                  key={key}
+                  type="button"
+                  className={`work-date-period${value.slice(0, 7) === key ? ' selected' : ''}`}
+                  aria-pressed={value.slice(0, 7) === key}
+                  disabled={precision === 'month' ? isOutsideRange(key) : isOutsideRange(`${key}-01`, last)}
                   onClick={() => {
-                    onChange(dayValue)
-                    setOpen(false)
+                    if (precision === 'month') select(key)
+                    else {
+                      setVisibleMonth(calendarDate(year, index, 1))
+                      focusCalendar.current = true
+                      setView('day')
+                    }
                   }}
-                >
-                  {day.getDate()}
-                </button>
-              )
-            })}
-          </div>
-          {!(min && localDate(new Date()) < min) && <button type="button" className="work-date-today" onClick={() => { onChange(localDate(new Date())); setOpen(false) }}>Hôm nay</button>}
+                >Tháng {index + 1}</button>
+              }) : Array.from({ length: lastYear - firstYear + 1 }, (_, index) => {
+                const option = firstYear + index
+                const key = String(option).padStart(4, '0')
+                const monthPrecision = precision === 'month'
+                return <button
+                  key={key}
+                  type="button"
+                  className={`work-date-period${value.slice(0, 4) === key ? ' selected' : ''}`}
+                  aria-pressed={value.slice(0, 4) === key}
+                  disabled={isOutsideRange(`${key}-01${monthPrecision ? '' : '-01'}`, `${key}-12${monthPrecision ? '' : '-31'}`)}
+                  onClick={() => {
+                    setVisibleMonth(calendarDate(option, month, 1))
+                    focusCalendar.current = true
+                    setView('month')
+                  }}
+                >{option}</button>
+              })}
+            </div>
+          )}
+          <button type="button" className="work-date-today" disabled={isOutsideRange(today)} onClick={() => select(today)}>
+            {precision === 'month' ? 'Tháng này' : 'Hôm nay'}
+          </button>
         </div>,
         document.body,
       )}

@@ -1,3 +1,4 @@
+import { DatePicker } from '../common/DatePicker'
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -152,24 +153,22 @@ export const ActionProposalCard: React.FC<ActionProposalCardProps> = ({
               </span>
             </label>
             <div className="ai-action-date-row">
-              <input
-                type="date"
-                className={`ai-action-input ${isPastDate ? 'ai-input-error' : ''}`}
+              <DatePicker editable label="Từ ngày" hideLabel
+                inputClassName={`ai-action-input ${isPastDate ? 'ai-input-error' : ''}`}
                 value={startDate}
                 min={todayStr}
-                onChange={e => {
-                  setStartDate(e.target.value);
-                  if (e.target.value > endDate) setEndDate(e.target.value);
+                onChange={value => {
+                  setStartDate(value);
+                  if (value > endDate) setEndDate(value);
                 }}
                 disabled={confirmLoading}
               />
               <span className="ai-action-date-separator">đến</span>
-              <input
-                type="date"
-                className="ai-action-input"
+              <DatePicker editable label="Đến ngày" hideLabel
+                inputClassName="ai-action-input"
                 value={endDate}
                 min={startDate || todayStr}
-                onChange={e => setEndDate(e.target.value)}
+                onChange={value => setEndDate(value)}
                 disabled={confirmLoading}
               />
             </div>

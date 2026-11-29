@@ -4,6 +4,7 @@ import { useSearchParams } from 'react-router-dom'
 import { Icons } from '../components/common/Icons'
 import { useCompanyProfile } from '../hooks/useCompanyProfile'
 import { StatCard } from '../components/common/StatCard'
+import { ContractAmendments } from '../components/ContractAmendments'
 import { EmptyState } from '../components/common/EmptyState'
 import { formatCurrency, formatDate } from '../utils/formatters'
 import type { Payroll, Contract, Attendance, PayrollTimeBreakdown } from '../types'
@@ -362,6 +363,7 @@ export function MyPayslipPage({ user, employeeId, initialTab = 'monthly' }: MyPa
 
   // Trạng thái mở chi tiết subform cho hợp đồng (giữ true trong lúc đóng để chạy animation)
   const isContractDetailOpen = Boolean((selectedContract || isClosingContract) && displayContract)
+  const amendmentContract = displayContract ?? activeContract
 
   // Load late attendances when displayPayroll changes
   useEffect(() => {
@@ -1576,6 +1578,18 @@ export function MyPayslipPage({ user, employeeId, initialTab = 'monthly' }: MyPa
                     </table>
                   </div>
                 </div>
+              )}
+              {amendmentContract && (
+                <section className="card" aria-labelledby="my-contract-amendments-title">
+                  <div className="card-header mypayslip-amendments-header">
+                    <h3 id="my-contract-amendments-title" className="card-title">Phụ lục đã áp dụng</h3>
+                    <span>#{amendmentContract.contract_number}</span>
+                  </div>
+                  <div className="card-body">
+                    <ContractAmendments key={amendmentContract.contract_id} contractId={amendmentContract.contract_id}
+                      appliedOnly canSeeSalary />
+                  </div>
+                </section>
               )}
             </div>
 

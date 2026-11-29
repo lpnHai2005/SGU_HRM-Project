@@ -1,3 +1,4 @@
+import { DatePicker } from './DatePicker'
 import React, { useState } from 'react';
 import { Plus, Trash2, Search, RotateCcw, X, Filter } from 'lucide-react';
 import './AdvancedSearchModal.css';
@@ -386,11 +387,10 @@ export const AdvancedSearchModal: React.FC<AdvancedSearchModalProps> = ({
                           ))}
                         </select>
                       ) : currentField?.type === 'date' ? (
-                        <input
-                          type="date"
-                          className="adv-input"
+                        <DatePicker editable label={currentField.label} hideLabel
+                          inputClassName="adv-input"
                           value={cond.value}
-                          onChange={(e) => handleValueChange(index, e.target.value)}
+                          onChange={value => handleValueChange(index, value)}
                         />
                       ) : currentField?.type === 'number' ? (
                         <input

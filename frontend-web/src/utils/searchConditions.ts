@@ -21,7 +21,7 @@ export type SearchCondition = {
 }
 
 // Bỏ dấu để gõ "nguyen" vẫn khớp "Nguyễn", giống tìm kiếm nhân viên ở backend
-const normalizeText = (value: unknown) =>
+export const normalizeText = (value: unknown) =>
   String(value ?? '')
     .normalize('NFD')
     .replace(/\p{M}/gu, '')

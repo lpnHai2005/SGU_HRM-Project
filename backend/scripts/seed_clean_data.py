@@ -300,11 +300,18 @@ def apply_story(people):
     return story
 
 
+def split_name(last, first):
+    """(họ + đệm, tên) -> (họ, tên đệm + tên): DB lưu last_name = họ, first_name = tên đệm + tên."""
+    surname, _, middle = last.partition(" ")
+    return surname, f"{middle} {first}".strip()
+
+
 def seed_people(cur, rng, people, pw_hash):
     emp, users, roles = [], [], []
     for p in people:
         permanent_address, current_address = addresses_for(p["id"])
-        emp.append((p["id"], p["code"], p["first"], p["last"], "FEMALE" if p["female"] else "MALE", p["dob"],
+        last_name, first_name = split_name(p["last"], p["first"])
+        emp.append((p["id"], p["code"], first_name, last_name, "FEMALE" if p["female"] else "MALE", p["dob"],
                     p["identity"], date(2021, 4, 12), "Cục Cảnh sát QLHC về TTXH",
                     p["phone"], f"{p['personal']}@gmail.com", f"{p['mail']}@techzone.vn", permanent_address, current_address,
                     p["store"], 5 if p["store"] else (1 if p["pos"] in ("DIRECTOR", "ADMIN_SYS") else 2), POS[p["pos"]],

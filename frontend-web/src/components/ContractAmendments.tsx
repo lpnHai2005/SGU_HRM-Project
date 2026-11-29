@@ -17,26 +17,38 @@ import {
 export interface ContractAmendmentsProps {
   contractId: number
   canSeeSalary?: boolean
+  appliedOnly?: boolean
 }
 
-export function ContractAmendments({ contractId, canSeeSalary = false }: ContractAmendmentsProps) {
-  const [items, setItems] = useState<ContractAmendment[]>([])
+export function ContractAmendments({ contractId, canSeeSalary = false, appliedOnly = false }: ContractAmendmentsProps) {
+  const [items, setItems] = useState<ContractAmendment[] | 'error' | null>(null)
 
   useEffect(() => {
     let cancelled = false
-    promotionApi.amendments(contractId)
-      .then((rows) => !cancelled && setItems((rows || []).filter((a) => a.status !== 'CANCELLED')))
-      .catch(() => !cancelled && setItems([]))
+    promotionApi.amendments(contractId, appliedOnly)
+      .then((rows) => !cancelled && setItems(rows.filter((a) => a.status !== 'CANCELLED')))
+      .catch(() => !cancelled && setItems('error'))
     return () => { cancelled = true }
-  }, [contractId])
+  }, [contractId, appliedOnly])
 
-  if (items.length === 0) return null
+  if (items === 'error') {
+    return appliedOnly ? <p role="alert">Không tải được phụ lục hợp đồng. Thử tải lại trang.</p> : null
+  }
+  if (!items?.length) {
+    return appliedOnly ? (
+      <p role="status" style={{ color: 'var(--text-secondary)' }}>
+        {items ? 'Hợp đồng này chưa có phụ lục đã áp dụng.' : 'Đang tải phụ lục hợp đồng…'}
+      </p>
+    ) : null
+  }
 
   return (
-    <div style={{ marginTop: '10px', paddingTop: '10px', borderTop: '1px dashed var(--border-default)' }}>
-      <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '6px' }}>
-        PHỤ LỤC HỢP ĐỒNG ({items.length})
-      </div>
+    <div style={appliedOnly ? undefined : { marginTop: '10px', paddingTop: '10px', borderTop: '1px dashed var(--border-default)' }}>
+      {!appliedOnly && (
+        <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '6px' }}>
+          PHỤ LỤC HỢP ĐỒNG ({items.length})
+        </div>
+      )}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
         {items.map((a) => {
           const changes = [
@@ -44,22 +56,31 @@ export function ContractAmendments({ contractId, canSeeSalary = false }: Contrac
             a.department_name && `Phòng ban → ${a.department_name}`,
             a.store_name && `Cửa hàng → ${a.store_name}`,
             canSeeSalary && a.basic_salary != null && `Lương → ${formatCurrency(Number(a.basic_salary))}`,
+            appliedOnly && canSeeSalary && a.insurance_salary != null
+              && `Lương đóng bảo hiểm → ${formatCurrency(Number(a.insurance_salary))}`,
           ].filter(Boolean) as string[]
           return (
             <div key={a.amendment_id} style={{ fontSize: '12px', display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
               <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>{a.amendment_number}</span>
-              <span className={AMENDMENT_STATUS_BADGE[a.status]}>{AMENDMENT_STATUS_LABELS[a.status]}</span>
+              {!appliedOnly && (
+                <span className={AMENDMENT_STATUS_BADGE[a.status]}>{AMENDMENT_STATUS_LABELS[a.status]}</span>
+              )}
               <span style={{ color: 'var(--text-secondary)' }}>
                 {a.request_type ? `${PROMOTION_TYPE_LABELS[a.request_type]} · ` : ''}hiệu lực {formatDate(a.effective_date)}
                 {changes.length ? ` · ${changes.join(' · ')}` : ''}
               </span>
-              <button type="button" className="btn btn-secondary btn-sm" style={{ padding: '2px 8px' }}
-                onClick={() => promotionApi.openAmendmentPdf(a.amendment_id).catch((e: any) => toast.error(e?.message || 'Không mở được phụ lục'))}>
-                {Icons.printer} PDF
-              </button>
+              {(!appliedOnly || !a.file_url) && (
+                <button type="button" className="btn btn-secondary btn-sm" style={{ padding: '2px 8px' }}
+                  aria-label={`Xem PDF phụ lục ${a.amendment_number}`}
+                  onClick={() => promotionApi.openAmendmentPdf(a.amendment_id).catch((e: any) => toast.error(e?.message || 'Không mở được phụ lục'))}>
+                  {Icons.printer} PDF
+                </button>
+              )}
               {a.file_url && (
-                <a className="btn btn-secondary btn-sm" style={{ padding: '2px 8px' }} href={a.file_url} target="_blank" rel="noopener noreferrer">
-                  {Icons.fileText} Bản ký
+                <a className="btn btn-secondary btn-sm" style={appliedOnly ? undefined : { padding: '2px 8px' }}
+                  aria-label={`Xem bản đã ký của phụ lục ${a.amendment_number}`}
+                  href={a.file_url} target="_blank" rel="noopener noreferrer">
+                  {Icons.fileText} {appliedOnly ? 'Xem bản đã ký' : 'Bản ký'}
                 </a>
               )}
             </div>

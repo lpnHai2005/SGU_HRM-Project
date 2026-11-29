@@ -1,6 +1,6 @@
 """Hạ tầng dùng chung cho các test PostgreSQL của quy trình thăng chức / phụ lục hợp đồng.
 
-- Cần DB thử nghiệm đã có dữ liệu seed (scripts/seed_clean_data.py); migration 20261129 tự được áp dụng
+- Cần DB thử nghiệm đã có dữ liệu seed (scripts/seed_clean_data.py); migrations tự được áp dụng
   trong transaction nếu chưa có.
 - Đặt PROMOTION_TEST_DATABASE_URL (postgresql://..., loopback, tên DB chứa test/synthetic/fixture/e2e).
 - Mỗi kịch bản chạy trong một transaction riêng và luôn rollback.
@@ -24,8 +24,22 @@ from sqlalchemy.pool import NullPool
 from app.core import promotion_service as svc
 
 MIGRATIONS = [
-    ("public.contract_amendments", "20261129_promotion_requests_and_contract_amendments.sql"),
-    ("public.department_positions", "20261130_department_positions.sql"),
+    ("SELECT to_regclass('public.contract_amendments')", "20261129_promotion_requests_and_contract_amendments.sql"),
+    ("SELECT to_regclass('public.department_positions')", "20261130_department_positions.sql"),
+    (
+        "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' "
+        "AND table_name = 'positions' AND column_name = 'default_role_id')",
+        "20261202_position_default_role.sql",
+    ),
+    (
+        "SELECT to_regprocedure('public.fn_payroll_position_at(integer,date)')",
+        "20261203_promotion_appointment_date.sql",
+    ),
+    (
+        "SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.promotion_requests'::regclass "
+        "AND conname = 'promotion_requests_effective_date_check' AND pg_get_constraintdef(oid) LIKE '%TRANSFER%')",
+        "20261204_transfer_effective_date.sql",
+    ),
 ]
 _MIGRATION_DIR = os.path.join(os.path.dirname(__file__), "..", "migrations")
 
@@ -72,8 +86,8 @@ class Checks:
 
 async def ensure_migration(connection):
     """Áp dụng (trong transaction của phiên test) các migration mà DB chưa có."""
-    for table, filename in MIGRATIONS:
-        if (await connection.execute(text("SELECT to_regclass(:t)"), {"t": table})).scalar():
+    for check, filename in MIGRATIONS:
+        if (await connection.execute(text(check))).scalar():
             continue
         sql = re.sub(r"(?m)^\s*(BEGIN|COMMIT);\s*$", "", open(os.path.join(_MIGRATION_DIR, filename), encoding="utf-8").read())
         raw = await connection.get_raw_connection()

@@ -95,7 +95,10 @@ export function PromotionDetailDialog({ request, user, onClose, onChanged }: Pro
             <span className={PROMOTION_STATUS_BADGE[detail.status]}>{PROMOTION_STATUS_LABELS[detail.status]}</span>
             <strong>{PROMOTION_TYPE_LABELS[detail.request_type]}</strong>
             <span style={{ color: 'var(--text-secondary)', fontSize: '13px' }}>
-              Hiệu lực từ {formatDate(detail.effective_date)} · QĐ {detail.decision_number} · HĐ {detail.contract_number}
+              {detail.appointment_date
+                ? `Nhận chức và đổi quyền ${formatDate(detail.appointment_date)} · Lương mới từ ${formatDate(detail.effective_date)}`
+                : `Hiệu lực từ ${formatDate(detail.effective_date)}`}
+              {' · '}QĐ {detail.decision_number} · HĐ {detail.contract_number}
             </span>
           </div>
 
@@ -159,7 +162,9 @@ export function PromotionDetailDialog({ request, user, onClose, onChanged }: Pro
               )}
               {draftAmendment && (
                 <small style={{ display: 'block', marginTop: '8px', color: 'var(--text-tertiary)' }}>
-                  In phụ lục, hai bên ký, tải bản scan lên rồi kích hoạt. Chỉ kích hoạt được đến hết tháng hiệu lực; đến ngày hiệu lực hệ thống tự cập nhật hồ sơ nhân viên.
+                  In phụ lục, hai bên ký, tải bản scan lên rồi kích hoạt. {detail.request_type === 'PROMOTION'
+                    ? `Hạn kích hoạt là hết ngày ${formatDate(detail.appointment_date || detail.effective_date)}. Đề xuất sẽ tự hủy nếu quá hạn.`
+                    : 'Có thể kích hoạt đến hết tháng hiệu lực. Hệ thống tự cập nhật hồ sơ khi đến hạn.'}
                 </small>
               )}
             </div>
@@ -175,7 +180,7 @@ export function PromotionDetailDialog({ request, user, onClose, onChanged }: Pro
           )}
         </div>
 
-        <div className="modal-footer" style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end', padding: '0 20px 16px', flexWrap: 'wrap' }}>
+        <div className="modal-footer" style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end', padding: '16px 20px', flexWrap: 'wrap' }}>
           <button type="button" className="btn btn-secondary" onClick={onClose} disabled={busy}>Đóng</button>
           {canCancel && mode !== 'cancel' && mode !== 'reject' && (
             <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => setMode('cancel')}>Huỷ đề xuất</button>

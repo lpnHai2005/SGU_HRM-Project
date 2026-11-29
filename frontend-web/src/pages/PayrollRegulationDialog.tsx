@@ -1,3 +1,4 @@
+import { DatePicker } from '../components/common/DatePicker'
 import { confirmAction } from '../components/common/ConfirmDialog'
 import React, { useState, useEffect } from 'react'
 import { Icons } from '../components/common/Icons'
@@ -1875,12 +1876,9 @@ export function PayrollRegulationDialog({ onClose, initialTab }: PayrollRegulati
             <form onSubmit={handleSubmitHoliday}>
               <div className="modal-body" style={{ padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
                 <div className="form-group" style={{ margin: 0 }}>
-                  <label className="form-label">Ngày nghỉ *</label>
-                  <input
-                    type="date"
+                  <DatePicker editable label="Ngày nghỉ"
                     value={holidayDate}
-                    onChange={(e) => setHolidayDate(e.target.value)}
-                    className="form-input"
+                    onChange={value => setHolidayDate(value)}
                     required
                   />
                 </div>

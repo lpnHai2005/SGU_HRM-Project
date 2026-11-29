@@ -415,6 +415,7 @@ export interface WorkSchedule {
   schedule_id: number;
   employee_id: number;
   employee_name: string;
+  employee_code?: string;
   department_id?: number | null;
   employment_status?: string | null;
   position_id?: number | null;
@@ -429,6 +430,7 @@ export interface WorkSchedule {
   work_date: string;
   notes?: string | null;
   cancelled_at?: string | null;
+  approved_leave?: boolean;
   fixed_rule_id?: number | null;
   /** Cảnh báo không chặn từ API phân ca (nếu có). */
   warnings?: string[];

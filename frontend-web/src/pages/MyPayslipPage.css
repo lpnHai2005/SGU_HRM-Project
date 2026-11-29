@@ -33,6 +33,17 @@
   width: 100%;
 }
 
+.mypayslip-amendments-header {
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.mypayslip-amendments-header span {
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
 /* Subform (Detail) Column Pane with Slide-in / Slide-out Animation */
 .mypayslip-subform-pane {
   position: sticky;

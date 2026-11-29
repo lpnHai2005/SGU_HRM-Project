@@ -1,3 +1,4 @@
+import { DatePicker } from './common/DatePicker'
 /**
  * Contract Form Dialog
  * Form tạo và cập nhật hợp đồng lao động chuẩn Vero Design System
@@ -11,6 +12,7 @@ import { Icons } from './common/Icons'
 import { EmployeeSearchSelect } from './common/EmployeeSearchSelect'
 import { toast } from 'sonner'
 import { formatCurrency } from '../utils/formatters'
+import { bandRangeLabel, salaryBandProblem, useSalaryBands } from '../hooks/useSalaryBands'
 
 export interface ContractFormDialogProps {
   open: boolean
@@ -142,6 +144,15 @@ export function ContractFormDialog({
     }
   }
 
+  // Khung lương theo chức vụ của hợp đồng (chưa chọn chức vụ thì theo chức vụ hiện tại của nhân viên)
+  const bands = useSalaryBands(open)
+  const bandPositionId = positionId ? Number(positionId)
+    : Number(employees.find(e => String(e.employee_id) === String(employeeId))?.position_id) || undefined
+  const band = bandPositionId ? bands[bandPositionId] : undefined
+  const bandLabel = bandRangeLabel(band)
+  const bandName = band?.position_name
+  const bandProblem = basicSalary ? salaryBandProblem(band, parseFloat(basicSalary)) : ''
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
 
@@ -180,6 +191,11 @@ export function ContractFormDialog({
 
     if (insuranceSalary && parseFloat(insuranceSalary) < 0) {
       toast.error('Lương đóng bảo hiểm không được âm')
+      return
+    }
+
+    if (bandProblem) {
+      toast.error(bandProblem)
       return
     }
 
@@ -313,28 +329,18 @@ export function ContractFormDialog({
 
               {/* Signed Date */}
               <div className="form-group">
-                <label className="form-label" style={{ fontWeight: 500, fontSize: '13px', display: 'block', marginBottom: '6px' }}>
-                  Ngày ký hợp đồng <span style={{ color: 'var(--status-error)' }}>*</span>
-                </label>
-                <input
-                  type="date"
-                  className="form-input"
+                <DatePicker editable label="Ngày ký hợp đồng"
                   value={signedDate}
-                  onChange={(e) => setSignedDate(e.target.value)}
+                  onChange={value => setSignedDate(value)}
                   required
                 />
               </div>
 
               {/* Start Date */}
               <div className="form-group">
-                <label className="form-label" style={{ fontWeight: 500, fontSize: '13px', display: 'block', marginBottom: '6px' }}>
-                  Ngày bắt đầu <span style={{ color: 'var(--status-error)' }}>*</span>
-                </label>
-                <input
-                  type="date"
-                  className="form-input"
+                <DatePicker editable label="Ngày bắt đầu"
                   value={startDate}
-                  onChange={(e) => handleStartDateChange(e.target.value)}
+                  onChange={value => handleStartDateChange(value)}
                   required
                 />
               </div>
@@ -355,13 +361,9 @@ export function ContractFormDialog({
                   />
                 ) : isAutoEndDate ? (
                   <div>
-                    <input
-                      type="date"
-                      className="form-input"
-                      value={endDate}
+                    <DatePicker label="Ngày kết thúc" hideLabel
+                      value={endDate} onChange={setEndDate}
                       disabled
-                      readOnly
-                      style={{ background: 'var(--surface-subtle)', cursor: 'not-allowed', color: 'var(--text-primary)' }}
                       required
                     />
                     <div style={{ fontSize: '11.5px', color: 'var(--status-info)', marginTop: '4px' }}>
@@ -371,11 +373,9 @@ export function ContractFormDialog({
                   </div>
                 ) : (
                   <div>
-                    <input
-                      type="date"
-                      className="form-input"
+                    <DatePicker editable label="Ngày kết thúc"
                       value={endDate}
-                      onChange={(e) => setEndDate(e.target.value)}
+                      onChange={value => setEndDate(value)}
                       min={addDaysToDate(startDate, 29)}
                       max={addDaysToDate(startDate, 179)}
                       required
@@ -421,7 +421,13 @@ export function ContractFormDialog({
                   min="0"
                   step="100000"
                   required
+                  aria-invalid={Boolean(bandProblem)}
                 />
+                {bandLabel && (
+                  <div style={{ marginTop: '4px', fontSize: '12px', color: bandProblem ? 'var(--status-error)' : 'var(--text-tertiary)' }}>
+                    {bandProblem || `Khung lương chức vụ ${bandName}: ${bandLabel}`}
+                  </div>
+                )}
               </div>
 
               {/* Working hours per week - sp lương lấy giờ/ngày = giá trị này / 6 */}

@@ -1,3 +1,4 @@
+import { CalendarPanel, calendarToday, isoDate } from '@/components/calendar-picker';
 import { AppIcon, AppText as Text } from '@/components/app-icon';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useRef, useState, useMemo } from 'react';
@@ -206,29 +207,8 @@ export default function RequestsScreen() {
   const [reason, setReason] = useState('');
   const [attachmentUrl, setAttachmentUrl] = useState('');
 
-  // Calendar Picker State inside Create Modal
-  const [calYear, setCalYear] = useState(() => new Date().getFullYear());
-  const [calMonth, setCalMonth] = useState(() => new Date().getMonth());
+  const [calendarAnchor, setCalendarAnchor] = useState(calendarToday);
   const [calTarget, setCalTarget] = useState<'start' | 'end'>('start');
-  const todayDMY = useMemo(() => formatDateToDMY(new Date()), []);
-
-  // Compute 7-column calendar days grid for selected month/year
-  const calendarDays = useMemo(() => {
-    const firstDate = new Date(calYear, calMonth, 1);
-    const dayOfWeek = firstDate.getDay(); // 0 is Sunday, 1 is Monday ...
-    const leadingBlanks = (dayOfWeek + 6) % 7; // Monday = 0 offset
-    const totalDaysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
-
-    const days: ({ day: number; dateStr: string } | null)[] = [];
-    for (let i = 0; i < leadingBlanks; i++) {
-      days.push(null);
-    }
-    for (let d = 1; d <= totalDaysInMonth; d++) {
-      const dateStr = `${String(d).padStart(2, '0')}-${String(calMonth + 1).padStart(2, '0')}-${calYear}`;
-      days.push({ day: d, dateStr });
-    }
-    return days;
-  }, [calYear, calMonth]);
 
   // Calendar day selection handler
   const handleSelectCalendarDay = (dayStr: string) => {
@@ -263,8 +243,7 @@ export default function RequestsScreen() {
       setEndDate(todayStr);
       setTotalDays('1');
     }
-    setCalYear(now.getFullYear());
-    setCalMonth(now.getMonth());
+    setCalendarAnchor(isoDate(now));
     setCalTarget('start');
     setShowCreateModal(true);
   };
@@ -443,8 +422,7 @@ export default function RequestsScreen() {
     calculateDays(val, endDate);
     const p = parseDMY(val);
     if (p) {
-      setCalYear(p.year);
-      setCalMonth(p.month);
+      setCalendarAnchor(toISODateString(val));
     }
   };
 
@@ -461,8 +439,7 @@ export default function RequestsScreen() {
       setStartDate(s);
       setEndDate(s);
       setTotalDays('1');
-      setCalYear(now.getFullYear());
-      setCalMonth(now.getMonth());
+      setCalendarAnchor(isoDate(now));
       setCalTarget('end');
     } else if (preset === 'tomorrow') {
       const tm = new Date(now.getTime() + 86400000);
@@ -470,8 +447,7 @@ export default function RequestsScreen() {
       setStartDate(s);
       setEndDate(s);
       setTotalDays('1');
-      setCalYear(tm.getFullYear());
-      setCalMonth(tm.getMonth());
+      setCalendarAnchor(isoDate(tm));
       setCalTarget('end');
     } else if (preset === 'next3days') {
       const tm = new Date(now.getTime() + 86400000);
@@ -479,8 +455,7 @@ export default function RequestsScreen() {
       setStartDate(formatDateToDMY(tm));
       setEndDate(formatDateToDMY(d3));
       setTotalDays('3');
-      setCalYear(tm.getFullYear());
-      setCalMonth(tm.getMonth());
+      setCalendarAnchor(isoDate(tm));
       setCalTarget('end');
     }
   };
@@ -1499,81 +1474,7 @@ export default function RequestsScreen() {
                 </Pressable>
               </View>
 
-              {/* INTERACTIVE CALENDAR PICKER (CHỌN TRỰC TIẾP TRÊN LỊCH) */}
-              <View
-                style={{
-                  backgroundColor: p.bg,
-                  borderRadius: 8,
-                  borderWidth: 1,
-                  borderColor: p.line,
-                  padding: 12,
-                  gap: 10,
-                }}
-              >
-                {/* Month navigation header */}
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Tháng trước"
-                    onPress={() => {
-                      setCalMonth(prev => {
-                        if (prev === 0) {
-                          setCalYear(y => y - 1);
-                          return 11;
-                        }
-                        return prev - 1;
-                      });
-                    }}
-                    style={{
-                      width: 32,
-                      height: 32,
-                      borderRadius: 8,
-                      backgroundColor: p.card,
-                      borderWidth: 1,
-                      borderColor: p.line,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                    }}
-                  >
-                    <AppIcon name="chevron-back" style={{ fontSize: 16, color: p.text, fontWeight: '700' }} />
-                  </Pressable>
-
-                  <View style={{ alignItems: 'center' }}>
-                    <Text style={{ fontFamily: 'BeVietnamBold', fontSize: 14, color: p.text }}>
-                      Tháng {String(calMonth + 1).padStart(2, '0')}/{calYear}
-                    </Text>
-                    <Text style={{ fontFamily: 'BeVietnam', fontSize: 11, color: p.muted }}>
-                      {calTarget === 'start' ? '● Đang chọn: Ngày bắt đầu' : '● Đang chọn: Ngày kết thúc'}
-                    </Text>
-                  </View>
-
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Tháng sau"
-                    onPress={() => {
-                      setCalMonth(prev => {
-                        if (prev === 11) {
-                          setCalYear(y => y + 1);
-                          return 0;
-                        }
-                        return prev + 1;
-                      });
-                    }}
-                    style={{
-                      width: 32,
-                      height: 32,
-                      borderRadius: 8,
-                      backgroundColor: p.card,
-                      borderWidth: 1,
-                      borderColor: p.line,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                    }}
-                  >
-                    <AppIcon name="chevron-forward" style={{ fontSize: 16, color: p.text, fontWeight: '700' }} />
-                  </Pressable>
-                </View>
-
+              <View style={{ gap: 8 }}>
                 {/* Target switcher tabs */}
                 <View style={{ flexDirection: 'row', gap: 8 }}>
                   <Pressable
@@ -1631,94 +1532,12 @@ export default function RequestsScreen() {
                   </Pressable>
                 </View>
 
-                {/* Weekdays header row */}
-                <View style={{ flexDirection: 'row', borderBottomWidth: 1, borderBottomColor: p.line, paddingBottom: 6 }}>
-                  {['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'].map((w, idx) => (
-                    <View key={w} style={{ flex: 1, alignItems: 'center' }}>
-                      <Text
-                        style={{
-                          fontSize: 11,
-                          fontFamily: 'BeVietnamBold',
-                          color: idx >= 5 ? p.amberText : p.muted,
-                        }}
-                      >
-                        {w}
-                      </Text>
-                    </View>
-                  ))}
-                </View>
-
-                {/* Days Grid */}
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
-                  {calendarDays.map((item, idx) => {
-                    if (!item) {
-                      return <View key={`blank-${idx}`} style={{ width: '14.28%', height: 38 }} />;
-                    }
-
-                    const isStart = startDate === item.dateStr;
-                    const isEnd = endDate === item.dateStr;
-                    const isInRange = Boolean(
-                      startDate &&
-                      endDate &&
-                      compareDMY(item.dateStr, startDate) > 0 &&
-                      compareDMY(item.dateStr, endDate) < 0
-                    );
-                    const isSingle = isStart && isEnd;
-                    const isSelected = isStart || isEnd;
-                    const isToday = todayDMY === item.dateStr;
-
-                    return (
-                      <Pressable
-                        key={item.dateStr}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Ngày ${item.day}`}
-                        onPress={() => handleSelectCalendarDay(item.dateStr)}
-                        style={{
-                          width: '14.28%',
-                          height: 38,
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          backgroundColor: isInRange
-                            ? p.surfaceHigh
-                            : isSelected && !isSingle
-                            ? p.surfaceHigh
-                            : 'transparent',
-                          borderTopLeftRadius: isStart ? 19 : 0,
-                          borderBottomLeftRadius: isStart ? 19 : 0,
-                          borderTopRightRadius: isEnd ? 19 : 0,
-                          borderBottomRightRadius: isEnd ? 19 : 0,
-                        }}
-                      >
-                        <View
-                          style={{
-                            width: 32,
-                            height: 32,
-                            borderRadius: 16,
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            backgroundColor: isSelected ? p.accent : 'transparent',
-                            borderWidth: isToday && !isSelected ? 1.5 : 0,
-                            borderColor: isToday && !isSelected ? p.accent : 'transparent',
-                          }}
-                        >
-                          <Text
-                            style={{
-                              fontFamily: isSelected ? 'BeVietnamBold' : 'BeVietnam',
-                              fontSize: 12,
-                              color: isSelected
-                                ? p.onBrand
-                                : isInRange
-                                ? p.brandText
-                                : p.text,
-                            }}
-                          >
-                            {item.day}
-                          </Text>
-                        </View>
-                      </Pressable>
-                    );
-                  })}
-                </View>
+                {showCreateModal && <CalendarPanel
+                  anchor={calendarAnchor}
+                  value={parseDMY(startDate) ? toISODateString(startDate) : ''}
+                  rangeEnd={parseDMY(endDate) ? toISODateString(endDate) : ''}
+                  onChange={date => handleSelectCalendarDay(date.split('-').reverse().join('-'))}
+                />}
               </View>
 
               {/* Direct date inputs (Clean title without dd-mm-yyyy, placeholder DD-MM-YYYY) */}

@@ -1,3 +1,4 @@
+import { DatePicker } from '../components/common/DatePicker'
 import { useState, useEffect, useMemo } from 'react'
 import { Icons } from '../components/common/Icons'
 import { EmptyState } from '../components/common/EmptyState'
@@ -236,12 +237,10 @@ export function AuditLogPage(_props: AuditLogPageProps) {
               </select>
             </div>
             <div className="form-group" style={{ marginBottom: 0, minWidth: '140px' }}>
-              <label className="form-label">Từ ngày</label>
-              <input type="date" className="form-input" value={filters.start_date} onChange={e => handleFilterChange('start_date', e.target.value)} />
+              <DatePicker editable label="Từ ngày" value={filters.start_date} onChange={value => handleFilterChange('start_date', value)} />
             </div>
             <div className="form-group" style={{ marginBottom: 0, minWidth: '140px' }}>
-              <label className="form-label">Đến ngày</label>
-              <input type="date" className="form-input" value={filters.end_date} onChange={e => handleFilterChange('end_date', e.target.value)} />
+              <DatePicker editable label="Đến ngày" value={filters.end_date} onChange={value => handleFilterChange('end_date', value)} />
             </div>
             <button className="btn btn-secondary" onClick={clearFilters} type="button">Xóa lọc</button>
           </div>

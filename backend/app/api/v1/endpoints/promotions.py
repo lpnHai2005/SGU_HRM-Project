@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_user, require_roles
 from app.core import promotion_service as svc
 from app.core.amendment_pdf import generate_amendment_pdf
+from app.core.attendance import local_now
 from app.core.company import get_company_profile
 from app.core.database import get_db
 from app.core.storage import upload_file_to_storage
@@ -38,7 +39,9 @@ class PromotionRequestCreate(BaseModel):
     new_store_id: Optional[int] = None
     new_basic_salary: Optional[Decimal] = Field(None, ge=0, le=Decimal("1000000000000"))
     new_insurance_salary: Optional[Decimal] = Field(None, ge=0, le=Decimal("1000000000000"))
-    effective_date: date
+    effective_date: Optional[date] = None
+    appointment_date: Optional[date] = None
+    transfer_date: Optional[date] = None
     decision_number: str = Field(..., min_length=1, max_length=svc.MAX_DECISION_LEN)
     reason: str = Field(..., min_length=1, max_length=svc.MAX_REASON_LEN)
     attachment_url: Optional[str] = Field(None, max_length=500)
@@ -58,7 +61,7 @@ class AmendmentActivate(BaseModel):
 
 REQUEST_SELECT = """
     SELECT r.request_id, r.employee_id, e.employee_code, e.full_name AS employee_name,
-           r.contract_id, c.contract_number, r.request_type, r.status, r.effective_date,
+           r.contract_id, c.contract_number, r.request_type, r.status, r.effective_date, r.appointment_date,
            r.decision_number, r.reason, r.attachment_url,
            r.old_position_id, op.position_name AS old_position_name,
            r.new_position_id, np.position_name AS new_position_name,
@@ -217,6 +220,7 @@ async def cancel_request(
 @amendments_router.get("/{contract_id}/amendments", summary="Danh sách phụ lục của hợp đồng")
 async def list_amendments(
     contract_id: int,
+    applied_only: bool = False,
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -237,8 +241,14 @@ async def list_amendments(
         LEFT JOIN departments d ON d.department_id = a.department_id
         LEFT JOIN stores s ON s.store_id = a.store_id
         WHERE a.contract_id = :id
+          AND (NOT :applied_only OR (
+              a.status = 'ACTIVE' AND (
+                  r.status = 'APPLIED'
+                  OR (a.promotion_request_id IS NULL AND a.effective_date <= :today)
+              )
+          ))
         ORDER BY a.effective_date DESC, a.amendment_id DESC
-    """), {"id": contract_id})).mappings().all()
+    """), {"id": contract_id, "applied_only": applied_only, "today": local_now().date()})).mappings().all()
     return [dict(r) for r in rows]
 
 
@@ -279,7 +289,7 @@ async def download_amendment_pdf(
                a.basic_salary, a.insurance_salary, a.effective_date, a.signed_date,
                c.contract_number, c.signed_date AS contract_signed_date, c.start_date AS contract_start_date,
                c.employee_id, r.decision_number, r.old_position_id, r.old_department_id, r.old_store_id,
-               r.old_basic_salary,
+               r.old_basic_salary, r.appointment_date,
                (SELECT t.insurance_salary FROM public.fn_contract_effective_terms(a.contract_id, a.effective_date - 1) t) AS old_insurance_salary,
                np.position_name AS new_position_name, nd.department_name AS new_department_name, ns.store_name AS new_store_name,
                op.position_name AS old_position_name, od.department_name AS old_department_name, os.store_name AS old_store_name
@@ -306,6 +316,7 @@ async def download_amendment_pdf(
     company = {**await get_company_profile(db), **await _get_contract_signer(db)}
     amendment = {
         "amendment_number": am["amendment_number"], "effective_date": am["effective_date"], "signed_date": am["signed_date"],
+        "appointment_date": am["appointment_date"],
         "decision_number": am["decision_number"],
         "position_id": am["position_id"], "position_name": am["new_position_name"],
         "department_id": am["department_id"], "department_name": am["new_department_name"],

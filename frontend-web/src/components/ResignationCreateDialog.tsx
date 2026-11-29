@@ -1,3 +1,4 @@
+import { DatePicker } from './common/DatePicker'
 /**
  * Resignation Create Dialog
  * Form tiếp nhận và nhập đơn xin thôi việc từ nhân viên (do HR thực hiện)
@@ -285,26 +286,16 @@ export function ResignationCreateDialog({
             {/* 3. Ngày nộp đơn & Ngày dự kiến nghỉ việc */}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px', marginBottom: '14px' }}>
               <div className="form-group">
-                <label className="form-label" style={{ fontWeight: 500, marginBottom: '6px', display: 'block', fontSize: '13px' }}>
-                  Ngày nộp đơn <span style={{ color: 'var(--status-error)' }}>*</span>
-                </label>
-                <input
-                  type="date"
-                  className="form-input"
+                <DatePicker editable label="Ngày nộp đơn"
                   value={submittedDate}
-                  onChange={(e) => setSubmittedDate(e.target.value)}
+                  onChange={value => setSubmittedDate(value)}
                   required
                 />
               </div>
               <div className="form-group">
-                <label className="form-label" style={{ fontWeight: 500, marginBottom: '6px', display: 'block', fontSize: '13px' }}>
-                  Ngày dự kiến nghỉ việc <span style={{ color: 'var(--status-error)' }}>*</span>
-                </label>
-                <input
-                  type="date"
-                  className="form-input"
+                <DatePicker editable label="Ngày dự kiến nghỉ việc"
                   value={requestedLastWorkingDate}
-                  onChange={(e) => setRequestedLastWorkingDate(e.target.value)}
+                  onChange={value => setRequestedLastWorkingDate(value)}
                   min={submittedDate}
                   required
                 />

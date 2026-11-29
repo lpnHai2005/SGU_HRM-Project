@@ -8,8 +8,9 @@ import { toast } from 'sonner'
 import { Icons } from '../components/common/Icons'
 import { confirmAction } from '../components/common/ConfirmDialog'
 import { catalogApi } from '../services/catalogService'
+import { DepartmentDialog, PositionDialog } from '../components/CatalogDialogs'
 import { formatCurrency } from '../utils/formatters'
-import type { CatalogDepartment, CatalogPosition } from '../types/catalog'
+import { PROTECTED_POSITION_CODES, roleLabel, type CatalogDepartment, type CatalogPosition, type CatalogRole } from '../types/catalog'
 import './CatalogPage.css'
 
 type Tab = 'bands' | 'departments'
@@ -21,15 +22,20 @@ export function CatalogPage({ user }: { user: any }) {
   const [tab, setTab] = useState<Tab>('bands')
   const [positions, setPositions] = useState<CatalogPosition[]>([])
   const [departments, setDepartments] = useState<CatalogDepartment[]>([])
+  const [roles, setRoles] = useState<CatalogRole[]>([])
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
+  // Hộp thoại: thêm / sửa chức vụ hoặc phòng ban (chỉ Giám đốc)
+  const [positionDialog, setPositionDialog] = useState<{ position?: CatalogPosition } | null>(null)
+  const [departmentDialog, setDepartmentDialog] = useState<{ department?: CatalogDepartment } | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const [p, d] = await Promise.all([catalogApi.positions(), catalogApi.departments()])
+      const [p, d, r] = await Promise.all([catalogApi.positions(), catalogApi.departments(), catalogApi.roles()])
       setPositions(p)
       setDepartments(d)
+      setRoles(r)
     } catch (err: any) {
       toast.error(err?.message || 'Không tải được danh mục chức vụ')
     } finally {
@@ -51,7 +57,15 @@ export function CatalogPage({ user }: { user: any }) {
             Thay đổi chỉ áp dụng cho lần tuyển / đề xuất sau, không đổi hợp đồng đang có.
           </p>
         </div>
-        <button type="button" className="btn btn-secondary btn-sm" onClick={load}>{Icons.refresh} Làm mới</button>
+        <div style={{ display: 'flex', gap: '8px' }}>
+          {isDirector && tab === 'bands' && (
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => setPositionDialog({})}>{Icons.plus} Thêm chức vụ</button>
+          )}
+          {isDirector && tab === 'departments' && (
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => setDepartmentDialog({})}>{Icons.plus} Thêm phòng ban</button>
+          )}
+          <button type="button" className="btn btn-secondary btn-sm" onClick={load}>{Icons.refresh} Làm mới</button>
+        </div>
       </div>
 
       <div className="cat-tabs" role="tablist">
@@ -64,18 +78,33 @@ export function CatalogPage({ user }: { user: any }) {
           <div style={{ marginBottom: '12px' }}>{Icons.loader}</div>Đang tải danh mục...
         </div></div>
       ) : tab === 'bands' ? (
-        <SalaryBands positions={positions} search={search} onSearch={setSearch} locked={lockedForHr}
+        <SalaryBands positions={positions} search={search} onSearch={setSearch} locked={lockedForHr} isDirector={isDirector}
+          onEdit={(position) => setPositionDialog({ position })}
           onSaved={(updated) => setPositions((prev) => prev.map((p) => (p.position_id === updated.position_id ? updated : p)))} />
       ) : (
         <DepartmentPositions departments={departments} positions={positions} isDirector={isDirector}
+          onEdit={(department) => setDepartmentDialog({ department })}
           onSaved={(updated) => setDepartments((prev) => prev.map((d) => (d.department_id === updated.department_id ? updated : d)))} />
+      )}
+
+      {positionDialog && (
+        <PositionDialog position={positionDialog.position} departments={departments} roles={roles}
+          onClose={() => setPositionDialog(null)}
+          onSaved={() => { setPositionDialog(null); load() }} />
+      )}
+      {departmentDialog && (
+        <DepartmentDialog department={departmentDialog.department} positions={positions}
+          onClose={() => setDepartmentDialog(null)}
+          onSaved={() => { setDepartmentDialog(null); load() }} />
       )}
     </div>
   )
 }
 
-function SalaryBands({ positions, search, onSearch, locked, onSaved }: {
+function SalaryBands({ positions, search, onSearch, locked, isDirector, onEdit, onSaved }: {
   positions: CatalogPosition[]
+  isDirector: boolean
+  onEdit: (p: CatalogPosition) => void
   search: string
   onSearch: (v: string) => void
   locked: (p: CatalogPosition) => boolean
@@ -132,22 +161,31 @@ function SalaryBands({ positions, search, onSearch, locked, onSaved }: {
           <thead>
             <tr>
               <th>CHỨC VỤ</th>
-              <th style={{ width: '110px' }}>KHỐI</th>
+              <th style={{ width: '100px' }}>KHỐI</th>
+              <th style={{ width: '170px' }}>ROLE MẶC ĐỊNH</th>
               <th style={{ width: '110px', textAlign: 'center' }}>NHÂN VIÊN</th>
-              <th style={{ width: '380px', textAlign: 'right' }}>KHUNG LƯƠNG CƠ BẢN</th>
-              <th style={{ width: '90px', textAlign: 'center' }}>THAO TÁC</th>
+              <th style={{ width: '360px', textAlign: 'right' }}>KHUNG LƯƠNG CƠ BẢN</th>
+              <th style={{ width: '110px', textAlign: 'center' }}>THAO TÁC</th>
             </tr>
           </thead>
           <tbody>
             {visible.map((p) => {
               const editing = editingId === p.position_id
               return (
-                <tr key={p.position_id}>
+                <tr key={p.position_id} className={p.is_active ? undefined : 'cat-off'}>
                   <td>
-                    <div style={{ fontWeight: 600 }}>{p.position_name}</div>
+                    <div style={{ fontWeight: 600 }}>{p.position_name}{!p.is_active && <span className="cat-badge" style={{ marginLeft: 8 }}>Ngừng sử dụng</span>}</div>
                     <div className="cat-hint">{p.position_code}</div>
                   </td>
                   <td style={{ fontSize: '12.5px' }}>{p.is_store_role ? 'Cửa hàng' : 'Văn phòng'}</td>
+                  <td style={{ fontSize: '12.5px' }}>
+                    {roleLabel(p.default_role_code)}
+                    {p.role_mismatch_count > 0 && (
+                      <div className="cat-warn" title="Đổi role mặc định không đổi role của người đang giữ; vào Quản lý tài khoản để gán nếu cần">
+                        {Icons.alertTriangle} {p.role_mismatch_count} người đang giữ chưa có role này
+                      </div>
+                    )}
+                  </td>
                   <td style={{ textAlign: 'center' }}>{p.employee_count}</td>
                   <td style={{ textAlign: 'right' }}>
                     {editing ? (
@@ -175,15 +213,21 @@ function SalaryBands({ positions, search, onSearch, locked, onSaved }: {
                         <button type="button" className="btn btn-secondary btn-sm btn-icon" title="Huỷ" disabled={saving} onClick={() => setEditingId(null)}>{Icons.x}</button>
                       </div>
                     ) : (
-                      <button type="button" className="btn btn-secondary btn-sm btn-icon" disabled={locked(p) || editingId != null}
-                        title={locked(p) ? 'Chỉ Giám đốc được sửa khung lương chức vụ này' : 'Sửa khung lương'} onClick={() => startEdit(p)}>{Icons.edit}</button>
+                      <div style={{ display: 'inline-flex', gap: '4px' }}>
+                        <button type="button" className="btn btn-secondary btn-sm btn-icon" disabled={locked(p) || editingId != null}
+                          title={locked(p) ? 'Chỉ Giám đốc được sửa khung lương chức vụ này' : 'Sửa khung lương'} onClick={() => startEdit(p)}>{Icons.edit}</button>
+                        {isDirector && (
+                          <button type="button" className="btn btn-secondary btn-sm btn-icon" disabled={editingId != null}
+                            title={PROTECTED_POSITION_CODES.includes(p.position_code) ? 'Sửa tên chức vụ (chức vụ hệ thống: giữ nguyên role mặc định)' : 'Sửa tên, role mặc định, trạng thái'} onClick={() => onEdit(p)}>{Icons.settings}</button>
+                        )}
+                      </div>
                     )}
                   </td>
                 </tr>
               )
             })}
             {visible.length === 0 && (
-              <tr><td colSpan={5} style={{ textAlign: 'center', padding: '24px', color: 'var(--text-tertiary)' }}>Không có chức vụ nào khớp</td></tr>
+              <tr><td colSpan={6} style={{ textAlign: 'center', padding: '24px', color: 'var(--text-tertiary)' }}>Không có chức vụ nào khớp</td></tr>
             )}
           </tbody>
         </table>
@@ -192,8 +236,9 @@ function SalaryBands({ positions, search, onSearch, locked, onSaved }: {
   )
 }
 
-function DepartmentPositions({ departments, positions, isDirector, onSaved }: {
+function DepartmentPositions({ departments, positions, isDirector, onEdit, onSaved }: {
   departments: CatalogDepartment[]
+  onEdit: (d: CatalogDepartment) => void
   positions: CatalogPosition[]
   isDirector: boolean
   onSaved: (d: CatalogDepartment) => void
@@ -246,19 +291,22 @@ function DepartmentPositions({ departments, positions, isDirector, onSaved }: {
         const dirty = d.department_id in drafts
         const boardLocked = !isDirector && BOARD_DEPARTMENT_CODES.includes(d.department_code)
         return (
-          <section key={d.department_id} className="cat-dept">
+          <section key={d.department_id} className={`cat-dept${d.is_active ? '' : ' cat-off'}`}>
             <div className="cat-dept-head">
-              <h3>{d.department_name}</h3>
-              <small>{selected.length} chức vụ</small>
+              <h3>{d.department_name}{!d.is_active && <span className="cat-badge" style={{ marginLeft: 8 }}>Ngừng sử dụng</span>}</h3>
+              <small style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                {selected.length} chức vụ · {d.employee_count} nhân viên
+                {isDirector && <button type="button" className="btn btn-secondary btn-sm btn-icon" title="Đổi tên / ngừng sử dụng" onClick={() => onEdit(d)}>{Icons.settings}</button>}
+              </small>
             </div>
             {boardLocked && <div className="cat-hint">Chỉ Giám đốc được sửa chức vụ của Ban Giám đốc.</div>}
             <div className="cat-pos-list">
-              {positions.map((p) => {
+              {positions.filter((p) => p.is_active || selected.includes(p.position_id)).map((p) => {
                 const locked = boardLocked || (!isDirector && BOARD_POSITION_CODES.includes(p.position_code))
                 const held = d.holder_counts[String(p.position_id)] ?? 0
                 return (
                   <label key={p.position_id} className="cat-pos" style={locked ? { opacity: 0.6, cursor: 'not-allowed' } : undefined}>
-                    <input type="checkbox" checked={selected.includes(p.position_id)} disabled={locked || savingId != null}
+                    <input type="checkbox" checked={selected.includes(p.position_id)} disabled={locked || savingId != null || !d.is_active}
                       onChange={() => toggle(d, p.position_id)} />
                     <span>{p.position_name}</span>
                     {held > 0 && <span className="cat-pos-count">{held} nhân viên</span>}

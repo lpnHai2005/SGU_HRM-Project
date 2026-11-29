@@ -457,8 +457,254 @@ async def scenario_catalog_admin(db, fx, c: Checks):
     c.check("HR không gán chức vụ Giám đốc vào phòng ban khác", code == 403, code)
 
 
+async def scenario_catalog_manage(db, fx, c: Checks):
+    """Giám đốc thêm phòng ban / chức vụ, chỉnh role mặc định; role đổi theo khi thăng chức; chức vụ ngừng dùng."""
+    from pydantic import ValidationError
+
+    from app.api.v1.endpoints import catalog
+
+    boss, hr, a = fx.DIRECTOR, fx.HR, fx.a
+    A = a["employee_id"]
+    uniq = str(await scalar(db, "SELECT nextval('positions_position_id_seq')"))
+
+    # ---- kiểm tra đầu vào ----
+    def invalid(**kw):
+        base = dict(position_code=f"T_{uniq}", position_name=f"Chức vụ thử {uniq}", is_store_role=False,
+                    base_salary_min=10_000_000, base_salary_max=20_000_000)
+        base.update(kw)
+        try:
+            catalog.PositionCreate(**base)
+            return False
+        except ValidationError:
+            return True
+    c.check("Mã chức vụ sai định dạng bị chặn", invalid(position_code="mã sai!") and invalid(position_code="1ABC"))
+    c.check("Role mặc định ADMIN / DIRECTOR bị chặn", invalid(default_role_code="ADMIN") and invalid(default_role_code="DIRECTOR"))
+    c.check("Khung lương min lớn hơn max bị chặn", invalid(base_salary_min=5, base_salary_max=1))
+    c.check("Tên quá ngắn bị chặn", invalid(position_name="A"))
+    try:
+        catalog.PositionUpdate(default_role_code="ADMIN")
+        c.check("Sửa role mặc định thành ADMIN bị chặn", False, "không báo lỗi")
+    except ValidationError:
+        c.check("Sửa role mặc định thành ADMIN bị chặn", True)
+
+    roles = await catalog.list_assignable_roles(hr, db)
+    c.check("Chỉ có 3 role chọn được làm role mặc định", [r["role_code"] for r in roles] == ["EMPLOYEE", "STORE_MANAGER", "HR_MANAGER"], roles)
+
+    # ---- tạo phòng ban ----
+    dep = await catalog.create_department(catalog.DepartmentCreate(department_code=f"D_{uniq}", department_name=f"Phòng thử {uniq}"), boss, db)
+    c.check("Tạo phòng ban: hoạt động, chưa có chức vụ, chưa có nhân viên",
+            dep["is_active"] and dep["position_ids"] == [] and dep["employee_count"] == 0, dep)
+    code, _ = await c.outcome(catalog.create_department(catalog.DepartmentCreate(department_code=f"D_{uniq}", department_name="Tên khác"), boss, db))
+    c.check("Trùng mã phòng ban -> 409", code == 409, code)
+    code, _ = await c.outcome(catalog.create_department(catalog.DepartmentCreate(department_code=f"E_{uniq}", department_name=f"PHÒNG THỬ {uniq}"), boss, db))
+    c.check("Trùng tên phòng ban (không phân biệt hoa thường) -> 409", code == 409, code)
+
+    # ---- tạo chức vụ khối văn phòng, role HR_MANAGER, gán vào phòng ban mới ----
+    pos = await catalog.create_position(catalog.PositionCreate(
+        position_code=f"T_{uniq}", position_name=f"Trưởng nhóm thử {uniq}", is_store_role=False,
+        base_salary_min=a["basic_salary"], base_salary_max=a["basic_salary"] * 3,
+        default_role_code="HR_MANAGER", department_ids=[dep["department_id"]]), boss, db)
+    pid = pos["position_id"]
+    c.check("Tạo chức vụ với role mặc định HR_MANAGER", pos["default_role_code"] == "HR_MANAGER" and pos["is_active"], pos)
+    c.check("Chức vụ mới thuộc phòng ban mới", pid in (await catalog._department_rows(db, dep["department_id"]))[0]["position_ids"])
+    code, _ = await c.outcome(catalog.create_position(catalog.PositionCreate(
+        position_code=f"T_{uniq}", position_name="Tên khác hẳn", is_store_role=False, base_salary_min=1, base_salary_max=2), boss, db))
+    c.check("Trùng mã chức vụ -> 409", code == 409, code)
+    code, _ = await c.outcome(catalog.create_position(catalog.PositionCreate(
+        position_code=f"U_{uniq}", position_name=f"trưởng nhóm thử {uniq}", is_store_role=False, base_salary_min=1, base_salary_max=2), boss, db))
+    c.check("Trùng tên chức vụ -> 409", code == 409, code)
+    code, _ = await c.outcome(catalog.create_position(catalog.PositionCreate(
+        position_code=f"V_{uniq}", position_name=f"Chức vụ phòng lạ {uniq}", is_store_role=False, base_salary_min=1, base_salary_max=2,
+        department_ids=[999999]), boss, db))
+    c.check("Gán chức vụ mới vào phòng ban không tồn tại -> 404", code == 404, code)
+    c.check("Ghi nhật ký khi tạo chức vụ và phòng ban",
+            await scalar(db, "SELECT count(*) FROM audit_logs WHERE action = 'POSITION_CREATED' AND entity_id = :p", p=str(pid)) == 1
+            and await scalar(db, "SELECT count(*) FROM audit_logs WHERE action = 'DEPARTMENT_CREATED' AND entity_id = :d", d=str(dep["department_id"])) == 1)
+
+    # ---- thăng chức lên chức vụ mới: nhận role mặc định, bỏ EMPLOYEE ----
+    before = await roles_of(db, A)
+    await drive(db, fx, fx.payload(new_position_id=pid, new_department_id=dep["department_id"], new_store_id=None,
+                                   new_basic_salary=a["basic_salary"] + 1_000_000), apply_on=fx.eff1)
+    after = await roles_of(db, A)
+    c.check("Thăng chức lên chức vụ role HR_MANAGER: có HR_MANAGER, không còn EMPLOYEE",
+            "HR_MANAGER" in after and "EMPLOYEE" not in after, (before, after))
+    log = await row(db, """SELECT new_values FROM audit_logs WHERE entity_id = :e AND new_values ? 'role_added'
+                           ORDER BY log_id DESC LIMIT 1""", e=str(A))
+    c.check("Nhật ký đề xuất ghi role được thêm", log and log["new_values"].get("role_added") == "HR_MANAGER", log)
+
+    # ---- đổi role mặc định chỉ áp dụng cho lần sau; báo người đang giữ chưa có role ----
+    updated = await catalog.update_position(pid, catalog.PositionUpdate(default_role_code="STORE_MANAGER"), boss, db)
+    c.check("Đổi role mặc định sang STORE_MANAGER; người đang giữ chưa có role này được báo",
+            updated["default_role_code"] == "STORE_MANAGER" and updated["role_mismatch_count"] >= 1, updated)
+    c.check("Đổi role mặc định không đổi role của người đang giữ", "HR_MANAGER" in await roles_of(db, A))
+    log = await row(db, "SELECT old_values, new_values FROM audit_logs WHERE action = 'POSITION_UPDATED' AND entity_id = :p ORDER BY log_id DESC LIMIT 1", p=str(pid))
+    c.check("Nhật ký đổi role mặc định có giá trị cũ và mới",
+            log and log["old_values"]["default_role_code"] == "HR_MANAGER" and log["new_values"]["default_role_code"] == "STORE_MANAGER", log)
+    await catalog.update_position(pid, catalog.PositionUpdate(default_role_code="HR_MANAGER"), boss, db)
+
+    # ---- rời chức vụ: gỡ role mặc định của chức vụ cũ, trả lại EMPLOYEE ----
+    await drive(db, fx, fx.payload(new_position_id=fx.new_position, new_department_id=a["department_id"], new_store_id=a["store_id"],
+                                   effective_date=fx.eff2, new_basic_salary=a["basic_salary"] + 1_000_000),
+                today=fx.eff1, apply_on=fx.eff2, creator=boss)
+    roles = await roles_of(db, A)
+    c.check("Rời chức vụ HR_MANAGER: gỡ HR_MANAGER, có lại EMPLOYEE", "HR_MANAGER" not in roles and "EMPLOYEE" in roles, roles)
+
+    # ---- chức vụ hệ thống được bảo vệ ----
+    for code_name in ("STORE_MGR", "DIRECTOR", "ADMIN_SYS"):
+        sys_id = await scalar(db, "SELECT position_id FROM positions WHERE position_code = :c", c=code_name)
+        code, _ = await c.outcome(catalog.update_position(sys_id, catalog.PositionUpdate(is_active=False), boss, db))
+        c.check(f"Chức vụ hệ thống {code_name} không ngừng sử dụng được", code == 409, code)
+    sys_id = await scalar(db, "SELECT position_id FROM positions WHERE position_code = 'STORE_MGR'")
+    code, _ = await c.outcome(catalog.update_position(sys_id, catalog.PositionUpdate(default_role_code="EMPLOYEE"), boss, db))
+    c.check("Chức vụ Cửa hàng trưởng không đổi role mặc định được", code == 409, code)
+
+    # ---- ngừng sử dụng chức vụ ----
+    off = await catalog.update_position(pid, catalog.PositionUpdate(is_active=False), boss, db)
+    c.check("Ngừng sử dụng chức vụ", off["is_active"] is False, off)
+    form = await svc.load_org_catalog(db, hr)
+    c.check("Chức vụ ngừng sử dụng biến khỏi danh mục của form", pid not in {p["position_id"] for p in form["positions"]})
+    code, detail = await c.outcome(svc.validate_org_assignment(db, department_id=dep["department_id"], position_id=pid, store_id=None))
+    c.check("Không chọn mới chức vụ ngừng sử dụng -> 422", code == 422 and "ngừng sử dụng" in str(detail), (code, detail))
+    current = (await catalog._department_rows(db, a["department_id"]))[0]["position_ids"]
+    code, _ = await c.outcome(catalog.update_department_positions(a["department_id"], catalog.DepartmentPositionsUpdate(position_ids=current + [pid]), hr, db))
+    c.check("Không gán chức vụ ngừng sử dụng vào phòng ban -> 422", code == 422, code)
+    code, _ = await c.outcome(svc.validate_org_assignment(db, department_id=dep["department_id"], position_id=pid, store_id=None,
+                                                          current_department_id=dep["department_id"], current_position_id=pid))
+    c.check("Người đang giữ chức vụ ngừng sử dụng vẫn hợp lệ khi giữ nguyên", code == 200, code)
+
+    # ---- phòng ban ----
+    code, _ = await c.outcome(catalog.update_department(a["department_id"], catalog.DepartmentUpdate(is_active=False), boss, db))
+    c.check("Không ngừng sử dụng phòng ban còn nhân viên -> 409", code == 409, code)
+    bod = await row(db, "SELECT department_id FROM departments WHERE department_code IN ('BOD','BGD') LIMIT 1")
+    if bod:
+        code, _ = await c.outcome(catalog.update_department(bod["department_id"], catalog.DepartmentUpdate(is_active=False), boss, db))
+        c.check("Không ngừng sử dụng Ban Giám đốc -> 409", code == 409, code)
+    renamed = await catalog.update_department(dep["department_id"], catalog.DepartmentUpdate(department_name=f"Phòng đổi tên {uniq}"), boss, db)
+    c.check("Đổi tên phòng ban", renamed["department_name"] == f"Phòng đổi tên {uniq}", renamed)
+    gone = await catalog.update_department(dep["department_id"], catalog.DepartmentUpdate(is_active=False), boss, db)
+    c.check("Ngừng sử dụng phòng ban đã trống", gone["is_active"] is False and gone["employee_count"] == 0, gone)
+    form = await svc.load_org_catalog(db, hr)
+    c.check("Phòng ban ngừng sử dụng biến khỏi form", dep["department_id"] not in {d["department_id"] for d in form["departments"]})
+    code, detail = await c.outcome(svc.validate_org_assignment(db, department_id=dep["department_id"], position_id=fx.new_position, store_id=a["store_id"]))
+    c.check("Không điều chuyển vào phòng ban ngừng sử dụng -> 422", code == 422, (code, detail))
+
+
+async def scenario_salary_band(db, fx, c: Checks):
+    """Chặn lương ngoài khung của chức vụ ở mọi nơi nhập và chấp nhận: hợp đồng (tạo, sửa, kích hoạt, gia hạn), đề xuất (duyệt, ký phụ lục)."""
+    from datetime import date, timedelta
+    from unittest import mock
+
+    from app.api.v1.endpoints import contracts
+    from app.core.contract_service import FIXED_TERM_YEARS, ContractService
+    from app.schemas.schemas import ContractCreate, ContractRenew, ContractUpdate
+
+    hr, boss, a = fx.HR, fx.DIRECTOR, fx.a
+    A, pos, sal = a["employee_id"], a["position_id"], int(a["basic_salary"])
+    user = {"user_id": hr["user_id"], "roles": ["HR_MANAGER"]}
+
+    async def set_band(position_id, lo, hi):
+        await db.execute(text("UPDATE positions SET base_salary_min = :lo, base_salary_max = :hi WHERE position_id = :p"),
+                         {"lo": lo, "hi": hi, "p": position_id})
+
+    def new_contract(salary, **kw):
+        return ContractCreate(employee_id=A, contract_type="INDEFINITE", start_date=date(2040, 1, 1), end_date=None,
+                              basic_salary=salary, insurance_salary=salary, signed_date=date(2039, 12, 1),
+                              file_url="/uploads/x.pdf", **kw)
+
+    lo, hi = sal - 500_000, sal + 500_000
+    await set_band(pos, lo, hi)
+
+    # ---- tạo hợp đồng ----
+    code, detail = await c.outcome(contracts.create_contract(new_contract(hi + 1_000), user, db))
+    c.check("Tạo hợp đồng: lương trên khung bị chặn (422)", code == 422 and "ngoài khung lương" in str(detail), (code, detail))
+    code, detail = await c.outcome(contracts.create_contract(new_contract(lo - 1_000), user, db))
+    c.check("Tạo hợp đồng: lương dưới khung bị chặn (422)", code == 422, (code, detail))
+    code, res = await c.outcome(contracts.create_contract(new_contract(lo), user, db))
+    c.check("Tạo hợp đồng: lương đúng bằng cận dưới được chấp nhận", code == 200 and res.get("status") == "DRAFT", (code, res))
+    draft = res.get("contract_id") if code == 200 else None
+    await set_band(fx.new_position, 1, 2)
+    code, detail = await c.outcome(contracts.create_contract(new_contract(sal, position_id=fx.new_position), user, db))
+    c.check("Hợp đồng ghi chức vụ riêng thì dùng khung của chức vụ đó (422)", code == 422 and "ngoài khung lương" in str(detail), (code, detail))
+
+    # ---- sửa hợp đồng nháp ----
+    if draft:
+        code, detail = await c.outcome(contracts.update_contract(draft, ContractUpdate(basic_salary=hi + 1_000), user, db))
+        c.check("Sửa hợp đồng nháp: lương ngoài khung bị chặn (422)", code == 422, (code, detail))
+        code, _ = await c.outcome(contracts.update_contract(draft, ContractUpdate(basic_salary=hi), user, db))
+        c.check("Sửa hợp đồng nháp: lương trong khung được chấp nhận", code == 200, code)
+        code, detail = await c.outcome(contracts.update_contract(draft, ContractUpdate(position_id=fx.new_position), user, db))
+        c.check("Sửa chức vụ của hợp đồng nháp sang chức vụ có khung không chứa lương (422)", code == 422, (code, detail))
+        await set_band(pos, 1, 2)    # khung đổi sau khi soạn: lương trong hợp đồng nay nằm ngoài khung
+        code, _ = await c.outcome(contracts.update_contract(draft, ContractUpdate(notes="Chỉ sửa ghi chú"), user, db))
+        c.check("Sửa trường khác (không đụng lương) không bị chặn", code == 200, code)
+
+        # ---- kích hoạt (chấp nhận) hợp đồng ----
+        code, detail = await c.outcome(contracts.activate_contract(draft, user, db))
+        c.check("Kích hoạt hợp đồng khi lương nằm ngoài khung hiện hành bị chặn (422)",
+                code == 422 and "Lương cơ bản của hợp đồng" in str(detail), (code, detail))
+        c.check("Hợp đồng vẫn là bản nháp", await scalar(db, "SELECT status FROM contracts WHERE contract_id = :c", c=draft) == "DRAFT")
+        await set_band(pos, lo, hi)
+
+    # ---- gia hạn hợp đồng ----
+    old = await row(db, """
+        SELECT c.contract_id, c.contract_type, c.end_date, c.position_id, c.employee_id, c.basic_salary
+        FROM contracts c
+        WHERE c.status = 'ACTIVE' AND c.contract_type LIKE 'FIXED%' AND c.end_date IS NOT NULL AND c.basic_salary IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM contracts n WHERE n.previous_contract_id = c.contract_id AND n.status <> 'CANCELLED')
+          AND NOT EXISTS (SELECT 1 FROM contract_amendments m WHERE m.contract_id = c.contract_id)
+        ORDER BY c.contract_id LIMIT 1""")
+    if old:
+        old_pos = old["position_id"] or await scalar(db, "SELECT position_id FROM employees WHERE employee_id = :e", e=old["employee_id"])
+        old_sal = int(old["basic_salary"])
+        await set_band(old_pos, old_sal - 500_000, old_sal + 500_000)
+        start = old["end_date"] + timedelta(days=1)
+        end = ContractService.fixed_term_end_date(start, FIXED_TERM_YEARS[old["contract_type"]])
+
+        async def no_pdf(*args, **kwargs):
+            return None
+        with mock.patch.object(contracts, "_generate_and_save_contract_pdf", no_pdf):
+            code, detail = await c.outcome(contracts.renew_contract(
+                old["contract_id"], ContractRenew(new_start_date=start, new_end_date=end, new_basic_salary=old_sal + 2_000_000), user, db))
+            c.check("Gia hạn: lương mới ngoài khung bị chặn (422)", code == 422 and "gia hạn" in str(detail), (code, detail))
+            await set_band(old_pos, old_sal + 100_000, old_sal + 900_000)
+            code, detail = await c.outcome(contracts.renew_contract(old["contract_id"], ContractRenew(new_start_date=start, new_end_date=end), user, db))
+            c.check("Gia hạn giữ nguyên lương cũ nay nằm ngoài khung bị chặn (422)", code == 422, (code, detail))
+            code, res = await c.outcome(contracts.renew_contract(
+                old["contract_id"], ContractRenew(new_start_date=start, new_end_date=end, new_basic_salary=old_sal + 500_000), user, db))
+            c.check("Gia hạn với lương trong khung được chấp nhận", code == 200, (code, detail))
+
+    # ---- đề xuất thăng chức: duyệt và ký phụ lục kiểm tra lại theo khung hiện hành ----
+    await set_band(fx.new_position, sal, sal * 3)
+    payload = fx.payload(new_basic_salary=sal + 1_000_000)
+    created = await svc.create_request(db, hr, payload, fx.today)
+    rid = created["request_id"]
+    await set_band(fx.new_position, sal, sal + 500_000)      # khung đổi sau khi lập đề xuất
+    code, detail = await c.outcome(svc.approve_request(db, boss, rid, fx.today))
+    c.check("Duyệt đề xuất khi lương đề xuất nay nằm ngoài khung bị chặn (422)", code == 422 and "Lương đề xuất" in str(detail), (code, detail))
+    c.check("Đề xuất vẫn chờ duyệt", await scalar(db, "SELECT status FROM promotion_requests WHERE request_id = :r", r=rid) == "PENDING")
+    await set_band(fx.new_position, sal, sal * 3)
+    await svc.approve_request(db, boss, rid, fx.today)
+    am = await scalar(db, "SELECT amendment_id FROM contract_amendments WHERE promotion_request_id = :r AND status <> 'CANCELLED'", r=rid)
+    await svc.set_amendment_file(db, hr, am, "/uploads/signed.pdf")
+    await set_band(fx.new_position, sal, sal + 500_000)
+    code, detail = await c.outcome(svc.activate_amendment(db, hr, am, today=fx.today))
+    c.check("Ký phụ lục khi lương nay nằm ngoài khung bị chặn (422)", code == 422 and "Lương trong phụ lục" in str(detail), (code, detail))
+    c.check("Phụ lục vẫn là bản nháp", await scalar(db, "SELECT status FROM contract_amendments WHERE amendment_id = :a", a=am) == "DRAFT")
+    await set_band(fx.new_position, sal, sal * 3)
+    code, _ = await c.outcome(svc.activate_amendment(db, hr, am, today=fx.today))
+    c.check("Khung phù hợp thì ký phụ lục được", code == 200, code)
+
+    # ---- điều chuyển không đổi lương: không bị chặn dù lương hiện tại lệch khung ----
+    b = fx.b
+    await set_band(b["position_id"], 1, 2)
+    transfer = fx.payload(emp=b, new_position_id=b["position_id"], new_department_id=fx.other_dept_b,
+                          new_basic_salary=b["basic_salary"], effective_date=fx.eff2)
+    code, detail = await c.outcome(svc.create_request(db, hr, transfer, fx.today))
+    c.check("Điều chuyển giữ nguyên lương không bị chặn dù lương lệch khung", code == 200, (code, detail))
+
+
 SCENARIOS = {"eligibility": scenario_eligibility, "catalog": scenario_catalog, "window": scenario_window, "apply": scenario_apply,
-             "employee_create": scenario_employee_create, "catalog_admin": scenario_catalog_admin}
+             "employee_create": scenario_employee_create, "catalog_admin": scenario_catalog_admin, "catalog_manage": scenario_catalog_manage, "salary_band": scenario_salary_band}
 
 
 async def run_scenario(name, async_url):

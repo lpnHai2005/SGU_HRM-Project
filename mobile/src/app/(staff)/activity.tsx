@@ -1,3 +1,4 @@
+import { CalendarField } from '@/components/calendar-picker';
 import { ManagerActivity } from '@/components/manager-activity';
 import { useResource } from '@/hooks/use-resource';
 import type { Profile } from '@/services/staff';
@@ -10,7 +11,6 @@ import { useSession } from '@/contexts/session';
 import {
   Button,
   Card,
-  Input,
   Label,
   styles,
   usePalette,
@@ -136,19 +136,10 @@ function HistoryScreen() {
           <View style={{ gap: 12, marginBottom: 4 }}>
             <LoadingBar active={loading} label="Đang tải lịch sử chấm công…" />
             <View style={{ gap: 6 }}>
-              <Label variant="caption" muted>Tháng tra cứu (YYYY-MM)</Label>
+              <Label variant="caption" muted>Tháng tra cứu</Label>
               <View style={{ flexDirection: 'row', gap: 8 }}>
                 <View style={{ flex: 1 }}>
-                  <Input
-                    accessibilityLabel="Tháng tra cứu YYYY-MM"
-                    placeholder="YYYY-MM"
-                    value={period}
-                    onChangeText={setPeriod}
-                    keyboardType="numbers-and-punctuation"
-                    maxLength={7}
-                    leftIcon="calendar-outline"
-                    style={{ fontFamily: 'Mono', paddingVertical: 11 }}
-                  />
+                  <CalendarField label="Tháng tra cứu" precision="month" hideLabel value={period} onChange={setPeriod} />
                 </View>
                 <Button
                   title="Lọc"

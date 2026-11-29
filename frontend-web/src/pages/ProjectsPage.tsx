@@ -1,3 +1,4 @@
+import { DatePicker } from '../components/common/DatePicker'
 import { confirmAction } from '../components/common/ConfirmDialog'
 import { useState, useEffect, useMemo, useCallback } from 'react'
 import { payrollApi, employeeApi } from '../services/api'
@@ -1067,23 +1068,17 @@ export function ProjectsPage({ personal = false }: { personal?: boolean }) {
 
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                   <div>
-                    <label className="form-label">Ngày bắt đầu (*)</label>
-                    <input
-                      type="date"
-                      className="form-input"
+                    <DatePicker editable label="Ngày bắt đầu"
                       value={newProjectStartDate}
-                      onChange={e => setNewProjectStartDate(e.target.value)}
+                      onChange={value => setNewProjectStartDate(value)}
                       required
                     />
                   </div>
 
                   <div>
-                    <label className="form-label">Ngày kết thúc dự kiến</label>
-                    <input
-                      type="date"
-                      className="form-input"
+                    <DatePicker editable label="Ngày kết thúc dự kiến"
                       value={newProjectEndDate}
-                      onChange={e => setNewProjectEndDate(e.target.value)}
+                      onChange={value => setNewProjectEndDate(value)}
                     />
                   </div>
                 </div>
@@ -1224,12 +1219,9 @@ export function ProjectsPage({ personal = false }: { personal?: boolean }) {
                 </div>
 
                 <div>
-                  <label className="form-label">Ngày bắt đầu tham gia</label>
-                  <input
-                    type="date"
-                    className="form-input"
+                  <DatePicker editable label="Ngày bắt đầu tham gia"
                     value={newMemberJoinedDate}
-                    onChange={e => setNewMemberJoinedDate(e.target.value)}
+                    onChange={value => setNewMemberJoinedDate(value)}
                     required
                   />
                 </div>

@@ -871,13 +871,18 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
             <div className="form-group">
               <label className="form-label">Họ {req}</label>
               <input type="text" className="form-input" value={formData.last_name}
-                onChange={(e) => handleInputChange('last_name', e.target.value)} placeholder="VD: Nguyễn Văn" />
+                onChange={(e) => handleInputChange('last_name', e.target.value)} placeholder="VD: Nguyễn" />
             </div>
             <div className="form-group">
-              <label className="form-label">Tên {req}</label>
+              <label className="form-label">Tên đệm và tên {req}</label>
               <input type="text" className="form-input" value={formData.first_name}
-                onChange={(e) => handleInputChange('first_name', e.target.value)} placeholder="VD: An" />
+                onChange={(e) => handleInputChange('first_name', e.target.value)} placeholder="VD: Văn An" />
             </div>
+          </div>
+          <div className="ef-section-sub">
+            {formData.last_name?.trim() && formData.first_name?.trim()
+              ? <>Họ tên đầy đủ: <strong>{`${formData.last_name.trim()} ${formData.first_name.trim()}`}</strong></>
+              : 'Họ chỉ nhập họ (VD: Nguyễn); tên đệm nhập cùng tên (VD: Văn An).'}
           </div>
           <div className="ef-grid">
             <div className="form-group">
@@ -890,9 +895,8 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
               </div>
             </div>
             <div className="form-group">
-              <label className="form-label">Ngày sinh {req}</label>
-              <input type="date" className="form-input" value={formData.dob || ''}
-                onChange={(e) => handleInputChange('dob', e.target.value)} />
+              <DatePicker editable label="Ngày sinh" required value={formData.dob || ''}
+                onChange={value => handleInputChange('dob', value)} />
             </div>
             <div className="form-group">
               <label className="form-label">Số CCCD {req}</label>
@@ -992,9 +996,8 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
               </select>
             </div>
             <div className="form-group">
-              <label className="form-label">Ngày vào làm {req}</label>
-              <input type="date" className="form-input" value={formData.join_date || ''}
-                onChange={(e) => handleInputChange('join_date', e.target.value)} />
+              <DatePicker editable label="Ngày vào làm" required value={formData.join_date || ''}
+                onChange={value => handleInputChange('join_date', value)} />
             </div>
             <div className="form-group">
               <label className="form-label">Trạng thái</label>
@@ -1060,6 +1063,10 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
         lookups={lookups}
         canAssignBoard={canAssignBoard}
         onCancel={closeModal}
+        onOpenRequest={(requestId) => {
+          closeModal()
+          navigate(`/promotions?request=${requestId}`)
+        }}
         onSubmitted={(result) => {
           closeModal()
           fetchEmployees()

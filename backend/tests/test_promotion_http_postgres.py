@@ -122,6 +122,40 @@ async def scenario_http(db, fx, c: Checks):
                 c.check("Upload file đính kèm sai định dạng bị chặn (400)", r.status_code == 400, r.status_code)
                 r = await call(hr, "POST", "/promotions/cron/apply")
                 c.check("Cron áp dụng thủ công chạy được", r.status_code == 200 and "processed" in r.json(), r.text[:200])
+
+                # ---- danh mục chức vụ & phòng ban: HR chỉ xem / sửa khung lương, Giám đốc mới thêm / đổi ----
+                r = await call(STAFF, "GET", "/catalog/positions")
+                c.check("Nhân viên thường không xem được danh mục (403)", r.status_code == 403, r.status_code)
+                r = await call(hr, "GET", "/catalog/positions")
+                row0 = (r.json() or [{}])[0] if r.status_code == 200 else {}
+                c.check("HR xem danh mục chức vụ (200, có role mặc định và trạng thái)",
+                        r.status_code == 200 and {"default_role_code", "is_active", "role_mismatch_count"} <= set(row0), r.text[:200])
+                r = await call(hr, "GET", "/catalog/roles")
+                c.check("HR xem danh sách role chọn được (200)", r.status_code == 200 and len(r.json()) == 3, r.text[:200])
+                new_position = dict(position_code="HTTP_T1", position_name="Chức vụ thử HTTP", is_store_role=False,
+                                    base_salary_min=1000000, base_salary_max=2000000, default_role_code="EMPLOYEE")
+                r = await call(hr, "POST", "/catalog/positions", json=new_position)
+                c.check("HR không thêm được chức vụ (403)", r.status_code == 403, r.status_code)
+                r = await call(hr, "POST", "/catalog/departments", json=dict(department_code="HTTP_D1", department_name="Phòng thử HTTP"))
+                c.check("HR không thêm được phòng ban (403)", r.status_code == 403, r.status_code)
+                r = await call(hr, "PUT", f"/catalog/positions/{fx.new_position}", json=dict(default_role_code="HR_MANAGER"))
+                c.check("HR không đổi được role mặc định (403)", r.status_code == 403, r.status_code)
+                r = await call(hr, "PUT", f"/catalog/departments/{fx.other_dept}", json=dict(is_active=False))
+                c.check("HR không ngừng sử dụng được phòng ban (403)", r.status_code == 403, r.status_code)
+                r = await call(director, "POST", "/catalog/positions", json={**new_position, "default_role_code": "ADMIN"})
+                c.check("Giám đốc chọn role ADMIN bị chặn (422)", r.status_code == 422, r.status_code)
+                r = await call(director, "POST", "/catalog/positions", json=new_position)
+                made = r.json() if r.status_code == 201 else {}
+                c.check("Giám đốc thêm chức vụ (201)", r.status_code == 201 and made.get("position_code") == "HTTP_T1", r.text[:200])
+                r = await call(director, "POST", "/catalog/positions", json=new_position)
+                c.check("Thêm trùng mã chức vụ (409)", r.status_code == 409, r.status_code)
+                r = await call(director, "PUT", f"/catalog/positions/{made.get('position_id', 0)}", json=dict(default_role_code="STORE_MANAGER"))
+                c.check("Giám đốc đổi role mặc định (200)", r.status_code == 200 and r.json().get("default_role_code") == "STORE_MANAGER", r.text[:200])
+                r = await call(director, "POST", "/catalog/departments", json=dict(department_code="HTTP_D1", department_name="Phòng thử HTTP"))
+                c.check("Giám đốc thêm phòng ban (201)", r.status_code == 201 and r.json().get("is_active") is True, r.text[:200])
+                r = await call(hr, "PUT", f"/catalog/positions/{fx.new_position}/salary-band",
+                               json=dict(base_salary_min=1000000, base_salary_max=900000))
+                c.check("Khung lương min lớn hơn max bị chặn (422)", r.status_code == 422, r.status_code)
     finally:
         app.dependency_overrides.pop(get_db, None)
         app.dependency_overrides.pop(get_current_user, None)

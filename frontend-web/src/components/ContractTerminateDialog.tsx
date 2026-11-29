@@ -1,3 +1,4 @@
+import { DatePicker } from './common/DatePicker'
 /**
  * Contract Terminate Dialog
  * Form chấm dứt hợp đồng chuẩn Vero Design System (Linear / Attio minimalist, dual theme)
@@ -387,14 +388,9 @@ export function ContractTerminateDialog({
 
             {/* Termination Date */}
             <div className="form-group" style={{ marginBottom: '14px' }}>
-              <label className="form-label" style={{ fontWeight: 500, marginBottom: '6px', display: 'block', fontSize: '13px' }}>
-                Ngày làm việc cuối cùng / Ngày chấm dứt <span style={{ color: 'var(--status-error)' }}>*</span>
-              </label>
-              <input
-                type="date"
-                className="form-input"
+              <DatePicker editable label="Ngày làm việc cuối cùng / Ngày chấm dứt"
                 value={terminationDate}
-                onChange={(e) => setTerminationDate(e.target.value)}
+                onChange={value => setTerminationDate(value)}
                 min={contract.start_date}
                 max={contract.end_date || undefined}
                 required

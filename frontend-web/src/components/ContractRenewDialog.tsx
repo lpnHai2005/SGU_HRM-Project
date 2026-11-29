@@ -1,9 +1,11 @@
+import { DatePicker } from './common/DatePicker'
 /**
  * Contract Renew Dialog
  * Form gia hạn hợp đồng lao động chuẩn Vero Design System
  * Hỗ trợ tự động tính ngày kết thúc theo thời hạn gia hạn (1, 2, 3 năm)
  */
 import { useState, useEffect } from 'react'
+import { bandRangeLabel, salaryBandProblem, useSalaryBands } from '../hooks/useSalaryBands'
 import { contractApi, type ContractRenewData, type WorkingHoursPerWeek } from '../services/contractService'
 import { employeeApi } from '../services/api'
 import { type Contract, type ContractType, addDaysToDate, addYearsToContractStart, getContractTypeLabel, toLocalDateString } from '../types/contract'
@@ -96,6 +98,14 @@ export function ContractRenewDialog({
     setNewEndDate(computeEndDate(newStart, renewDuration))
   }
 
+  // Khung lương của chức vụ trong hợp đồng mới (bỏ trống chức vụ mới thì theo chức vụ hợp đồng cũ)
+  const bands = useSalaryBands(Boolean(contract))
+  const bandPositionId = newPositionId ? Number(newPositionId) : (contract?.position_id ?? undefined)
+  const band = bandPositionId ? bands[bandPositionId] : undefined
+  const bandLabel = bandRangeLabel(band)
+  const bandName = band?.position_name
+  const bandProblem = newBasicSalary ? salaryBandProblem(band, parseFloat(newBasicSalary)) : ''
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
 
@@ -123,6 +133,11 @@ export function ContractRenewDialog({
 
     if (parseFloat(newBasicSalary) < 0 || parseFloat(newInsuranceSalary) < 0) {
       toast.error('Lương mới không được âm')
+      return
+    }
+
+    if (bandProblem) {
+      toast.error(bandProblem)
       return
     }
 
@@ -259,14 +274,9 @@ export function ContractRenewDialog({
 
               {/* Start Date */}
               <div className="form-group">
-                <label className="form-label" style={{ fontWeight: 500, fontSize: '13px', display: 'block', marginBottom: '6px' }}>
-                  Ngày bắt đầu mới <span style={{ color: 'var(--status-error)' }}>*</span>
-                </label>
-                <input
-                  type="date"
-                  className="form-input"
+                <DatePicker editable label="Ngày bắt đầu mới"
                   value={newStartDate}
-                  onChange={(e) => handleStartDateChange(e.target.value)}
+                  onChange={value => handleStartDateChange(value)}
                   min={earliestStart}
                   required
                 />
@@ -288,13 +298,9 @@ export function ContractRenewDialog({
                   />
                 ) : (
                   <div>
-                    <input
-                      type="date"
-                      className="form-input"
-                      value={newEndDate}
+                    <DatePicker label="Ngày kết thúc mới" hideLabel
+                      value={newEndDate} onChange={setNewEndDate}
                       disabled
-                      readOnly
-                      style={{ background: 'var(--surface-subtle)', cursor: 'not-allowed', color: 'var(--text-primary)' }}
                       required
                     />
                     <div style={{ fontSize: '11.5px', color: 'var(--status-info)', marginTop: '4px' }}>
@@ -317,7 +323,13 @@ export function ContractRenewDialog({
                   min="0"
                   step="100000"
                   placeholder={contract.basic_salary?.toString() || 'Nhập mức lương mới'}
+                  aria-invalid={Boolean(bandProblem)}
                 />
+                {bandLabel && (
+                  <div style={{ marginTop: '4px', fontSize: '12px', color: bandProblem ? 'var(--status-error)' : 'var(--text-tertiary)' }}>
+                    {bandProblem || `Khung lương chức vụ ${bandName}: ${bandLabel}`}
+                  </div>
+                )}
               </div>
 
               {/* Working hours per week */}

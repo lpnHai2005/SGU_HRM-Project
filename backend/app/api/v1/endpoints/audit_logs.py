@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, Query
 from typing import List, Optional, Union, Any
-from datetime import datetime
+from datetime import date, datetime
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import text
 from pydantic import BaseModel
@@ -43,8 +43,8 @@ async def get_audit_logs(
     limit: Optional[int] = Query(None, ge=1, le=200, description="Số bản ghi tối đa (tương thích ngược)"),
     action: Optional[str] = Query(None, description="Lọc theo hành động (VD: LOGIN, CREATE_USER...)"),
     entity_name: Optional[str] = Query(None, description="Lọc theo bảng đối tượng (VD: users, payrolls...)"),
-    start_date: Optional[str] = Query(None, description="Lọc từ ngày (YYYY-MM-DD)"),
-    end_date: Optional[str] = Query(None, description="Lọc đến ngày (YYYY-MM-DD)"),
+    start_date: Optional[date] = Query(None, description="Lọc từ ngày (YYYY-MM-DD)"),
+    end_date: Optional[date] = Query(None, description="Lọc đến ngày (YYYY-MM-DD)"),
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(require_roles(["ADMIN"]))
 ):

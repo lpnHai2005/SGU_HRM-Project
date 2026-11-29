@@ -6,7 +6,7 @@ test/synthetic/fixture/e2e). Mọi thay đổi nằm trong một transaction và
 """
 import asyncio
 import re
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 from fastapi import HTTPException
@@ -14,7 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import promotion_service as svc
-from promotion_pg import NoFixture, load_fixtures, session_scope, validated_async_url
+from promotion_pg import NoFixture, drive, load_fixtures, roles_of, session_scope, validated_async_url
 
 
 async def _scalar(db, sql, **params):
@@ -186,6 +186,124 @@ async def run_workflow_checks(db: AsyncSession, today: date):
 def test_promotion_workflow():
     url = validated_async_url()
     asyncio.run(_run(url))
+
+
+def test_promotion_appointment_precedes_payroll():
+    asyncio.run(_run_split_appointment(validated_async_url()))
+
+
+def test_probation_transfer_before_contract_expires():
+    asyncio.run(_run_probation_transfer(validated_async_url()))
+
+
+def test_unfinished_promotions_expire_after_appointment():
+    asyncio.run(_run_expiration(validated_async_url()))
+
+
+async def _run_expiration(url):
+    async with session_scope(url) as db:
+        try:
+            fx = await load_fixtures(db)
+        except NoFixture as exc:
+            pytest.skip(str(exc))
+        deadline = fx.eff1.replace(day=15)
+        pending = await svc.create_request(db, fx.HR, fx.payload(appointment_date=deadline), fx.today)
+        approved = await svc.create_request(db, fx.DIRECTOR, fx.payload(
+            emp=fx.b, new_position_id=fx.new_position_b, appointment_date=deadline,
+        ), fx.today)
+        amendment_id = approved["amendment"]["amendment_id"]
+        await svc.set_amendment_file(db, fx.HR, amendment_id, "/uploads/signed.pdf")
+        await svc.apply_due_requests(db, deadline)
+        for result in (pending, approved):
+            assert await _scalar(db, "SELECT status FROM promotion_requests WHERE request_id = :r", r=result["request_id"]) == result["status"]
+
+        await svc.apply_due_requests(db, deadline + timedelta(days=1))
+        for result, reason in ((pending, "chưa được duyệt"), (approved, "chưa kích hoạt")):
+            request_id = result["request_id"]
+            row = await _row(db, "SELECT status, cancel_reason FROM promotion_requests WHERE request_id = :r", r=request_id)
+            assert row["status"] == "CANCELLED" and reason in row["cancel_reason"]
+            assert await _scalar(db, """
+                SELECT count(*) FROM audit_logs
+                WHERE action = 'PROMOTION_CANCELLED' AND entity_name = 'promotion_request'
+                  AND entity_id = :r AND user_id IS NULL
+            """, r=str(request_id)) == 1
+        assert await _scalar(db, "SELECT status FROM contract_amendments WHERE amendment_id = :a", a=amendment_id) == "CANCELLED"
+
+
+async def _run_probation_transfer(url):
+    async with session_scope(url) as db:
+        try:
+            fx = await load_fixtures(db)
+        except NoFixture as exc:
+            pytest.skip(str(exc))
+        employee_id = fx.a["employee_id"]
+        today = fx.eff1.replace(day=10)
+        transfer_date = today.replace(day=15)
+        await db.execute(text("SET LOCAL app.allow_contract_term_edit = 'on'"))
+        await db.execute(text("UPDATE contracts SET contract_type = 'PROBATION', end_date = :d WHERE contract_id = :c"),
+                         {"d": today.replace(day=19), "c": fx.a["contract_id"]})
+        await db.execute(text("SET LOCAL app.allow_contract_term_edit = 'off'"))
+        await db.execute(text("UPDATE employees SET employment_status = 'PROBATION' WHERE employee_id = :e"), {"e": employee_id})
+        eligibility = await svc.describe_eligibility(db, fx.HR, employee_id, today=today)
+        assert eligibility["can_transfer"] and not eligibility["can_change_position"]
+        _, amendment_id = await drive(db, fx, fx.payload(
+            effective_date=None, transfer_date=transfer_date, new_position_id=fx.a["position_id"],
+            new_department_id=fx.other_dept, new_basic_salary=fx.a["basic_salary"],
+        ), today=today, apply_on=transfer_date)
+        amendment = await _row(db, "SELECT effective_date, basic_salary FROM contract_amendments WHERE amendment_id = :a", a=amendment_id)
+        assert amendment == {"effective_date": transfer_date, "basic_salary": None}
+        assert await _scalar(db, "SELECT department_id FROM employees WHERE employee_id = :e", e=employee_id) == fx.other_dept
+
+
+async def _run_split_appointment(url):
+    async with session_scope(url) as db:
+        try:
+            fx = await load_fixtures(db)
+        except NoFixture as exc:
+            pytest.skip(str(exc))
+        employee_id, old_position = fx.a["employee_id"], fx.a["position_id"]
+        await db.execute(text("UPDATE stores SET manager_employee_id = NULL WHERE store_id = :s"), {"s": fx.a["store_id"]})
+        appointment = fx.eff1.replace(day=15)
+        payroll_date = fx.eff2
+        roles_before = await roles_of(db, employee_id)
+        request_id, amendment_id = await drive(db, fx, fx.payload(
+            effective_date=None, appointment_date=appointment, new_position_id=fx.store_mgr,
+        ))
+        assert await _scalar(db, "SELECT effective_date FROM contract_amendments WHERE amendment_id = :a", a=amendment_id) == payroll_date
+        eligibility = await svc.describe_eligibility(db, fx.HR, employee_id, today=fx.today)
+        assert eligibility["open_request"] == {"request_id": request_id, "status": "SIGNED"}
+        assert not any(r["request_id"] == request_id for r in await svc.apply_due_requests(db, appointment - timedelta(days=1)))
+        assert await roles_of(db, employee_id) == roles_before
+        assert await _scalar(
+            db, "SELECT basic_salary FROM fn_contract_effective_terms(:c, :d)",
+            c=fx.a["contract_id"], d=payroll_date,
+        ) == fx.a["basic_salary"]
+        assert any(r["applied"] for r in await svc.apply_due_requests(db, appointment) if r["request_id"] == request_id)
+        assert "STORE_MANAGER" in await roles_of(db, employee_id)
+        assert await _scalar(db, "SELECT fn_employee_position_at(:e, :d)", e=employee_id, d=appointment) == fx.store_mgr
+        while_waiting = await svc.describe_eligibility(db, fx.HR, employee_id, today=payroll_date - timedelta(days=1))
+        assert not while_waiting["can_transfer"]
+        assert while_waiting["open_request"] == {
+            "request_id": request_id, "status": "APPLIED", "payroll_effective_date": payroll_date,
+        }
+        with pytest.raises(HTTPException) as blocked:
+            await svc.create_request(db, fx.HR, fx.payload(
+                effective_date=None, transfer_date=appointment + timedelta(days=1),
+                new_position_id=fx.store_mgr, new_basic_salary=fx.raise_salary, new_store_id=fx.other_store,
+            ), appointment + timedelta(days=1))
+        assert blocked.value.status_code == 409
+        on_payroll_date = await svc.describe_eligibility(db, fx.HR, employee_id, today=payroll_date)
+        assert on_payroll_date["can_transfer"] and on_payroll_date["open_request"] is None
+
+        for day, position, salary in [
+            (payroll_date - timedelta(days=1), old_position, fx.a["basic_salary"]),
+            (payroll_date, fx.store_mgr, fx.raise_salary),
+        ]:
+            assert await _scalar(db, "SELECT fn_payroll_position_at(:e, :d)", e=employee_id, d=day) == position
+            assert await _scalar(
+                db, "SELECT basic_salary FROM fn_payroll_contract(:e, CAST(:d AS date), CAST(:d AS date))",
+                e=employee_id, d=day,
+            ) == salary
 
 
 async def _run(url):

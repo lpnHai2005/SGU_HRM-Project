@@ -460,6 +460,19 @@
   gap: 6px;
 }
 
+.ai-action-date-row .work-date-field {
+  flex: 1;
+}
+
+.ai-action-date-row .work-date-input-wrap input {
+  padding-right: 30px;
+}
+
+.ai-action-date-row .work-date-trigger {
+  width: 22px;
+  right: 4px;
+}
+
 .ai-action-date-separator {
   color: var(--text-tertiary);
   font-size: 11px;

@@ -1,3 +1,4 @@
+import { CalendarField } from './calendar-picker';
 import { AppIcon, AppText as Text } from '@/components/app-icon';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -1606,12 +1607,7 @@ export function OvertimeManagement({
               )}
 
               {/* Ngày làm việc */}
-              <Label>Ngày làm việc OT (*)</Label>
-              <Input
-                placeholder="YYYY-MM-DD (Ví dụ: 2026-10-30)"
-                value={otWorkDate}
-                onChangeText={setOtWorkDate}
-              />
+              <CalendarField inline label="Ngày làm việc OT (*)" value={otWorkDate} onChange={setOtWorkDate} />
 
               {/* Khung giờ OT: Bắt đầu & Kết thúc */}
               <View style={{ flexDirection: 'row', gap: 10 }}>

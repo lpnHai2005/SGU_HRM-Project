@@ -1,3 +1,4 @@
+import { CalendarField } from '@/components/calendar-picker';
 import { AppIcon, AppText as Text } from '@/components/app-icon';
 import { useCallback, useState } from 'react';
 import { ScrollView, View } from 'react-native';
@@ -6,7 +7,6 @@ import { useSession } from '@/contexts/session';
 import {
   Button,
   Card,
-  Input,
   Label,
   styles,
   usePalette,
@@ -72,18 +72,10 @@ export default function SummaryScreen() {
     >
       {/* Period lookup */}
       <View style={{ gap: 6 }}>
-        <Label variant="caption" muted>Kỳ công (YYYY-MM){data?.employee_name ? ` · ${data.employee_name}` : ''}</Label>
+        <Label variant="caption" muted>Kỳ công{data?.employee_name ? ` · ${data.employee_name}` : ''}</Label>
         <View style={{ flexDirection: 'row', gap: 8 }}>
           <View style={{ flex: 1 }}>
-            <Input
-              accessibilityLabel="Tháng YYYY-MM"
-              value={period}
-              onChangeText={setPeriod}
-              placeholder="YYYY-MM"
-              maxLength={7}
-              leftIcon="calendar-outline"
-              style={{ fontFamily: 'Mono', paddingVertical: 11 }}
-            />
+            <CalendarField label="Kỳ công" precision="month" hideLabel value={period} onChange={setPeriod} />
           </View>
           <Button
             title="Tra cứu"

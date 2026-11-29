@@ -6,9 +6,8 @@
     TRANSFER   giữ chức vụ và lương, chỉ đổi cửa hàng / phòng ban  -> HR duyệt luôn khi tạo
     PROMOTION  đổi chức vụ hoặc tăng lương                          -> Giám đốc duyệt
     DEMOTION   lương mới thấp hơn                                   -> Giám đốc duyệt, bắt buộc có biên bản đồng ý
-- Hợp đồng đã kích hoạt là bất biến. Duyệt xong hệ thống lập phụ lục (DRAFT); HR in, ký giấy, tải bản ký
-  và kích hoạt phụ lục (ACTIVE). Đến ngày hiệu lực (luôn là ngày 1 của tháng) mới áp dụng vào hồ sơ nhân viên.
-- Phụ lục / duyệt chỉ được thực hiện trong tháng hiệu lực để không làm thay đổi kỳ lương đã chốt.
+- HR kích hoạt phụ lục đã ký trước khi áp dụng vào hồ sơ. Đề xuất thăng chức có thể chọn
+  ngày nhận chức riêng, với lương theo chức vụ mới từ ngày 1 tháng kế tiếp.
 """
 import logging
 from datetime import date, timedelta
@@ -22,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import record_audit_log
 from app.core.attendance import local_now
+from app.core.salary_band import band_message, ensure_salary_in_band
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +47,7 @@ def first_of_next_month(day: date) -> date:
 
 def in_effective_window(effective_date: date, today: date) -> bool:
     """Còn trong tháng hiệu lực (kể cả đã tới ngày 1): ký / duyệt trễ nhất hết tháng đó."""
-    return today < first_of_next_month(effective_date)
+    return (today.year, today.month) <= (effective_date.year, effective_date.month)
 
 
 def _money(value: Any) -> Optional[Decimal]:
@@ -109,6 +109,7 @@ async def evaluate_eligibility(
     effective_date: Optional[date] = None,
     lock: bool = False,
     exclude_request_id: Optional[int] = None,
+    contract_id: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Ngữ cảnh + lý do chặn. `blockers` chặn mọi loại; `position_blockers` chỉ chặn thăng/giáng chức."""
     emp = (await db.execute(text("""
@@ -149,7 +150,11 @@ async def evaluate_eligibility(
         WHERE c.employee_id = :id AND c.status = 'ACTIVE' AND c.start_date <= :today
         ORDER BY (c.contract_type = 'PROBATION'), c.start_date DESC, c.contract_id DESC
     """), {"id": employee_id, "today": today})).mappings().all()
-    covering = [c for c in contracts if c["end_date"] is None or c["end_date"] >= check_date]
+    covering = [
+        c for c in contracts
+        if (contract_id is None or c["contract_id"] == contract_id)
+        and (c["end_date"] is None or c["end_date"] >= check_date)
+    ]
     if not contracts:
         blockers.append("Nhân viên chưa có hợp đồng lao động đang hiệu lực")
     elif not covering:
@@ -172,17 +177,29 @@ async def evaluate_eligibility(
         blockers.append("Nhân viên đang có đơn thôi việc")
 
     open_request = (await db.execute(text("""
-        SELECT request_id, status FROM promotion_requests
-        WHERE employee_id = :id AND status IN ('PENDING', 'APPROVED', 'SIGNED')
+        SELECT request_id, status, effective_date FROM promotion_requests
+        WHERE employee_id = :id
+          AND (status IN ('PENDING', 'APPROVED', 'SIGNED')
+               OR (status = 'APPLIED' AND appointment_date IS NOT NULL AND effective_date > :today))
           AND (CAST(:skip AS integer) IS NULL OR request_id <> CAST(:skip AS integer))
+        ORDER BY (status = 'APPLIED'), effective_date DESC, request_id DESC
         LIMIT 1
-    """), {"id": employee_id, "skip": exclude_request_id})).mappings().first()
+    """), {"id": employee_id, "skip": exclude_request_id, "today": today})).mappings().first()
+    open_details = None
     if open_request:
-        blockers.append(f"Nhân viên đang có đề xuất #{open_request['request_id']} ({open_request['status']}) chưa hoàn tất")
+        request_id = open_request["request_id"]
+        open_details = {"request_id": request_id, "status": open_request["status"]}
+        if open_request["status"] == "APPLIED":
+            payroll_date = open_request["effective_date"]
+            open_details["payroll_effective_date"] = payroll_date
+            blockers.append(f"Lương theo đề xuất #{request_id} có hiệu lực từ {payroll_date:%d/%m/%Y}. Có thể lập đề xuất mới từ ngày này.")
+        else:
+            blockers.append(f"Nhân viên đang có đề xuất #{request_id} ({open_request['status']}) chưa hoàn tất")
 
     return {
         "employee": dict(emp), "contract": contract, "min_effective_date": min_effective,
         "leave_end": leave_end, "blockers": blockers, "position_blockers": position_blockers,
+        "open_request": open_details,
     }
 
 
@@ -190,7 +207,7 @@ async def describe_eligibility(db: AsyncSession, current_user: dict, employee_id
                                effective_date: Optional[date] = None, today: Optional[date] = None) -> Dict[str, Any]:
     """Dữ liệu cho màn hình đề xuất: điều kiện, hợp đồng hiện hành, khung lương các chức vụ."""
     today = today or local_now().date()
-    ctx = await evaluate_eligibility(db, employee_id, today, effective_date)
+    ctx = await evaluate_eligibility(db, employee_id, today, effective_date or today)
     emp, contract = ctx["employee"], ctx["contract"]
     blockers = list(ctx["blockers"])
     try:
@@ -211,7 +228,9 @@ async def describe_eligibility(db: AsyncSession, current_user: dict, employee_id
         "contract": contract,
         "current_basic_salary": contract["basic_salary"] if contract else None,
         "min_effective_date": ctx["min_effective_date"],
+        "min_appointment_date": max(today, ctx["leave_end"] + timedelta(days=1)) if ctx["leave_end"] else today,
         "leave_end": ctx["leave_end"],
+        "open_request": ctx["open_request"],
         "can_transfer": not blockers,
         "can_change_position": not blockers and not ctx["position_blockers"],
         "blockers": blockers,
@@ -241,16 +260,16 @@ async def load_org_catalog(db: AsyncSession, current_user: dict, current_positio
     khối cửa hàng và khung lương. Chức vụ Giám đốc / Ban Giám đốc chỉ DIRECTOR được chọn (nhân sự đang giữ vẫn hiện)."""
     positions = [dict(p) for p in (await db.execute(text("""
         SELECT position_id, position_code, position_name, base_salary_min, base_salary_max, is_store_role
-        FROM positions ORDER BY position_name
-    """))).mappings().all()]
+        FROM positions WHERE is_active OR position_id = :current_position ORDER BY position_name
+    """), {"current_position": current_position_id})).mappings().all()]
     departments = [dict(d) for d in (await db.execute(text("""
         SELECT d.department_id, d.department_code, d.department_name,
                COALESCE(array_agg(dp.position_id) FILTER (WHERE dp.position_id IS NOT NULL), '{}') AS position_ids
         FROM departments d
         LEFT JOIN department_positions dp ON dp.department_id = d.department_id
-        WHERE d.is_active IS NOT FALSE
+        WHERE d.is_active IS NOT FALSE OR d.department_id = :current_department
         GROUP BY d.department_id ORDER BY d.department_name
-    """))).mappings().all()]
+    """), {"current_department": current_department_id})).mappings().all()]
     if "DIRECTOR" not in _roles(current_user):
         positions = [p for p in positions if p["position_code"] != "DIRECTOR" or p["position_id"] == current_position_id]
         departments = [d for d in departments
@@ -272,14 +291,20 @@ async def validate_org_assignment(
       chỉ bị kiểm tra khi làm đổi phòng ban hoặc chức vụ.
     - Chức vụ khối cửa hàng bắt buộc có cửa hàng (còn hoạt động); chức vụ văn phòng không gắn cửa hàng."""
     position = (await db.execute(text("""
-        SELECT position_code, position_name, base_salary_min, base_salary_max, is_store_role
+        SELECT position_code, position_name, base_salary_min, base_salary_max, is_store_role, is_active
         FROM positions WHERE position_id = :id
     """), {"id": position_id})).mappings().first()
     if not position:
         raise HTTPException(status_code=404, detail="Không tìm thấy chức vụ được chọn")
-    if department_id is not None and \
-            (await db.execute(text("SELECT 1 FROM departments WHERE department_id = :id"), {"id": department_id})).scalar() is None:
-        raise HTTPException(status_code=404, detail="Không tìm thấy phòng ban được chọn")
+    if not position["is_active"] and position_id != current_position_id:
+        raise HTTPException(status_code=422, detail=f'Chức vụ "{position["position_name"]}" đã ngừng sử dụng')
+    if department_id is not None:
+        department = (await db.execute(text("SELECT is_active, department_name FROM departments WHERE department_id = :id"),
+                                       {"id": department_id})).mappings().first()
+        if department is None:
+            raise HTTPException(status_code=404, detail="Không tìm thấy phòng ban được chọn")
+        if department["is_active"] is False and department_id != current_department_id:
+            raise HTTPException(status_code=422, detail=f'Phòng ban "{department["department_name"]}" đã ngừng sử dụng')
 
     if (position_id, department_id) != (current_position_id, current_department_id):
         in_catalog = department_id is not None and (await db.execute(text(
@@ -329,8 +354,23 @@ async def create_request(db: AsyncSession, current_user: dict, data: dict, today
         raise HTTPException(status_code=422, detail="Vui lòng nhập lý do")
     if len(reason) > MAX_REASON_LEN:
         raise HTTPException(status_code=422, detail=f"Lý do tối đa {MAX_REASON_LEN} ký tự")
-    effective_date: date = data["effective_date"]
-    if effective_date.day != 1:
+    appointment_date: Optional[date] = data.get("appointment_date")
+    transfer_date: Optional[date] = data.get("transfer_date")
+    if appointment_date and transfer_date:
+        raise HTTPException(status_code=422, detail="Chỉ chọn một ngày hiệu lực cho đề xuất")
+    if appointment_date:
+        if appointment_date < today:
+            raise HTTPException(status_code=422, detail="Ngày nhận chức phải từ hôm nay trở đi")
+        if appointment_date.year == date.max.year and appointment_date.month == 12:
+            raise HTTPException(status_code=422, detail="Ngày nhận chức vượt quá phạm vi hỗ trợ")
+        effective_date = first_of_next_month(appointment_date)
+    elif transfer_date:
+        if transfer_date < today:
+            raise HTTPException(status_code=422, detail="Ngày điều chuyển phải từ hôm nay trở đi")
+        effective_date = transfer_date
+    else:
+        effective_date = data.get("effective_date")
+    if effective_date is None or (not transfer_date and effective_date.day != 1):
         raise HTTPException(status_code=422, detail="Ngày hiệu lực phải là ngày 1 của tháng")
 
     ctx = await evaluate_eligibility(db, employee_id, today, effective_date, lock=True)
@@ -346,7 +386,11 @@ async def create_request(db: AsyncSession, current_user: dict, data: dict, today
     await ensure_can_assign(db, current_user, new_position_id, data.get("new_department_id"))
     await ensure_can_change_current(db, current_user, emp["position_id"], emp["department_id"])
 
-    if effective_date < ctx["min_effective_date"]:
+    if appointment_date and ctx["leave_end"] and appointment_date <= ctx["leave_end"]:
+        raise HTTPException(status_code=422, detail="Ngày nhận chức phải sau khi kết thúc kỳ nghỉ thai sản")
+    if transfer_date and ctx["leave_end"] and transfer_date <= ctx["leave_end"]:
+        raise HTTPException(status_code=422, detail="Ngày điều chuyển phải sau khi kết thúc kỳ nghỉ thai sản")
+    if not transfer_date and effective_date < ctx["min_effective_date"]:
         raise HTTPException(status_code=422, detail=f"Ngày hiệu lực sớm nhất là {ctx['min_effective_date'].strftime('%d/%m/%Y')}")
     if ctx["blockers"]:
         raise HTTPException(status_code=409, detail="; ".join(ctx["blockers"]))
@@ -365,6 +409,10 @@ async def create_request(db: AsyncSession, current_user: dict, data: dict, today
         raise HTTPException(status_code=400, detail="Không có thay đổi nào về chức vụ, phòng ban, cửa hàng hoặc lương")
 
     request_type = classify(emp["position_id"], new_position_id, old_salary, new_salary)
+    if appointment_date and request_type != PROMOTION:
+        raise HTTPException(status_code=422, detail="Ngày nhận chức riêng chỉ áp dụng cho đề xuất thăng chức")
+    if transfer_date and request_type != TRANSFER:
+        raise HTTPException(status_code=422, detail="Ngày điều chuyển chỉ áp dụng khi giữ nguyên chức vụ và lương")
     if request_type != TRANSFER and ctx["position_blockers"]:
         raise HTTPException(status_code=409, detail="; ".join(ctx["position_blockers"]))
 
@@ -373,13 +421,9 @@ async def create_request(db: AsyncSession, current_user: dict, data: dict, today
         raise HTTPException(status_code=422, detail="Giáng chức / giảm lương bắt buộc đính kèm biên bản đồng ý của nhân viên")
 
     if request_type != TRANSFER:
-        low, high = new_position["base_salary_min"], new_position["base_salary_max"]
-        if (low is not None and new_salary < low) or (high is not None and new_salary > high):
-            raise HTTPException(
-                status_code=422,
-                detail=f'Lương đề xuất nằm ngoài khung lương của chức vụ "{new_position["position_name"]}" '
-                       f'({int(low or 0):,} - {int(high or 0):,})'.replace(",", ".")
-            )
+        message = band_message(new_position, new_salary, "Lương đề xuất")
+        if message:
+            raise HTTPException(status_code=422, detail=message)
     new_insurance = _money(data["new_insurance_salary"]) if data.get("new_insurance_salary") is not None else None
     if new_insurance is None and new_salary != old_salary:
         new_insurance = new_salary
@@ -406,12 +450,12 @@ async def create_request(db: AsyncSession, current_user: dict, data: dict, today
                     employee_id, contract_id, request_type,
                     old_position_id, new_position_id, old_department_id, new_department_id,
                     old_store_id, new_store_id, old_basic_salary, new_basic_salary, new_insurance_salary,
-                    effective_date, decision_number, reason, attachment_url, requested_by
+                    effective_date, appointment_date, decision_number, reason, attachment_url, requested_by
                 ) VALUES (
                     :employee_id, :contract_id, :request_type,
                     :old_position_id, :new_position_id, :old_department_id, :new_department_id,
                     :old_store_id, :new_store_id, :old_salary, :new_salary, :new_insurance,
-                    :effective_date, :decision_number, :reason, :attachment_url, :user_id
+                    :effective_date, :appointment_date, :decision_number, :reason, :attachment_url, :user_id
                 ) RETURNING request_id
             """), {
                 "employee_id": employee_id, "contract_id": contract["contract_id"], "request_type": request_type,
@@ -419,7 +463,8 @@ async def create_request(db: AsyncSession, current_user: dict, data: dict, today
                 "old_department_id": emp["department_id"], "new_department_id": new_department_id,
                 "old_store_id": emp["store_id"], "new_store_id": new_store_id,
                 "old_salary": old_salary, "new_salary": new_salary, "new_insurance": new_insurance,
-                "effective_date": effective_date, "decision_number": decision_number, "reason": reason,
+                "effective_date": effective_date, "appointment_date": appointment_date,
+                "decision_number": decision_number, "reason": reason,
                 "attachment_url": attachment_url, "user_id": current_user.get("user_id"),
             })).scalar_one()
     except DBAPIError as exc:
@@ -435,7 +480,8 @@ async def create_request(db: AsyncSession, current_user: dict, data: dict, today
         db=db, user_id=current_user.get("user_id"), action="PROMOTION_REQUESTED",
         entity_name="promotion_request", entity_id=str(request_id),
         new_values={"employee_id": employee_id, "request_type": request_type,
-                    "effective_date": str(effective_date), "decision_number": decision_number,
+                    "effective_date": str(effective_date), "appointment_date": appointment_date.isoformat() if appointment_date else None,
+                    "decision_number": decision_number,
                     "new_position_id": new_position_id, "new_basic_salary": str(new_salary),
                     "auto_approved": auto_approve},
     )
@@ -466,15 +512,24 @@ async def _next_amendment_number(db: AsyncSession, year: int) -> str:
 
 async def _approve(db: AsyncSession, req: Dict[str, Any], user: dict, today: date) -> Dict[str, Any]:
     """Kiểm tra lại điều kiện, lập phụ lục DRAFT và chuyển đề xuất sang APPROVED."""
+    appointment_date = req.get("appointment_date")
+    if req["request_type"] == PROMOTION and today > (appointment_date or req["effective_date"]):
+        raise HTTPException(status_code=409, detail="Đã qua ngày nhận chức, hãy huỷ và lập đề xuất mới")
     if not in_effective_window(req["effective_date"], today):
         raise HTTPException(status_code=409, detail="Đã quá tháng hiệu lực của đề xuất, hãy huỷ và lập đề xuất mới")
     ctx = await evaluate_eligibility(db, req["employee_id"], today, req["effective_date"],
-                                     lock=True, exclude_request_id=req["request_id"])
+                                     lock=True, exclude_request_id=req["request_id"],
+                                     contract_id=req["contract_id"] if appointment_date else None)
     problems = list(ctx["blockers"])
+    if appointment_date and ctx["leave_end"] and appointment_date <= ctx["leave_end"]:
+        problems.append("Ngày nhận chức phải sau khi kết thúc kỳ nghỉ thai sản")
     if req["request_type"] != TRANSFER:
         problems += ctx["position_blockers"]
     if problems:
         raise HTTPException(status_code=409, detail="; ".join(problems))
+    if req["request_type"] != TRANSFER:
+        # Khung lương có thể đã đổi từ lúc lập đề xuất
+        await ensure_salary_in_band(db, req["new_position_id"], req["new_basic_salary"], "Lương đề xuất")
 
     changed_pos = req["new_position_id"] != req["old_position_id"]
     changed_dept = req["new_department_id"] != req["old_department_id"]
@@ -563,6 +618,11 @@ async def cancel_request(db: AsyncSession, current_user: dict, request_id: int, 
     if req["status"] not in ("PENDING", "APPROVED"):
         raise HTTPException(status_code=409, detail=f"Đề xuất đang ở trạng thái {req['status']}, không thể huỷ")
     reason = (reason or "").strip() or "Người lập đề xuất huỷ"
+    await _cancel_request(db, request_id, reason, current_user.get("user_id"))
+    return {"request_id": request_id, "status": "CANCELLED"}
+
+
+async def _cancel_request(db: AsyncSession, request_id: int, reason: str, actor_user_id: Optional[int]) -> None:
     await db.execute(text("""
         UPDATE contract_amendments SET status = 'CANCELLED'
         WHERE promotion_request_id = :id AND status = 'DRAFT'
@@ -572,10 +632,9 @@ async def cancel_request(db: AsyncSession, current_user: dict, request_id: int, 
     """), {"reason": reason, "id": request_id})
     await db.commit()
     await record_audit_log(
-        db=db, user_id=current_user.get("user_id"), action="PROMOTION_CANCELLED",
+        db=db, user_id=actor_user_id, action="PROMOTION_CANCELLED",
         entity_name="promotion_request", entity_id=str(request_id), new_values={"cancel_reason": reason},
     )
-    return {"request_id": request_id, "status": "CANCELLED"}
 
 
 # ------------------------------------------------------------------ phụ lục: tải bản ký + kích hoạt
@@ -604,6 +663,11 @@ async def activate_amendment(db: AsyncSession, current_user: dict, amendment_id:
     today = today or local_now().date()
     if not _roles(current_user) & REQUEST_ROLES:
         raise HTTPException(status_code=403, detail="Không có quyền kích hoạt phụ lục")
+    req = (await db.execute(text("""
+        SELECT r.* FROM promotion_requests r
+        JOIN contract_amendments a ON a.promotion_request_id = r.request_id
+        WHERE a.amendment_id = :id FOR UPDATE OF r
+    """), {"id": amendment_id})).mappings().first()
     am = (await db.execute(text("""
         SELECT a.amendment_id, a.amendment_number, a.status, a.file_url, a.effective_date,
                a.promotion_request_id, r.status AS request_status, r.employee_id
@@ -613,7 +677,7 @@ async def activate_amendment(db: AsyncSession, current_user: dict, amendment_id:
     """), {"id": amendment_id})).mappings().first()
     if not am:
         raise HTTPException(status_code=404, detail="Không tìm thấy phụ lục")
-    if am["promotion_request_id"] is None:
+    if req is None:
         raise HTTPException(status_code=409, detail="Phụ lục không gắn với đề xuất nào")
     if am["status"] != "DRAFT":
         raise HTTPException(status_code=409, detail=f"Phụ lục đang ở trạng thái {am['status']}, không thể kích hoạt")
@@ -629,14 +693,21 @@ async def activate_amendment(db: AsyncSession, current_user: dict, amendment_id:
     if signed_date > today:
         raise HTTPException(status_code=422, detail="Ngày ký không được ở tương lai")
 
+    appointment_date = req.get("appointment_date")
+    if req["request_type"] == PROMOTION and today > (appointment_date or req["effective_date"]):
+        raise HTTPException(status_code=409, detail="Đã qua ngày nhận chức, hãy huỷ và lập đề xuất mới")
     ctx = await evaluate_eligibility(db, am["employee_id"], today, am["effective_date"],
-                                     lock=True, exclude_request_id=am["promotion_request_id"])
-    req = await _load_request(db, am["promotion_request_id"], lock=True)
+                                     lock=True, exclude_request_id=am["promotion_request_id"],
+                                     contract_id=req["contract_id"] if appointment_date else None)
     problems = list(ctx["blockers"])
+    if appointment_date and ctx["leave_end"] and appointment_date <= ctx["leave_end"]:
+        problems.append("Ngày nhận chức phải sau khi kết thúc kỳ nghỉ thai sản")
     if req["request_type"] != TRANSFER:
         problems += ctx["position_blockers"]
     if problems:
         raise HTTPException(status_code=409, detail="; ".join(problems))
+    if req["request_type"] != TRANSFER:
+        await ensure_salary_in_band(db, req["new_position_id"], req["new_basic_salary"], "Lương trong phụ lục")
 
     try:
         async with db.begin_nested():
@@ -657,48 +728,78 @@ async def activate_amendment(db: AsyncSession, current_user: dict, amendment_id:
                     "promotion_request_id": am["promotion_request_id"]},
     )
     applied = None
-    if am["effective_date"] <= today:
+    if (appointment_date or am["effective_date"]) <= today:
         applied = await apply_request(db, am["promotion_request_id"], today, current_user.get("user_id"))
     return {"amendment_id": amendment_id, "status": "ACTIVE", "applied": applied}
 
 
 # ------------------------------------------------------------------ áp dụng vào hồ sơ nhân viên
 
-async def _sync_store_manager_and_roles(db: AsyncSession, employee_id: int, old_pos_code: Optional[str],
-                                        new_pos_code: Optional[str], target_store_id: Optional[int]) -> List[int]:
-    """Đồng bộ stores.manager_employee_id và role STORE_MANAGER; chỉ thêm/gỡ role này, không đụng role khác."""
+# Role do chức vụ tự cấp / gỡ khi đổi chức vụ. ADMIN và DIRECTOR không tự cấp: tài khoản quản trị là tài khoản kỹ thuật
+# riêng, còn ghế Giám đốc chỉ gán có chủ đích (vẫn ghi trong role mặc định của chức vụ để tham chiếu).
+AUTO_ROLE_CODES = ("EMPLOYEE", "STORE_MANAGER", "HR_MANAGER")
+
+
+async def _auto_role(db: AsyncSession, position_id: Optional[int]) -> Optional[str]:
+    if position_id is None:
+        return None
+    code = (await db.execute(text("""
+        SELECT r.role_code FROM positions p JOIN roles r ON r.role_id = p.default_role_id WHERE p.position_id = :id
+    """), {"id": position_id})).scalar()
+    return code if code in AUTO_ROLE_CODES else None
+
+
+async def _sync_roles(db: AsyncSession, employee_id: int, old_position_id: Optional[int],
+                      new_position_id: Optional[int]) -> Dict[str, Optional[str]]:
+    """Khi đổi chức vụ: gỡ role mặc định của chức vụ cũ, thêm role mặc định của chức vụ mới; không đụng role khác."""
+    result: Dict[str, Optional[str]] = {"role_added": None, "role_removed": None}
+    if old_position_id == new_position_id:
+        return result
+    user_id = (await db.execute(text("SELECT user_id FROM users WHERE employee_id = :id"), {"id": employee_id})).scalar()
+    if not user_id:
+        return result
+    old_role, new_role = await _auto_role(db, old_position_id), await _auto_role(db, new_position_id)
+    if old_role and old_role != new_role:
+        removed = await db.execute(text("""
+            DELETE FROM user_roles ur USING roles r
+            WHERE ur.role_id = r.role_id AND ur.user_id = :uid AND r.role_code = :code
+        """), {"uid": user_id, "code": old_role})
+        if removed.rowcount:
+            result["role_removed"] = old_role
+    if new_role:
+        added = await db.execute(text("""
+            INSERT INTO user_roles (user_id, role_id) SELECT :uid, role_id FROM roles WHERE role_code = :code
+            ON CONFLICT DO NOTHING
+        """), {"uid": user_id, "code": new_role})
+        if added.rowcount:
+            result["role_added"] = new_role
+        if new_role != "EMPLOYEE":
+            # Role quản lý đã bao hàm quyền nhân viên nên bỏ role EMPLOYEE
+            await db.execute(text("""
+                DELETE FROM user_roles ur USING roles r
+                WHERE ur.role_id = r.role_id AND ur.user_id = :uid AND r.role_code = 'EMPLOYEE'
+            """), {"uid": user_id})
+    await db.execute(text("""
+        INSERT INTO user_roles (user_id, role_id)
+        SELECT :uid, role_id FROM roles
+        WHERE role_code = 'EMPLOYEE' AND NOT EXISTS (SELECT 1 FROM user_roles WHERE user_id = :uid)
+    """), {"uid": user_id})
+    return result
+
+
+async def _sync_store_manager_and_roles(db: AsyncSession, employee_id: int, old_position_id: Optional[int],
+                                        new_pos_code: Optional[str], new_position_id: Optional[int],
+                                        target_store_id: Optional[int]):
+    """Đồng bộ stores.manager_employee_id (chức vụ STORE_MGR) và role theo role mặc định của chức vụ.
+    Trả (danh sách cửa hàng bị bỏ người quản lý, thay đổi role)."""
     cleared = (await db.execute(text(
         "UPDATE stores SET manager_employee_id = NULL WHERE manager_employee_id = :id RETURNING store_id"
     ), {"id": employee_id})).scalars().all()
     if new_pos_code == "STORE_MGR":
         await db.execute(text("UPDATE stores SET manager_employee_id = :id WHERE store_id = :sid"),
                          {"id": employee_id, "sid": target_store_id})
-
-    user_id = (await db.execute(text("SELECT user_id FROM users WHERE employee_id = :id"), {"id": employee_id})).scalar()
-    if user_id:
-        if new_pos_code == "STORE_MGR":
-            role_id = (await db.execute(text("SELECT role_id FROM roles WHERE role_code = 'STORE_MANAGER'"))).scalar()
-            if role_id:
-                await db.execute(
-                    text("INSERT INTO user_roles (user_id, role_id) VALUES (:uid, :rid) ON CONFLICT DO NOTHING"),
-                    {"uid": user_id, "rid": role_id},
-                )
-                # STORE_MANAGER đã bao hàm quyền nhân viên nên bỏ role EMPLOYEE
-                await db.execute(text("""
-                    DELETE FROM user_roles ur USING roles r
-                    WHERE ur.role_id = r.role_id AND ur.user_id = :uid AND r.role_code = 'EMPLOYEE'
-                """), {"uid": user_id})
-        elif old_pos_code == "STORE_MGR":
-            await db.execute(text("""
-                DELETE FROM user_roles ur USING roles r
-                WHERE ur.role_id = r.role_id AND ur.user_id = :uid AND r.role_code = 'STORE_MANAGER'
-            """), {"uid": user_id})
-            await db.execute(text("""
-                INSERT INTO user_roles (user_id, role_id)
-                SELECT :uid, role_id FROM roles
-                WHERE role_code = 'EMPLOYEE' AND NOT EXISTS (SELECT 1 FROM user_roles WHERE user_id = :uid)
-            """), {"uid": user_id})
-    return list(cleared)
+    role_change = await _sync_roles(db, employee_id, old_position_id, new_position_id)
+    return list(cleared), role_change
 
 
 async def apply_request(db: AsyncSession, request_id: int, today: Optional[date] = None,
@@ -708,7 +809,8 @@ async def apply_request(db: AsyncSession, request_id: int, today: Optional[date]
     req = await _load_request(db, request_id, lock=True)
     if req["status"] != "SIGNED":
         return {"request_id": request_id, "applied": False, "reason": f"trạng thái {req['status']}"}
-    if req["effective_date"] > today:
+    application_date = req.get("appointment_date") or req["effective_date"]
+    if application_date > today:
         return {"request_id": request_id, "applied": False, "reason": "chưa tới ngày hiệu lực"}
 
     emp = (await db.execute(text("""
@@ -747,7 +849,7 @@ async def apply_request(db: AsyncSession, request_id: int, today: Optional[date]
         "employee_id": req["employee_id"], "old_pos": emp["position_id"], "new_pos": req["new_position_id"],
         "old_store": emp["store_id"], "new_store": req["new_store_id"],
         "old_dept": emp["department_id"], "new_dept": req["new_department_id"],
-        "decision": req["decision_number"], "effective_date": req["effective_date"],
+        "decision": req["decision_number"], "effective_date": application_date,
         "reason": req["reason"], "request_id": request_id,
     })
     await db.execute(text("""
@@ -758,8 +860,8 @@ async def apply_request(db: AsyncSession, request_id: int, today: Optional[date]
            "dept": req["new_department_id"]})
     from app.core.employee_transfers import sync_transfer_schedules
     await sync_transfer_schedules(db, req["employee_id"], emp["store_id"], req["new_store_id"])
-    cleared = await _sync_store_manager_and_roles(db, req["employee_id"], emp["old_pos_code"], new_pos_code,
-                                                  req["new_store_id"])
+    cleared, role_change = await _sync_store_manager_and_roles(
+        db, req["employee_id"], emp["position_id"], new_pos_code, req["new_position_id"], req["new_store_id"])
     await db.execute(text("""
         UPDATE promotion_requests SET status = 'APPLIED', applied_at = now() WHERE request_id = :id
     """), {"id": request_id})
@@ -770,20 +872,39 @@ async def apply_request(db: AsyncSession, request_id: int, today: Optional[date]
         old_values={"position_id": emp["position_id"], "department_id": emp["department_id"], "store_id": emp["store_id"]},
         new_values={"position_id": req["new_position_id"], "department_id": req["new_department_id"],
                     "store_id": req["new_store_id"], "decision_number": req["decision_number"],
-                    "promotion_request_id": request_id, "effective_date": str(req["effective_date"]),
+                    "promotion_request_id": request_id, "effective_date": str(application_date),
+                    "payroll_effective_date": str(req["effective_date"]),
                     "store_manager_cleared_store_ids": cleared,
-                    "store_manager_assigned_store_id": req["new_store_id"] if new_pos_code == "STORE_MGR" else None},
+                    "store_manager_assigned_store_id": req["new_store_id"] if new_pos_code == "STORE_MGR" else None,
+                    **role_change},
     )
     return {"request_id": request_id, "applied": True, "request_type": req["request_type"]}
 
 
 async def apply_due_requests(db: AsyncSession, today: Optional[date] = None) -> List[Dict[str, Any]]:
-    """Cron hằng ngày: áp dụng mọi đề xuất SIGNED đã tới ngày hiệu lực. Lỗi một đề xuất không chặn các đề xuất khác."""
+    """Huỷ đề xuất thăng chức quá hạn và áp dụng đề xuất đã ký tới ngày hiệu lực."""
     today = today or local_now().date()
+    expired = (await db.execute(text("""
+        SELECT request_id FROM promotion_requests
+        WHERE request_type = 'PROMOTION' AND status IN ('PENDING', 'APPROVED')
+          AND COALESCE(appointment_date, effective_date) < :today
+        ORDER BY request_id
+    """), {"today": today})).scalars().all()
+    for request_id in expired:
+        try:
+            req = await _load_request(db, request_id, lock=True)
+            deadline = req["appointment_date"] or req["effective_date"]
+            if req["status"] in ("PENDING", "APPROVED") and deadline < today:
+                pending = "chưa được duyệt" if req["status"] == "PENDING" else "chưa kích hoạt phụ lục đã ký"
+                await _cancel_request(db, request_id, f"Tự hủy: đã qua ngày nhận chức {deadline:%d/%m/%Y} và {pending}.", None)
+        except Exception:
+            await db.rollback()
+            logger.exception("[PROMOTION] Lỗi tự hủy đề xuất #%s", request_id)
+
     ids = (await db.execute(text("""
         SELECT request_id FROM promotion_requests
-        WHERE status = 'SIGNED' AND effective_date <= :today
-        ORDER BY effective_date, request_id
+        WHERE status = 'SIGNED' AND COALESCE(appointment_date, effective_date) <= :today
+        ORDER BY COALESCE(appointment_date, effective_date), request_id
     """), {"today": today})).scalars().all()
     results = []
     for request_id in ids:

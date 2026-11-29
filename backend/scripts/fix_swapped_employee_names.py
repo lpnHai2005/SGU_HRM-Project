@@ -2,7 +2,7 @@
 
 Bối cảnh: modal Thêm/Sửa nhân viên (EmployeeListPage) từng gắn ô "Họ" vào first_name
 và ô "Tên" vào last_name, trong khi quy ước DB là:
-    last_name  = Họ (+ đệm)
+    last_name  = Họ (+ đệm)   [từ migration 20261201: last_name = Họ, first_name = Tên đệm + Tên]
     first_name = Tên
     full_name  = last_name || ' ' || first_name   (generated column)
 => Nhập Họ "Nguyễn", Tên "Văn A" bị lưu thành "Văn A Nguyễn".

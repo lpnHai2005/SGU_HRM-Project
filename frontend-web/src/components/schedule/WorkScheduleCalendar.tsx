@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Icons } from '../common/Icons'
+import { useClientPagination } from '../common/TablePagination'
 import type { WorkSchedule, Lookups } from '../../types'
 import type { OvertimeRequest } from '../../types'
 import { overtimeCompactStatusLabel, overtimeStatusClass, overtimeStatusLabel } from './overtimeDisplay'
@@ -9,6 +10,8 @@ export interface WorkScheduleCalendarProps {
   view: 'month' | 'week' | 'day'
   selectedDate: string // YYYY-MM-DD
   schedules: WorkSchedule[]
+  employeeSearch: string
+  matchesEmployee: (schedule: WorkSchedule) => boolean
   overtimeRequests: OvertimeRequest[]
   lookups: Lookups | null
   showSunday: boolean
@@ -23,6 +26,17 @@ export interface WorkScheduleCalendarProps {
 }
 
 const displayTime = (v: string) => v ? v.slice(0, 5) : ''
+
+function countStaff(schedules: WorkSchedule[]) {
+  const working = new Set<number>()
+  const onLeave = new Set<number>()
+  for (const schedule of schedules) {
+    if (schedule.cancelled_at) continue
+    const group = schedule.approved_leave ? onLeave : working
+    group.add(schedule.employee_id)
+  }
+  return { working: working.size, onLeave: onLeave.size }
+}
 
 const localDateStr = (d: Date) => {
   const y = d.getFullYear()
@@ -47,6 +61,8 @@ export function WorkScheduleCalendar({
   view,
   selectedDate,
   schedules,
+  employeeSearch,
+  matchesEmployee,
   overtimeRequests,
   lookups,
   showSunday,
@@ -258,8 +274,7 @@ export function WorkScheduleCalendar({
                   {weekDays.map(d => {
                     const cellKey = `${d.date}__${shift.shift_id}`
                     const cellSchedules = schedulesByDateAndShift.get(cellKey) || []
-                    const activeCount = cellSchedules.filter(s => !s.cancelled_at).length
-                    const cellOvertime = overtimeByDate.get(d.date) || []
+                    const { working, onLeave } = countStaff(cellSchedules)
                     const isHovered = hoveredCell?.date === d.date && hoveredCell?.shiftId === shift.shift_id
 
                     return (
@@ -270,11 +285,12 @@ export function WorkScheduleCalendar({
                         onMouseLeave={() => setHoveredCell(null)}
                       >
                         <div className="week-cell-content">
-                          {activeCount > 0 ? (
+                          {cellSchedules.length > 0 ? (
                             <>
                               <div className="week-cell-badge-row">
-                                <span className="week-cell-count-pill" title={`${activeCount} nhân viên được phân ca`}>
-                                  {Icons.users} {activeCount} NV
+                                <span className="week-cell-count-pill">
+                                  <span>{working} đi làm</span>
+                                  {onLeave > 0 && <span className="schedule-leave-text">{onLeave} nghỉ phép</span>}
                                 </span>
                                 <button
                                   type="button"
@@ -292,24 +308,29 @@ export function WorkScheduleCalendar({
                               <div className="week-cell-emp-list">
                                 {cellSchedules.slice(0, 3).map(s => {
                                   const isFixed = Boolean(s.fixed_rule_id)
+                                  const isOnLeave = s.approved_leave && !s.cancelled_at
                                   return (
                                     <div
                                       key={s.schedule_id}
                                       className={`week-emp-tag ${s.cancelled_at ? 'is-cancelled' : ''} ${isFixed ? 'is-fixed' : 'is-daily'}`}
                                       onClick={() => onEditSchedule(s)}
-                                      title={`${s.employee_name} (${isFixed ? '↻ Ca cố định' : '+ Theo ngày'}) - Bấm để xem/sửa`}
+                                      title={`${s.employee_name} (${isFixed ? '↻ Ca cố định' : '+ Theo ngày'})${isOnLeave ? ' · Nghỉ phép đã duyệt' : ''} - Bấm để xem/sửa`}
                                     >
                                       <span className="source-icon" aria-hidden="true">
                                         {isFixed ? '↻' : '+'}
                                       </span>
-                                      <span className="emp-name-text">{s.employee_name}</span>
+                                      <span className="week-emp-label">
+                                        <span className="emp-name-text">{s.employee_name}</span>
+                                        {isOnLeave && <span className="schedule-leave-text">Nghỉ phép đã duyệt</span>}
+                                      </span>
                                       {canCreateOvertime && <button type="button" className="week-emp-ot-btn" aria-label={`Đăng ký OT cho ${s.employee_name} ngày ${d.date}`}
                                         title={`Đăng ký OT cho ${s.employee_name}`} onClick={event => { event.stopPropagation(); onOpenOvertimeDrawer(d.date, s.employee_id, s.store_id) }}>{Icons.plus}</button>}
                                     </div>
                                   )
                                 })}
                                 {cellSchedules.length > 3 && (
-                                  <div
+                                  <button
+                                    type="button"
                                     className="week-emp-more"
                                     onClick={() => {
                                       onSelectDate(d.date)
@@ -317,7 +338,7 @@ export function WorkScheduleCalendar({
                                     }}
                                   >
                                     +{cellSchedules.length - 3} người khác
-                                  </div>
+                                  </button>
                                 )}
                               </div>
                             </>
@@ -354,6 +375,7 @@ export function WorkScheduleCalendar({
                                   {s.position_name && <span className="tooltip-pos">({s.position_name})</span>}
                                   {s.notes && <span className="tooltip-notes">• {s.notes}</span>}
                                   {s.cancelled_at && <span className="tooltip-cancelled-label">[Đã hủy]</span>}
+                                  {s.approved_leave && !s.cancelled_at && <span className="schedule-leave-text">Nghỉ phép đã duyệt</span>}
                                 </li>
                               ))}
                             </ul>
@@ -436,7 +458,7 @@ export function WorkScheduleCalendar({
               const daySchedules = schedulesByDate.get(cell.date) || []
               const activeSchedules = daySchedules.filter(s => !s.cancelled_at)
               const distinctShifts = Array.from(new Set(activeSchedules.map(s => s.shift_id)))
-              const totalEmployees = activeSchedules.length
+              const { working, onLeave } = countStaff(activeSchedules)
               const dayOvertime = overtimeByDate.get(cell.date) || []
               const isSelected = cell.date === selectedDate
 
@@ -448,15 +470,16 @@ export function WorkScheduleCalendar({
                     onSelectDate(cell.date)
                     onSelectView('day')
                   }}
-                  title={`Ngày ${cell.date}: ${totalEmployees} nhân viên. Click để xem chi tiết ngày`}
+                  title={`Ngày ${cell.date}: ${working} đi làm, ${onLeave} nghỉ phép. Bấm để xem chi tiết ngày.`}
                 >
                   <div className="month-day-cell-top">
                     <span className={`month-day-num ${cell.isToday ? 'today-badge' : ''}`}>
                       {cell.dayNumber}
                     </span>
-                    {totalEmployees > 0 && (
-                      <span className="month-day-nv-count">
-                        {totalEmployees} NV
+                    {activeSchedules.length > 0 && (
+                      <span className="month-day-staffing">
+                        <span className="month-day-nv-count">{working} đi làm</span>
+                        {onLeave > 0 && <span className="schedule-leave-text">{onLeave} nghỉ phép</span>}
                       </span>
                     )}
                     {canCreateOvertime && <button type="button" className="month-overtime-add" aria-label={`Đăng ký OT ngày ${cell.date}`} title="Đăng ký OT"
@@ -464,16 +487,17 @@ export function WorkScheduleCalendar({
                   </div>
 
                   <div className="month-day-content">
-                    {totalEmployees > 0 ? (
+                    {activeSchedules.length > 0 ? (
                       <div className="month-shift-dots">
                         {distinctShifts.map(sId => {
-                          const shift = standardShifts.find(s => s.shift_id === sId)
-                          const countInShift = activeSchedules.filter(s => s.shift_id === sId).length
+                          const shiftName = standardShifts.find(s => s.shift_id === sId)?.shift_name || 'Ca'
+                          const shiftStaff = countStaff(activeSchedules.filter(s => s.shift_id === sId))
                           return (
                             <div key={sId} className="month-shift-summary-pill">
                               <span className="pill-dot" />
-                              <span className="pill-name">{shift?.shift_name || 'Ca'}:</span>
-                              <span className="pill-count">{countInShift}</span>
+                              <span className="pill-name" title={shiftName}>{shiftName}:</span>
+                              <span className="pill-count">{shiftStaff.working}</span>
+                              {shiftStaff.onLeave > 0 && <span className="schedule-leave-text">{shiftStaff.onLeave} nghỉ</span>}
                             </div>
                           )
                         })}
@@ -507,7 +531,7 @@ export function WorkScheduleCalendar({
       <div className="day-view-shifts-grid">
         {standardShifts.map(shift => {
           const shiftSchedules = daySchedules.filter(s => s.shift_id === shift.shift_id)
-          const activeSchedules = shiftSchedules.filter(s => !s.cancelled_at)
+          const { working, onLeave } = countStaff(shiftSchedules)
 
           return (
             <section key={shift.shift_id} className="day-shift-card">
@@ -520,7 +544,8 @@ export function WorkScheduleCalendar({
                 </div>
                 <div className="day-shift-card-actions">
                   <span className="day-shift-badge">
-                    {activeSchedules.length} nhân viên
+                    {working} đi làm
+                    {onLeave > 0 && <span className="schedule-leave-text"> · {onLeave} nghỉ phép</span>}
                   </span>
                   <button
                     type="button"
@@ -533,74 +558,17 @@ export function WorkScheduleCalendar({
                 </div>
               </header>
 
-              <div className="day-shift-card-body">
-                {shiftSchedules.length === 0 ? (
-                  <div className="day-shift-empty">
-                    <span>Chưa có nhân viên nào được phân công ca này trong ngày.</span>
-                  </div>
-                ) : (
-                  <div className="day-shift-emp-list">
-                    {shiftSchedules.map(schedule => {
-                      const isFixed = Boolean(schedule.fixed_rule_id)
-                      const isSelf = schedule.employee_id === user?.employee_id
-                      const isCancelled = Boolean(schedule.cancelled_at)
-
-                      return (
-                        <div
-                          key={schedule.schedule_id}
-                          className={`day-emp-card ${isCancelled ? 'is-cancelled' : ''}`}
-                        >
-                          <div className="day-emp-card-main">
-                            <div className="day-emp-header">
-                              <strong className="day-emp-name">{schedule.employee_name}</strong>
-                              <span className={`source-pill ${isFixed ? 'fixed' : 'daily'}`}>
-                                {isFixed ? '↻ Ca cố định' : '+ Theo ngày'}
-                              </span>
-                              {isCancelled && <span className="status-pill-cancelled">Đã hủy</span>}
-                            </div>
-                            <div className="day-emp-meta">
-                              <span>{schedule.position_name || 'Nhân viên'}</span>
-                              <span className="dot-sep">•</span>
-                              <span>{schedule.store_name}</span>
-                              {schedule.notes && (
-                                <>
-                                  <span className="dot-sep">•</span>
-                                  <span className="day-emp-notes">"{schedule.notes}"</span>
-                                </>
-                              )}
-                            </div>
-                          </div>
-
-                          {!isCancelled && (
-                            <div className="day-emp-card-actions">
-                              {canCreateOvertime && <button type="button" className="btn btn-secondary btn-sm day-overtime-add" title={`Đăng ký OT cho ${schedule.employee_name}`}
-                                onClick={() => onOpenOvertimeDrawer(selectedDate, schedule.employee_id, schedule.store_id)}>{Icons.plus} OT</button>}
-                              <button
-                                type="button"
-                                className="btn btn-secondary btn-sm"
-                                disabled={isSelf}
-                                title={isSelf ? 'Không thể tự sửa lịch của bản thân.' : 'Chỉnh sửa lịch'}
-                                onClick={() => onEditSchedule(schedule)}
-                              >
-                                Sửa
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-danger btn-sm"
-                                disabled={isSelf}
-                                title={isSelf ? 'Không thể tự hủy lịch của bản thân.' : 'Hủy phân công'}
-                                onClick={() => onCancelSchedule(schedule)}
-                              >
-                                Hủy
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      )
-                    })}
-                  </div>
-                )}
-              </div>
+              <DayShiftRoster
+                schedules={shiftSchedules}
+                shiftName={shift.shift_name}
+                employeeSearch={employeeSearch}
+                matchesEmployee={matchesEmployee}
+                user={user}
+                canCreateOvertime={canCreateOvertime}
+                onOpenOvertimeDrawer={onOpenOvertimeDrawer}
+                onEditSchedule={onEditSchedule}
+                onCancelSchedule={onCancelSchedule}
+              />
             </section>
           )
         })}
@@ -610,5 +578,116 @@ export function WorkScheduleCalendar({
         {dayOvertime.length > 0 ? <div className="day-overtime-list">{dayOvertime.map(request => overtimeChip(request))}</div> : <p className="day-overtime-empty">Chưa có đăng ký OT trong ngày này.</p>}
       </section>}
     </div>
+  )
+}
+
+type DayShiftRosterProps = Pick<WorkScheduleCalendarProps,
+  'schedules' | 'employeeSearch' | 'matchesEmployee' | 'user' | 'canCreateOvertime' | 'onOpenOvertimeDrawer' | 'onEditSchedule' | 'onCancelSchedule'> & {
+  shiftName: string
+}
+
+function DayShiftRoster({
+  schedules, shiftName, employeeSearch, matchesEmployee, user, canCreateOvertime, onOpenOvertimeDrawer, onEditSchedule, onCancelSchedule,
+}: DayShiftRosterProps) {
+  const matchingSchedules = employeeSearch ? schedules.filter(matchesEmployee) : schedules
+  const { pageItems, paginationProps } = useClientPagination(matchingSchedules, employeeSearch, 10)
+  const { page, pageSize, total, onPageChange } = paginationProps
+  const pageCount = Math.ceil(total / pageSize)
+  const rosterRef = useRef<HTMLDivElement>(null)
+
+  useLayoutEffect(() => {
+    if (rosterRef.current) rosterRef.current.scrollTop = 0
+  }, [page, employeeSearch])
+
+  if (total === 0) {
+    return (
+      <div className="day-shift-card-body">
+        <p className="day-shift-empty">
+          {schedules.length > 0
+            ? 'Không tìm thấy nhân viên phù hợp trong ca này.'
+            : 'Chưa có nhân viên nào được phân công ca này trong ngày.'}
+        </p>
+      </div>
+    )
+  }
+
+  return (
+    <>
+      <div
+        ref={rosterRef}
+        className={`day-shift-card-body day-shift-emp-list${pageCount > 1 ? ' is-paginated' : ''}`}
+        role="region"
+        aria-label={`Danh sách ${shiftName}`}
+        tabIndex={0}
+      >
+        {pageItems.map(schedule => {
+          const isFixed = Boolean(schedule.fixed_rule_id)
+          const isSelf = schedule.employee_id === user?.employee_id
+          const isCancelled = Boolean(schedule.cancelled_at)
+
+          return (
+            <div key={schedule.schedule_id} className={`day-emp-card ${isCancelled ? 'is-cancelled' : ''}`}>
+              <div className="day-emp-card-main">
+                <div className="day-emp-header">
+                  <strong className="day-emp-name">{schedule.employee_name}</strong>
+                  <span className={`source-pill ${isFixed ? 'fixed' : 'daily'}`}>
+                    {isFixed ? '↻ Ca cố định' : '+ Theo ngày'}
+                  </span>
+                  {isCancelled && <span className="status-pill-cancelled">Đã hủy</span>}
+                  {!isCancelled && schedule.approved_leave && (
+                    <span className="schedule-leave-text">Nghỉ phép đã duyệt</span>
+                  )}
+                </div>
+                <div className="day-emp-meta">
+                  {[schedule.employee_code, schedule.position_name || 'Nhân viên', schedule.store_name].filter(Boolean).join(' · ')}
+                  {schedule.notes && (
+                    <>
+                      <span className="dot-sep">•</span>
+                      <span className="day-emp-notes">"{schedule.notes}"</span>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {!isCancelled && (
+                <div className="day-emp-card-actions">
+                  {canCreateOvertime && <button type="button" className="btn btn-secondary btn-sm day-overtime-add" title={`Đăng ký OT cho ${schedule.employee_name}`}
+                    onClick={() => onOpenOvertimeDrawer(schedule.work_date, schedule.employee_id, schedule.store_id)}>{Icons.plus} OT</button>}
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={isSelf}
+                    title={isSelf ? 'Không thể tự sửa lịch của bản thân.' : 'Chỉnh sửa lịch'}
+                    onClick={() => onEditSchedule(schedule)}
+                  >
+                    Sửa
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    disabled={isSelf}
+                    title={isSelf ? 'Không thể tự hủy lịch của bản thân.' : 'Hủy phân công'}
+                    onClick={() => onCancelSchedule(schedule)}
+                  >
+                    Hủy
+                  </button>
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+      {pageCount > 1 && (
+        <nav className="day-shift-pagination" aria-label={`Phân trang ${shiftName}`}>
+          <button type="button" className="pagination-btn" aria-label="Trang trước" disabled={page === 1} onClick={() => onPageChange(page - 1)}>
+            {Icons.chevronLeft}
+          </button>
+          <span aria-live="polite">Trang {page} / {pageCount}</span>
+          <button type="button" className="pagination-btn" aria-label="Trang sau" disabled={page === pageCount} onClick={() => onPageChange(page + 1)}>
+            {Icons.chevronRight}
+          </button>
+        </nav>
+      )}
+    </>
   )
 }

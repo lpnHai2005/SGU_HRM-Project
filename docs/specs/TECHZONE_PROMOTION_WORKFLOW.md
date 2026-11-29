@@ -316,4 +316,35 @@ Hạ tầng dùng chung nằm ở `tests/promotion_pg.py` (phiên rollback, dữ
 - Đổi khung lương **không** đổi hợp đồng đang có: chỉ áp dụng cho lần tuyển / đề xuất sau. Chức vụ có nhân viên đang giữ lương ngoài khung mới được cảnh báo (`out_of_band_count`), không chặn lưu.
 - Gỡ chức vụ khỏi phòng ban không đổi hồ sơ nhân viên đang giữ; chỉ khi đề xuất đổi phòng ban / chức vụ mới phải chọn theo danh mục mới. Giao diện cảnh báo số nhân viên đang giữ trước khi lưu.
 - Chức vụ Giám đốc và Ban Giám đốc chỉ DIRECTOR sửa (HR nhận 403).
-- Chưa có thêm / đổi tên / ngừng dùng chức vụ hay phòng ban; vẫn làm bằng SQL.
+- Thêm / đổi tên / ngừng dùng chức vụ và phòng ban: xem mục 14.
+
+## 14. Thêm chức vụ / phòng ban và role mặc định (Giám đốc)
+
+- Migration `20261202_position_default_role.sql`: `positions.default_role_id` (FK `roles`) và `positions.is_active`. Backfill: STORE_MGR → STORE_MANAGER, HR_DIR → HR_MANAGER, DIRECTOR → DIRECTOR, ADMIN_SYS → ADMIN, còn lại EMPLOYEE.
+- **Chỉ Giám đốc** thêm / sửa chức vụ và phòng ban, đổi role mặc định. HR vẫn sửa khung lương và chức vụ theo phòng ban.
+- **Role mặc định áp dụng khi đề xuất đổi chức vụ được áp dụng** (`promotion_service._sync_roles`): gỡ role mặc định của chức vụ cũ, thêm role mặc định của chức vụ mới, bỏ EMPLOYEE khi có role quản lý, trả lại EMPLOYEE nếu không còn role nào; không đụng role khác. Điều chuyển (giữ nguyên chức vụ) không đổi role. Nhật ký đề xuất ghi `role_added` / `role_removed`. Vì chỉ thăng / giáng do Giám đốc duyệt mới đổi chức vụ, mọi thay đổi role đều đi qua Giám đốc.
+- Role chọn được làm mặc định: EMPLOYEE, STORE_MANAGER, HR_MANAGER. ADMIN không chọn được (tài khoản quản trị là tài khoản kỹ thuật riêng); DIRECTOR không chọn được (không tạo thêm Giám đốc qua chức vụ mới) và hai role này không tự cấp / gỡ khi đổi chức vụ.
+- Đổi role mặc định **không** đổi role của người đang giữ chức vụ; trang danh mục hiện số người đang giữ chưa có role này (`role_mismatch_count`) để gán ở Quản lý tài khoản nếu cần.
+- Chức vụ hệ thống DIRECTOR, ADMIN_SYS, STORE_MGR không đổi role mặc định hoặc ngừng sử dụng (logic Cửa hàng trưởng, `stores.manager_employee_id`, vẫn gắn với mã `STORE_MGR`).
+- Không xoá chức vụ / phòng ban, chỉ ngừng sử dụng: không chọn mới được và biến khỏi form; nhân viên đang giữ vẫn giữ nguyên. Phòng ban chỉ ngừng được khi không còn nhân viên; Ban Giám đốc không ngừng được. Loại khối (cửa hàng / văn phòng) và mã chỉ đặt lúc tạo.
+- Mọi thay đổi ghi audit (`POSITION_CREATED`, `POSITION_UPDATED`, `DEPARTMENT_CREATED`, `DEPARTMENT_UPDATED`) kèm giá trị cũ / mới.
+
+## 15. Chặn lương ngoài khung ở hợp đồng và lúc chấp nhận
+
+Khung lương của chức vụ (`positions.base_salary_min / base_salary_max`, cận NULL = không giới hạn) được kiểm tra bằng một hàm chung `app/core/salary_band.py` (báo 422), cả lúc nhập lẫn lúc chấp nhận:
+
+| Thao tác | Lúc | Chức vụ dùng để kiểm tra |
+|---|---|---|
+| Thêm nhân viên | nhập | chức vụ được chọn |
+| Tạo hợp đồng | nhập | chức vụ ghi trong hợp đồng, không có thì chức vụ hiện tại của nhân viên |
+| Sửa hợp đồng nháp | nhập (khi đổi lương hoặc chức vụ) | như trên |
+| Kích hoạt hợp đồng | chấp nhận | chức vụ trong hợp đồng, theo khung **hiện hành** (khung có thể đã đổi từ lúc soạn) |
+| Gia hạn hợp đồng | nhập | chức vụ mới, hoặc chức vụ kế thừa (sau phụ lục); lương kế thừa nay ngoài khung cũng bị chặn, phải nhập lương mới |
+| Lập đề xuất thăng chức / giáng chức | nhập | chức vụ đề xuất |
+| Giám đốc duyệt đề xuất | chấp nhận | chức vụ đề xuất, theo khung hiện hành |
+| Ký (kích hoạt) phụ lục | chấp nhận | như trên |
+
+- Điều chuyển giữ nguyên lương không bị kiểm tra (không đổi lương), nên nhân viên đang có lương lệch khung vẫn điều chuyển được.
+- Sửa trường khác của hợp đồng nháp (không đụng lương, chức vụ) không bị chặn.
+- Áp dụng đề xuất vào hồ sơ (cron ngày hiệu lực) không kiểm tra lại: phụ lục đã ký là bản ghi pháp lý, không để cron tự bỏ qua thay đổi đã chấp nhận.
+- Frontend (`useSalaryBands`) hiện khung lương dưới ô nhập và chặn sớm ở form hợp đồng và form gia hạn; backend vẫn là chốt chặn cuối.

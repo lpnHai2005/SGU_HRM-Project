@@ -20,7 +20,9 @@ async def main():
     "CREATE TEMP TABLE users(user_id int,employee_id int) ON COMMIT DROP",
     "CREATE TEMP TABLE user_roles(user_id int,role_id int) ON COMMIT DROP",
     "CREATE TEMP TABLE roles(role_id int,role_code text) ON COMMIT DROP",
-    "CREATE TEMP TABLE employees(employee_id int PRIMARY KEY,store_id int,department_id int,full_name text,employment_status text NOT NULL DEFAULT 'ACTIVE',position_id int DEFAULT 1) ON COMMIT DROP",
+    "CREATE TEMP TABLE employees(employee_id int PRIMARY KEY,store_id int,department_id int,full_name text,employee_code text DEFAULT 'TZ-TEST',employment_status text NOT NULL DEFAULT 'ACTIVE',position_id int DEFAULT 1) ON COMMIT DROP",
+    "CREATE TEMP TABLE leave_types(leave_type_id int PRIMARY KEY,type_code text) ON COMMIT DROP",
+    "CREATE TEMP TABLE leave_requests(employee_id int,leave_type_id int,status text,start_date date,end_date date) ON COMMIT DROP",
     "CREATE TEMP TABLE positions(position_id int,position_name text) ON COMMIT DROP",
     'CREATE TEMP TABLE stores(store_id int PRIMARY KEY,store_name text,is_active bool DEFAULT true) ON COMMIT DROP',
     'CREATE TEMP TABLE store_web_attendance_networks(store_id int,network cidr) ON COMMIT DROP',
@@ -35,6 +37,7 @@ async def main():
     "ALTER TABLE pg_temp.attendances ALTER COLUMN attendance_id SET DEFAULT nextval('pg_temp.schedule_test_attendance_ids')",
     "INSERT INTO employees(employee_id,store_id,department_id,full_name) VALUES(1,1,10,'Staff A'),(2,2,20,'Staff B'),(4,1,10,'Staff Sunday')",
     "INSERT INTO positions VALUES(1,'Sales')",
+    "INSERT INTO leave_types VALUES(1,'PHEP_NAM'),(6,'THOI_VIEC')",
     "INSERT INTO stores VALUES(1,'Store A'),(2,'Store B')",
     "INSERT INTO work_shifts VALUES(1,'Morning','08:00','12:00',4,true),(2,'Afternoon','13:00','17:00',4,true),(3,'Overlap','11:00','15:00',4,true),(4,'Night','22:00','06:00',8,true),(5,'Early','05:00','09:00',4,true),(6,'Adjacent','12:00','13:00',1,true),(7,'Inactive','18:00','20:00',2,false)"
    ]: await conn.execute(text(ddl))
@@ -49,6 +52,30 @@ async def main():
    def item(shift=1,day='2026-10-10',emp=1,store=1):
     return dict(employee_id=emp,store_id=store,shift_id=shift,work_date=day,reason='Integration test')
    async with AsyncClient(transport=ASGITransport(app=app),base_url='http://test') as client:
+    leave_fixture = await conn.begin_nested()
+    try:
+     await conn.execute(text("""INSERT INTO work_schedules
+         (schedule_id,employee_id,store_id,shift_id,work_date) VALUES
+         (101,1,1,1,'2026-10-10'),(102,1,1,2,'2026-10-10'),
+         (103,1,1,1,'2026-10-11'),(104,2,2,1,'2026-10-10')"""))
+     await conn.execute(text("""INSERT INTO leave_requests VALUES
+         (1,1,'HR_APPROVED','2026-10-09','2026-10-10'),
+         (1,1,'STORE_APPROVED','2026-10-11','2026-10-11'),
+         (2,6,'HR_APPROVED','2026-10-10','2026-10-10')"""))
+     response = await client.get('/work-schedules?day=2026-10-10&view=week')
+     assert response.status_code == 200, response.text
+     rows = response.json()
+     assert {row['schedule_id']: row['approved_leave'] for row in rows} == {
+         101: True, 102: True, 103: False, 104: False,
+     }
+     assert all(row['employee_code'] == 'TZ-TEST' for row in rows)
+     await conn.execute(text("UPDATE leave_requests SET status='CANCELLED' WHERE leave_type_id=1"))
+     response = await client.get('/work-schedules?day=2026-10-10')
+     assert response.status_code == 200, response.text
+     assert not any(row['approved_leave'] for row in response.json())
+    finally:
+     await leave_fixture.rollback()
+    print('PASS: Approved leave flags all assigned shifts on the covered day and clears when the leave is cancelled.')
     async def create(data,status=201):
      r=await client.post('/work-schedules',json=data); assert r.status_code==status,r.text
      return r.json()

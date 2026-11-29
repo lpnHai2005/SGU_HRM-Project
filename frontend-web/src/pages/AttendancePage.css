@@ -42,10 +42,11 @@
     min-width: 0;
   }
 
-  .attendance-month-nav .month-picker .form-input {
+  .attendance-month-nav .month-picker .work-date-input-wrap {
     flex: 1;
-    justify-content: center;
-    min-width: 0;
+  }
+
+  .attendance-month-nav .month-picker .form-input {
     height: 38px;
   }
 }

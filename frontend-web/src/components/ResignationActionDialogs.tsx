@@ -1,3 +1,4 @@
+import { DatePicker } from './common/DatePicker'
 /**
  * Resignation Action Dialogs
  * Chứa các modal: Duyệt đơn (Approve), Từ chối đơn (Reject), Hủy đơn (Cancel)
@@ -130,14 +131,9 @@ export function ResignationApproveDialog({
 
             {/* Approved Date */}
             <div className="form-group" style={{ marginBottom: '14px' }}>
-              <label className="form-label" style={{ fontWeight: 500, marginBottom: '6px', display: 'block', fontSize: '13px' }}>
-                Ngày làm việc cuối cùng được duyệt <span style={{ color: 'var(--status-error)' }}>*</span>
-              </label>
-              <input
-                type="date"
-                className="form-input"
+              <DatePicker editable label="Ngày làm việc cuối cùng được duyệt"
                 value={approvedDate}
-                onChange={(e) => setApprovedDate(e.target.value)}
+                onChange={value => setApprovedDate(value)}
                 min={resignation.submitted_date}
                 required
               />

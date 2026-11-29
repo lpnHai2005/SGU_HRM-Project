@@ -50,8 +50,8 @@ export const promotionApi = {
     return api.post('/promotions/cron/apply');
   },
 
-  amendments: async (contractId: number): Promise<ContractAmendment[]> => {
-    return api.get<ContractAmendment[]>(`/contracts/${contractId}/amendments`);
+  amendments: async (contractId: number, appliedOnly = false): Promise<ContractAmendment[]> => {
+    return api.get<ContractAmendment[]>(`/contracts/${contractId}/amendments`, appliedOnly ? { applied_only: true } : undefined);
   },
 
   uploadSignedAmendment: async (amendmentId: number, file: File): Promise<{ message: string; file_url: string }> => {

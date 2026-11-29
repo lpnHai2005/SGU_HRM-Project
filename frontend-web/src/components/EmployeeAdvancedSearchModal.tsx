@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { Icons } from './common/Icons'
+import { DatePicker } from './common/DatePicker'
 import type { SearchCondition, SearchField, SearchFieldType } from '../utils/searchConditions'
 import './EmployeeAdvancedSearchModal.css'
 
@@ -523,21 +524,34 @@ export const EmployeeAdvancedSearchModal: React.FC<EmployeeAdvancedSearchModalPr
                                 </option>
                               ))}
                             </select>
+                          ) : type === 'date' ? (
+                            cond.op === 'between' ? (
+                              <div className="between-inputs-wrap">
+                                <DatePicker editable label={`Điều kiện ${index + 1} - Từ ngày`} hideLabel
+                                  value={cond.value} onChange={value => updateCondition(index, { value })} />
+                                <span className="between-separator">đến</span>
+                                <DatePicker editable label={`Điều kiện ${index + 1} - Đến ngày`} hideLabel
+                                  value={cond.value2} onChange={value2 => updateCondition(index, { value2 })} />
+                              </div>
+                            ) : (
+                              <DatePicker editable label={`Điều kiện ${index + 1} - ${field.label}`} hideLabel
+                                value={cond.value} onChange={value => updateCondition(index, { value })} />
+                            )
                           ) : cond.op === 'between' ? (
                             <div className="between-inputs-wrap">
                               <input
-                                type={type === 'number' ? 'number' : 'date'}
+                                type="number"
                                 className="form-input"
-                                placeholder={type === 'number' ? 'Từ giá trị' : 'Từ ngày'}
+                                placeholder="Từ giá trị"
                                 value={cond.value}
                                 aria-label={`Điều kiện ${index + 1} - Từ`}
                                 onChange={e => updateCondition(index, { value: e.target.value })}
                               />
                               <span className="between-separator">đến</span>
                               <input
-                                type={type === 'number' ? 'number' : 'date'}
+                                type="number"
                                 className="form-input"
-                                placeholder={type === 'number' ? 'Đến giá trị' : 'Đến ngày'}
+                                placeholder="Đến giá trị"
                                 value={cond.value2}
                                 aria-label={`Điều kiện ${index + 1} - Đến`}
                                 onChange={e => updateCondition(index, { value2: e.target.value })}
@@ -545,7 +559,7 @@ export const EmployeeAdvancedSearchModal: React.FC<EmployeeAdvancedSearchModalPr
                             </div>
                           ) : (
                             <input
-                              type={type === 'number' ? 'number' : type === 'date' ? 'date' : 'text'}
+                              type={type === 'number' ? 'number' : 'text'}
                               className="form-input"
                               placeholder={field.placeholder || 'Nhập từ khóa tìm kiếm...'}
                               min={type === 'number' ? 0 : undefined}

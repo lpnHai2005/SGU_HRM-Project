@@ -3,6 +3,7 @@
  * HR lập đề xuất ở màn Quản lý nhân viên; trang này để Giám đốc duyệt và HR theo dõi, ký phụ lục.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import { Icons } from '../components/common/Icons'
 import { StatCard } from '../components/common/StatCard'
@@ -44,6 +45,8 @@ function changeSummary(r: PromotionRequest): string[] {
 }
 
 export function PromotionRequestsPage({ user }: PromotionRequestsPageProps) {
+  const [searchParams, setSearchParams] = useSearchParams()
+  const requestId = Number(searchParams.get('request'))
   const [requests, setRequests] = useState<PromotionRequest[]>([])
   const [loading, setLoading] = useState(true)
   const [statusFilter, setStatusFilter] = useState<'' | PromotionStatus>('')
@@ -65,6 +68,15 @@ export function PromotionRequestsPage({ user }: PromotionRequestsPageProps) {
   }, [])
 
   useEffect(() => { fetchRequests() }, [fetchRequests])
+
+  useEffect(() => {
+    if (!Number.isSafeInteger(requestId) || requestId <= 0) return
+    let cancelled = false
+    promotionApi.get(requestId)
+      .then((request) => { if (!cancelled) setSelected(request) })
+      .catch((err) => { if (!cancelled) toast.error(err?.message || 'Không tải được chi tiết đề xuất') })
+    return () => { cancelled = true }
+  }, [requestId])
 
   const counts = useMemo(() => {
     const c: Record<string, number> = {}
@@ -101,7 +113,7 @@ export function PromotionRequestsPage({ user }: PromotionRequestsPageProps) {
         <div>
           <h1 className="page-title">Đề xuất thăng chức & điều chuyển</h1>
           <p className="page-subtitle">
-            Thăng chức, giáng chức cần Giám đốc duyệt; điều chuyển do HR duyệt. Mọi thay đổi đi qua phụ lục hợp đồng và có hiệu lực từ ngày 1 của tháng.
+            Thăng chức, giáng chức cần Giám đốc duyệt. Điều chuyển do HR duyệt. Với đề xuất thăng chức mới, lương áp dụng từ đầu tháng sau ngày nhận chức.
           </p>
         </div>
         <div style={{ display: 'flex', gap: '8px' }}>
@@ -181,7 +193,14 @@ export function PromotionRequestsPage({ user }: PromotionRequestsPageProps) {
                     <td style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
                       {changeSummary(r).map((line) => <div key={line}>{line}</div>)}
                     </td>
-                    <td style={{ fontSize: '12.5px' }}>{formatDate(r.effective_date)}</td>
+                    <td style={{ fontSize: '12.5px' }}>
+                      {r.appointment_date ? (
+                        <>
+                          <div>Nhận chức {formatDate(r.appointment_date)}</div>
+                          <div>Lương từ {formatDate(r.effective_date)}</div>
+                        </>
+                      ) : formatDate(r.effective_date)}
+                    </td>
                     <td style={{ fontSize: '12.5px' }}>{r.decision_number}</td>
                     <td style={{ textAlign: 'center' }}>
                       <span className={PROMOTION_STATUS_BADGE[r.status]}>{PROMOTION_STATUS_LABELS[r.status]}</span>
@@ -201,7 +220,14 @@ export function PromotionRequestsPage({ user }: PromotionRequestsPageProps) {
       <PromotionDetailDialog
         request={selected}
         user={user}
-        onClose={() => setSelected(null)}
+        onClose={() => {
+          setSelected(null)
+          if (searchParams.has('request')) {
+            const next = new URLSearchParams(searchParams)
+            next.delete('request')
+            setSearchParams(next, { replace: true })
+          }
+        }}
         onChanged={fetchRequests}
       />
     </div>

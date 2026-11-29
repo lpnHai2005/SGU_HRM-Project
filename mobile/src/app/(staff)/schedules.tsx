@@ -1,3 +1,4 @@
+import { CalendarPanel } from '@/components/calendar-picker';
 import { ManagerSchedules } from '@/components/manager-schedules';
 import { AppIcon, AppText as Text } from '@/components/app-icon';
 import { storeLabel } from '@/services/presentation';
@@ -33,44 +34,16 @@ const dm = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
 function MonthSheet({ period, onClose, onApply }: { period: string; onClose: () => void; onApply: (period: string) => void }) {
   const p = usePalette();
   const insets = useSafeAreaInsets();
-  const [year, setYear] = useState(Number(period.slice(0, 4)));
-  const [month, setMonth] = useState(Number(period.slice(5, 7)));
+  const [month, setMonth] = useState(period);
   return (
     <Modal visible transparent animationType="slide" onRequestClose={onClose}>
       <Pressable accessibilityRole="button" accessibilityLabel="Đóng chọn tháng" onPress={onClose} style={{ flex: 1, backgroundColor: 'rgba(9,9,11,0.5)' }} />
       <View style={{ backgroundColor: p.card, borderTopLeftRadius: 14, borderTopRightRadius: 14, borderTopWidth: 1, borderColor: p.line, padding: 16, paddingBottom: insets.bottom + 20, gap: 16 }}>
         <View style={{ width: 36, height: 4, borderRadius: 2, backgroundColor: p.surfaceHigh, alignSelf: 'center' }} />
-        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-          <Text style={{ fontFamily: 'BeVietnamBold', fontSize: 16, color: p.text }}>Chọn tháng tra cứu</Text>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-            <Pressable accessibilityRole="button" accessibilityLabel="Năm trước" onPress={() => setYear(y => y - 1)} style={{ width: 36, height: 36, borderRadius: 6, borderWidth: 1, borderColor: p.line, alignItems: 'center', justifyContent: 'center' }}>
-              <AppIcon name="chevron-back" size={16} color={p.text} />
-            </Pressable>
-            <Text style={{ fontFamily: 'MonoBold', fontSize: 14, color: p.text, paddingHorizontal: 8 }}>{year}</Text>
-            <Pressable accessibilityRole="button" accessibilityLabel="Năm sau" onPress={() => setYear(y => y + 1)} style={{ width: 36, height: 36, borderRadius: 6, borderWidth: 1, borderColor: p.line, alignItems: 'center', justifyContent: 'center' }}>
-              <AppIcon name="chevron-forward" size={16} color={p.text} />
-            </Pressable>
-          </View>
-        </View>
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-          {Array.from({ length: 12 }, (_, i) => {
-            const selected = month === i + 1;
-            return (
-              <Pressable
-                key={i}
-                accessibilityRole="button"
-                accessibilityState={{ selected }}
-                onPress={() => setMonth(i + 1)}
-                style={{ width: '31.5%', height: 48, borderRadius: 6, borderWidth: 1, alignItems: 'center', justifyContent: 'center', borderColor: selected ? p.brand : p.line, backgroundColor: selected ? p.brand : p.card }}
-              >
-                <Text style={{ fontFamily: selected ? 'BeVietnamBold' : 'BeVietnam', fontSize: 13, color: selected ? p.onBrand : p.text }}>Tháng {i + 1}</Text>
-              </Pressable>
-            );
-          })}
-        </View>
+        <CalendarPanel value={month} precision="month" onChange={setMonth} />
         <View style={{ flexDirection: 'row', gap: 8 }}>
           <Button title="Đóng" secondary style={{ flex: 1 }} onPress={onClose} />
-          <Button title={`Xem lịch ${String(month).padStart(2, '0')}/${year}`} style={{ flex: 2 }} onPress={() => onApply(`${year}-${String(month).padStart(2, '0')}`)} />
+          <Button title={`Xem lịch ${month.split('-').reverse().join('/')}`} style={{ flex: 2 }} onPress={() => onApply(month)} />
         </View>
       </View>
     </Modal>
