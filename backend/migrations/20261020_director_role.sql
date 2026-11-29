@@ -36,7 +36,8 @@ INSERT INTO employees (
     current_address, department_id, position_id,
     education_level_id, join_date, employment_status
 ) VALUES (
-    'TZ-DIR', 'Nguyễn', 'Văn Giám Đốc',
+    -- first_name = Tên, last_name = Họ + đệm (full_name = last_name || ' ' || first_name)
+    'TZ-DIR', 'Giám Đốc', 'Nguyễn Văn',
     'MALE', '1980-01-01', '000000000001', '0909000001',
     'director@techzone.vn', 'director@techzone.vn',
     'Hà Nội',

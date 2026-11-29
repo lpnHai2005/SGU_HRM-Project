@@ -664,7 +664,7 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
       setFormError(addressError)
       return
     }
-    requestConfirm('add', `Xác nhận thêm nhân viên mới "${formData.first_name} ${formData.last_name}"?`)
+    requestConfirm('add', `Xác nhận thêm nhân viên mới "${formData.last_name} ${formData.first_name}"?`)
   }
 
   const handleSubmitEdit = () => {
@@ -712,7 +712,7 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
     const target = emp || selectedEmployee
     if (!target) return
     setSelectedEmployee(target)
-    requestConfirm('resign', `Xác nhận thôi việc cho nhân viên "${target.full_name || `${target.first_name} ${target.last_name}`}"? Hành động này sẽ chấm dứt hợp đồng hiện tại.`)
+    requestConfirm('resign', `Xác nhận thôi việc cho nhân viên "${target.full_name || `${target.last_name} ${target.first_name}`}"? Hành động này sẽ chấm dứt hợp đồng hiện tại.`)
   }
 
   const handleConfirm = () => {
@@ -880,8 +880,8 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
             <input
               type="text"
               className="form-input"
-              value={formData.first_name}
-              onChange={(e) => handleInputChange('first_name', e.target.value)}
+              value={formData.last_name}
+              onChange={(e) => handleInputChange('last_name', e.target.value)}
               placeholder="Nhập họ"
             />
           </div>
@@ -890,8 +890,8 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
             <input
               type="text"
               className="form-input"
-              value={formData.last_name}
-              onChange={(e) => handleInputChange('last_name', e.target.value)}
+              value={formData.first_name}
+              onChange={(e) => handleInputChange('first_name', e.target.value)}
               placeholder="Nhập tên"
             />
           </div>
@@ -1542,7 +1542,7 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
                             </div>
                             <div className="table-user-details">
                               <span className="table-user-name">
-                                {emp.full_name || `${emp.first_name} ${emp.last_name}`}
+                                {emp.full_name || `${emp.last_name} ${emp.first_name}`}
                               </span>
                               <span className="table-user-sub">
                                 {emp.gender === 'MALE' ? 'Nam' : emp.gender === 'FEMALE' ? 'Nữ' : '--'}
