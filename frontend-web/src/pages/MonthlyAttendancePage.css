@@ -2673,6 +2673,27 @@
   margin-top: 4px;
 }
 
+/* Deep-link highlighted attendance session row (jump from Payslip tooltip) */
+.att-detail-table tbody tr.session-row-highlighted {
+  background: rgba(37, 99, 235, 0.12) !important;
+  box-shadow: inset 4px 0 0 0 var(--primary-color, #2563eb);
+  animation: attSessionHighlightPulse 1.8s ease-out;
+}
+
+[data-theme="dark"] .att-detail-table tbody tr.session-row-highlighted {
+  background: rgba(56, 189, 248, 0.18) !important;
+  box-shadow: inset 4px 0 0 0 #38bdf8;
+}
+
+@keyframes attSessionHighlightPulse {
+  0% {
+    background: rgba(37, 99, 235, 0.28);
+  }
+  100% {
+    background: rgba(37, 99, 235, 0.12);
+  }
+}
+
 
 
 

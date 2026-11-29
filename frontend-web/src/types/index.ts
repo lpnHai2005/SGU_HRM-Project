@@ -1276,6 +1276,8 @@ export interface PayrollTimeSession {
   late_minutes: number;
   early_minutes: number;
   present_hours?: number | null;
+  in_shift_hours?: number | null;
+  outside_schedule_hours?: number;
   break_deducted_hours: number;
   grace_credit_hours: number;
   ot_paid_hours: number;

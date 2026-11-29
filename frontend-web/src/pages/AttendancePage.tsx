@@ -1,5 +1,6 @@
 import { MonthPicker } from '../components/common/MonthPicker'
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { Icons } from '../components/common/Icons'
 import { StatCard } from '../components/common/StatCard'
 import { EmptyState } from '../components/common/EmptyState'
@@ -15,11 +16,25 @@ export interface AttendancePageProps {
 }
 
 export function AttendancePage({ user, personal = false }: AttendancePageProps) {
-  // Period filter (YYYY-MM), default current month
+  const [searchParams] = useSearchParams()
+  const deepLinkPeriod = searchParams.get('period')
+  const deepLinkAttendanceId = searchParams.get('attendance_id')
+  const deepLinkWorkDate = searchParams.get('work_date')
+
+  // Period filter (YYYY-MM), default current month or query param
   const [selectedPeriod, setSelectedPeriod] = useState<string>(() => {
+    if (deepLinkPeriod && /^\d{4}-(0[1-9]|1[0-2])$/.test(deepLinkPeriod)) {
+      return deepLinkPeriod
+    }
     const now = new Date()
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
   })
+  const [highlightedAttendanceId, setHighlightedAttendanceId] = useState<number | null>(() => {
+    const parsed = deepLinkAttendanceId ? Number(deepLinkAttendanceId) : NaN
+    return Number.isFinite(parsed) ? parsed : null
+  })
+  const [highlightedWorkDate, setHighlightedWorkDate] = useState<string | null>(() => deepLinkWorkDate || null)
+  const tableContainerRef = useRef<HTMLDivElement>(null)
 
   // Tab: 'my_timesheet' (Bảng công cá nhân) | 'team_timesheet' (Bảng công toàn chi nhánh)
   const activeTab = !personal && user?.roles?.some((r: string) => ['ADMIN','DIRECTOR','HR_MANAGER','STORE_MANAGER'].includes(r)) ? 'team_timesheet' : 'my_timesheet'
@@ -66,8 +81,36 @@ export function AttendancePage({ user, personal = false }: AttendancePageProps) 
   }
 
   useEffect(() => {
+    if (deepLinkPeriod && /^\d{4}-(0[1-9]|1[0-2])$/.test(deepLinkPeriod) && deepLinkPeriod !== selectedPeriod) {
+      setSelectedPeriod(deepLinkPeriod)
+    }
+    const parsed = deepLinkAttendanceId ? Number(deepLinkAttendanceId) : NaN
+    setHighlightedAttendanceId(Number.isFinite(parsed) ? parsed : null)
+    setHighlightedWorkDate(deepLinkWorkDate || null)
+    if (deepLinkAttendanceId || deepLinkWorkDate) {
+      setStatusFilter('ALL')
+    }
+  }, [deepLinkPeriod, deepLinkAttendanceId, deepLinkWorkDate])
+
+  useEffect(() => {
     fetchTimesheetData()
   }, [selectedPeriod, personal])
+
+  useEffect(() => {
+    if (isLoading || (!highlightedAttendanceId && !highlightedWorkDate)) return
+    const timer = window.setTimeout(() => {
+      const container = tableContainerRef.current
+      if (!container) return
+      const selector = highlightedAttendanceId
+        ? `tr[data-attendance-id="${highlightedAttendanceId}"]`
+        : `tr[data-work-date="${highlightedWorkDate}"]`
+      const rowEl = container.querySelector<HTMLElement>(selector)
+      if (rowEl) {
+        rowEl.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      }
+    }, 80)
+    return () => window.clearTimeout(timer)
+  }, [isLoading, highlightedAttendanceId, highlightedWorkDate, attendanceHistory, teamAttendances])
 
   // Điều hướng tháng
   const handlePrevMonth = () => {
@@ -381,7 +424,7 @@ export function AttendancePage({ user, personal = false }: AttendancePageProps) 
         </div>
 
         {/* Data Table */}
-        <div className="table-container">
+        <div ref={tableContainerRef} className="table-container">
           <table className="data-table">
             <thead>
               <tr>
@@ -409,9 +452,18 @@ export function AttendancePage({ user, personal = false }: AttendancePageProps) 
                 const isLate = (att.late_minutes || 0) > 15
                 const isEarly = (att.early_minutes || 0) > 0
                 const isOT = (att.overtime_hours || 0) > 0
+                const workDateStr = att.work_date ? String(att.work_date).slice(0, 10) : ''
+                const isHighlighted =
+                  (highlightedAttendanceId != null && att.attendance_id === highlightedAttendanceId) ||
+                  (highlightedAttendanceId == null && Boolean(highlightedWorkDate) && workDateStr === highlightedWorkDate)
 
                 return (
-                  <tr key={att.attendance_id}>
+                  <tr
+                    key={att.attendance_id}
+                    data-attendance-id={att.attendance_id}
+                    data-work-date={workDateStr}
+                    className={isHighlighted ? 'attendance-row-highlighted' : undefined}
+                  >
                     {activeTab === 'team_timesheet' && (
                       <td>
                         <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>

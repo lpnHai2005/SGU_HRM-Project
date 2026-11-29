@@ -3344,6 +3344,8 @@ async def get_payroll_time_breakdown(
             "late_minutes": int(r["late_minutes"] or 0),
             "early_minutes": int(r["early_minutes"] or 0),
             "present_hours": r.get("raw_work_hours"),
+            "in_shift_hours": r.get("in_shift_hours"),
+            "outside_schedule_hours": r["outside_schedule_hours"],
             "break_deducted_hours": r["break_deducted_hours"],
             "grace_credit_hours": r["grace_credit_hours"],
             "ot_paid_hours": r["ot_paid_hours"],

@@ -1,5 +1,8 @@
 import { Icons } from './Icons'
 import React, { useState, useEffect, useRef } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { useAuth } from '../../contexts/AuthContext'
+import { canAccessPath } from '../../constants/navigation'
 import { formatCurrency, formatDate, formatTime } from '../../utils/formatters'
 import type { PayrollTimeBreakdown, PayrollTimeSession } from '../../types'
 
@@ -110,7 +113,7 @@ function formatHM(hours: number | null | undefined): string {
   return `${Math.floor(total / 60)}h${m ? String(m).padStart(2, '0') + '′' : ''}`
 }
 
-/** "Có mặt 8h33′ − nghỉ 60′ = 7h33′ → thiếu 27 phút so với ca 8h" */
+/** "Có mặt 8h17′ − ngoài khung ca 12 phút (không bù) − nghỉ giữa ca 1h = 7h05′ → thiếu 55 phút so với ca 8h" */
 function sessionFormula(s: PayrollTimeSession, hourlyPrice: number): string {
   if (s.is_excluded) return 'HR loại phiên này → không tính công'
   if (s.payroll_hold) return 'Đang tạm giữ chờ giải trình → chưa tính công'
@@ -119,12 +122,26 @@ function sessionFormula(s: PayrollTimeSession, hourlyPrice: number): string {
     const base = `Làm ngày Lễ${s.holiday_name ? ` (${s.holiday_name})` : ''}: không tính công thường; giờ ngoài ca tính qua OT 300% khi đã được duyệt`
     return s.ot_paid_hours > 0 ? `${base} (OT đã duyệt: ${formatHM(s.ot_paid_hours)})` : base
   }
+  const outsideHours = Number(s.outside_schedule_hours ?? s.over_cap_hours ?? 0)
+  const otPaidHours = Number(s.ot_paid_hours || 0)
+  const unpaidOutside = Math.max(0, Math.round((outsideHours - otPaidHours) * 100) / 100)
+
   let f = `Có mặt ${formatHM(s.present_hours)}`
+  if (unpaidOutside > 0) f += ` − ngoài khung ca ${formatHM(unpaidOutside)} (không bù)`
+  if (otPaidHours > 0) f += ` − OT đã duyệt ${formatHM(otPaidHours)} (tính riêng)`
   if (s.break_deducted_hours > 0) f += ` − nghỉ giữa ca ${formatHM(s.break_deducted_hours)}`
   if (s.grace_credit_hours > 0) f += ` + ân hạn ${formatHM(s.grace_credit_hours)}`
-  if (s.ot_paid_hours > 0) f += ` − OT đã duyệt ${formatHM(s.ot_paid_hours)} (trả riêng)`
-  f += ` = ${formatHM(s.payable_hours + s.over_cap_hours)}`
-  if (s.over_cap_hours > 0) f += ` → tính tối đa ${formatHM(s.shift_hours)}`
+
+  const inShiftNet =
+    s.in_shift_hours != null
+      ? Math.max(0, Math.round((Number(s.in_shift_hours) - Number(s.break_deducted_hours || 0)) * 100) / 100)
+      : null
+  if (inShiftNet != null && inShiftNet > s.payable_hours + 0.01) {
+    f += ` = ${formatHM(inShiftNet)} → trần ca ${formatHM(s.payable_hours)}`
+  } else {
+    f += ` = ${formatHM(s.payable_hours)}`
+  }
+
   return s.short_hours > 0
     ? `${f} → thiếu ${formatHM(s.short_hours)} (${s.short_hours}h) so với ca ${formatHM(s.shift_hours)}`
       + ` → ${s.short_hours}h × ${formatCurrency(hourlyPrice)}/h = -${formatCurrency(Math.round(s.short_hours * hourlyPrice))}`
@@ -140,8 +157,30 @@ export function ActualBaseSalaryHoverItem({
   lateRecords?: LateAttendanceRecord[]
   timeBreakdown?: PayrollTimeBreakdown | null
 }) {
+  const navigate = useNavigate()
+  const { user } = useAuth()
   const wrapRef = useRef<HTMLDivElement>(null)
   const [isPinned, setIsPinned] = useState(false)
+
+  const canOpenAttendanceManagement = canAccessPath('/attendance', user)
+  const canOpenPersonalAttendance = canAccessPath('/my-attendance', user)
+  const canJumpToAttendance = canOpenAttendanceManagement || canOpenPersonalAttendance
+  const jumpTargetLabel = canOpenAttendanceManagement ? 'Quản lý công' : 'Bảng công cá nhân'
+
+  const handleJumpToSession = (e: React.MouseEvent, session: PayrollTimeSession) => {
+    e.stopPropagation()
+    if (!canJumpToAttendance) return
+    const period = payroll?.salary_period || String(session.work_date || '').slice(0, 7)
+    const params = new URLSearchParams()
+    if (period) params.set('period', period)
+    if (session.attendance_id) params.set('attendance_id', String(session.attendance_id))
+    if (session.work_date) params.set('work_date', String(session.work_date).slice(0, 10))
+    if (canOpenAttendanceManagement && payroll?.employee_id) {
+      params.set('employee_id', String(payroll.employee_id))
+    }
+    setIsPinned(false)
+    navigate(`${canOpenAttendanceManagement ? '/attendance' : '/my-attendance'}?${params.toString()}`)
+  }
 
   useEffect(() => {
     if (!isPinned) return
@@ -273,19 +312,19 @@ export function ActualBaseSalaryHoverItem({
                 <div>• Giờ phải làm: ({stdDays} ngày chuẩn − {paidDays} ngày phép{holidayDays > 0 ? ` − ${holidayDays} ngày Lễ` : ''}) × {dailyHours}h = <strong>{formatHM(bd.required_hours)}</strong></div>
               )}
               {bd && (
-                <div>• Giờ được tính lương: <strong>{formatHM(bd.payable_hours)}</strong> (có mặt {formatHM(bd.present_hours)}; đã trừ nghỉ giữa ca, cộng phút trễ trong ân hạn, mỗi ca tính tối đa bằng giờ ca)</div>
+                <div>• Giờ được tính lương: <strong>{formatHM(bd.payable_hours)}</strong> (có mặt {formatHM(bd.present_hours)}; chỉ tính trong khung ca cố định, đã trừ nghỉ giữa ca và giờ ngoài ca)</div>
               )}
               <div>• Giờ thiếu: <strong>{formatHM(unworked)} ({unworked}h)</strong> × {formatCurrency(hourlyPrice)}/h = <strong>-{formatCurrency(timeDed)}</strong>, gồm:</div>
               <div style={{ paddingLeft: '12px' }}>– Ngày không đi làm ({totalMissingDays} ngày): {formatHM(missingHours)} ({missingHours}h) × {formatCurrency(hourlyPrice)}/h = <strong>-{formatCurrency(missingMoney)}</strong></div>
               <div style={{ paddingLeft: '12px' }}>– Thiếu giờ trong các ca có đi làm: {formatHM(inShiftShort)} ({inShiftShort}h) × {formatCurrency(hourlyPrice)}/h = <strong>-{formatCurrency(inShiftMoney)}</strong></div>
               <div>
                 • Đi trễ: {lateMinutes} phút ({lates.length} lần)
-                {graceLates > 0 && ` — ${graceLates} lần trong ân hạn ${grace}′ được bù, không trừ`}
+                {graceLates > 0 && ` — ${graceLates} lần trong ân hạn ${grace}′: miễn phạt, vẫn trừ giờ thiếu`}
                 {lates.length - graceLates > 0 && ` — ${lates.length - graceLates} lần quá ân hạn: trừ giờ + phạt riêng`}
               </div>
               <div>• Về sớm: {earlyMinutes} phút ({earlies.length} lần)</div>
               <div style={{ fontSize: '11px', fontStyle: 'italic' }}>
-                Tiền trừ tính theo giờ thiếu của từng ca, không theo tổng phút trễ/sớm: đến sớm hoặc ở lại muộn trong cùng ca được bù, phút trễ trong ân hạn được cộng lại.
+                Giờ tính lương chỉ tính phần nằm trong khung ca cố định: đến sớm hoặc ở lại muộn ngoài khung ca không bù cho đi trễ/về sớm; trễ trong ân hạn ≤ {grace}′ được miễn phạt nhưng vẫn trừ giờ thiếu.
               </div>
 
               {notable.length > 0 && (
@@ -296,20 +335,32 @@ export function ActualBaseSalaryHoverItem({
                   </div>
                   <div className="payslip-tooltip-late-list" style={{ maxHeight: '220px' }}>
                     {notable.map(s => (
-                      <div key={s.attendance_id} className="payslip-tooltip-late-row" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '2px' }}>
-                        <span className="payslip-tooltip-late-date">
-                          • <strong>{formatDate(s.work_date)}</strong> · {s.shift_name || 'Ca làm việc'}
-                          {s.scheduled_start && s.scheduled_end ? ` ${s.scheduled_start}–${s.scheduled_end}` : ''}
-                          {' '}· vào {formatTime(s.check_in_time)} – ra {formatTime(s.check_out_time)}
+                      <button
+                        key={s.attendance_id}
+                        type="button"
+                        className={`payslip-tooltip-late-row ${canJumpToAttendance ? 'payslip-tooltip-late-row-link' : ''}`}
+                        onClick={(e) => handleJumpToSession(e, s)}
+                        disabled={!canJumpToAttendance}
+                        title={canJumpToAttendance ? `Bấm để mở ca ngày ${formatDate(s.work_date)} bên ${jumpTargetLabel}` : undefined}
+                      >
+                        <span className="payslip-tooltip-late-top">
+                          <span className="payslip-tooltip-late-date">
+                            • <strong>{formatDate(s.work_date)}</strong> · {s.shift_name || 'Ca làm việc'}
+                            {s.scheduled_start && s.scheduled_end ? ` ${s.scheduled_start}–${s.scheduled_end}` : ''}
+                            {' '}· vào {formatTime(s.check_in_time)} – ra {formatTime(s.check_out_time)}
+                          </span>
+                          {canJumpToAttendance && (
+                            <span className="payslip-tooltip-late-jump">Xem ca ↗</span>
+                          )}
                         </span>
                         {s.late_minutes > 0 && (
                           <span>
-                            Đi trễ {s.late_minutes} phút {s.late_minutes <= grace ? `(trong ân hạn ${grace}′ → được bù, không trừ)` : `(quá ân hạn ${grace}′ → trừ giờ + phạt)`}
+                            Đi trễ {s.late_minutes} phút {s.late_minutes <= grace ? `(trong ân hạn ${grace}′ → miễn phạt, vẫn trừ giờ thiếu)` : `(quá ân hạn ${grace}′ → trừ giờ + phạt)`}
                           </span>
                         )}
                         {s.early_minutes > 0 && <span>Về sớm {s.early_minutes} phút</span>}
                         <span className="payslip-tooltip-late-val">{sessionFormula(s, hourlyPrice)}</span>
-                      </div>
+                      </button>
                     ))}
                   </div>
                   {sessions.length > notable.length && (

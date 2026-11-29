@@ -1,4 +1,5 @@
-import { useEffect, useState, useMemo } from 'react'
+import { useEffect, useState, useMemo, useRef } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import {
   Download,
   AlertTriangle,
@@ -51,7 +52,16 @@ function getValidLateDates(sessions: any[] = []): string[] {
 
 export function MonthlyAttendancePage({ user }: { user: any }) {
   const isAdmin = Boolean(user?.roles?.includes('ADMIN') || user?.role === 'ADMIN')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const deepLinkPeriod = searchParams.get('period')
+  const deepLinkEmployeeId = searchParams.get('employee_id')
+  const deepLinkAttendanceId = searchParams.get('attendance_id')
+  const deepLinkWorkDate = searchParams.get('work_date')
+
   const [period, setPeriod] = useState(() => {
+    if (deepLinkPeriod && /^\d{4}-(0[1-9]|1[0-2])$/.test(deepLinkPeriod)) {
+      return deepLinkPeriod
+    }
     const d = new Date()
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
   })
@@ -73,9 +83,18 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
 
   // Modals state
   const [selectedEmployeeForDetail, setSelectedEmployeeForDetail] = useState<any | null>(null)
+  const [highlightedAttendanceId, setHighlightedAttendanceId] = useState<number | null>(null)
+  const [highlightedWorkDate, setHighlightedWorkDate] = useState<string | null>(null)
+  const handledDeepLinkRef = useRef<string | null>(null)
   const [selectedEmployeeForPrint, setSelectedEmployeeForPrint] = useState<any | null>(null)
   const [selectedSession, setSelectedSession] = useState<any | null>(null)
   const [showAdminRawJson, setShowAdminRawJson] = useState(false)
+
+  useEffect(() => {
+    if (deepLinkPeriod && /^\d{4}-(0[1-9]|1[0-2])$/.test(deepLinkPeriod) && deepLinkPeriod !== period) {
+      setPeriod(deepLinkPeriod)
+    }
+  }, [deepLinkPeriod])
 
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
@@ -125,6 +144,21 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
               (e: any) => e.employee_id === selectedEmployeeForDetail.employee_id
             )
             if (updated) setSelectedEmployeeForDetail(updated)
+          }
+          if (deepLinkEmployeeId && (!deepLinkPeriod || deepLinkPeriod === period)) {
+            const deepKey = `${period}|${deepLinkEmployeeId}|${deepLinkAttendanceId || ''}|${deepLinkWorkDate || ''}`
+            if (handledDeepLinkRef.current !== deepKey) {
+              const target = freshEmployees.find(
+                (e: any) => String(e.employee_id) === String(deepLinkEmployeeId)
+              )
+              if (target) {
+                handledDeepLinkRef.current = deepKey
+                setSelectedEmployeeForDetail(target)
+                const parsedAttId = deepLinkAttendanceId ? Number(deepLinkAttendanceId) : NaN
+                setHighlightedAttendanceId(Number.isFinite(parsedAttId) ? parsedAttId : null)
+                setHighlightedWorkDate(deepLinkWorkDate || null)
+              }
+            }
           }
           setError('')
         }
@@ -937,7 +971,20 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
           isAdmin={isAdmin}
           isStoreManager={isStoreManager}
           currentUser={user}
-          onClose={() => setSelectedEmployeeForDetail(null)}
+          highlightAttendanceId={highlightedAttendanceId}
+          highlightWorkDate={highlightedWorkDate}
+          onClose={() => {
+            setSelectedEmployeeForDetail(null)
+            setHighlightedAttendanceId(null)
+            setHighlightedWorkDate(null)
+            if (deepLinkEmployeeId || deepLinkAttendanceId || deepLinkWorkDate) {
+              const next = new URLSearchParams(searchParams)
+              next.delete('employee_id')
+              next.delete('attendance_id')
+              next.delete('work_date')
+              setSearchParams(next, { replace: true })
+            }
+          }}
           onOpenPrint={() => {
             setSelectedEmployeeForPrint(selectedEmployeeForDetail)
           }}

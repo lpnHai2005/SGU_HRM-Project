@@ -143,6 +143,8 @@ interface EmployeeAttendanceDetailModalProps {
   isAdmin?: boolean
   isStoreManager?: boolean
   currentUser?: any
+  highlightAttendanceId?: number | null
+  highlightWorkDate?: string | null
   onClose: () => void
   onOpenPrint: () => void
   onViewRawSession: (session: AttendanceSession) => void
@@ -705,6 +707,7 @@ function AttendanceAuditHistoryModal({
 function AttendanceSessionTableRow({
   session,
   isFirstLateInDay,
+  isHighlighted = false,
   isAdmin,
   isStoreManager,
   onOpenResolve,
@@ -713,6 +716,7 @@ function AttendanceSessionTableRow({
 }: {
   session: AttendanceSession
   isFirstLateInDay: boolean
+  isHighlighted?: boolean
   isAdmin?: boolean
   isStoreManager?: boolean
   onOpenResolve: (s: AttendanceSession) => void
@@ -955,7 +959,13 @@ function AttendanceSessionTableRow({
   }
 
   return (
-    <tr className={!isValid ? 'session-row-flagged' : ''}>
+    <tr
+      data-attendance-id={session.attendance_id}
+      data-work-date={session.work_date ? String(session.work_date).slice(0, 10) : ''}
+      className={[!isValid ? 'session-row-flagged' : '', isHighlighted ? 'session-row-highlighted' : '']
+        .filter(Boolean)
+        .join(' ')}
+    >
       <td>
         <strong>{formatDate(session.work_date)}</strong>
       </td>
@@ -1179,6 +1189,8 @@ export function EmployeeAttendanceDetailModal({
   isAdmin,
   isStoreManager,
   currentUser,
+  highlightAttendanceId = null,
+  highlightWorkDate = null,
   onClose,
   onOpenPrint,
   onViewRawSession,
@@ -1192,6 +1204,28 @@ export function EmployeeAttendanceDetailModal({
 
   const [activeTab, setActiveTab] = useState<TabType>('ALL')
   const [sessions, setSessions] = useState<AttendanceSession[]>(employee.sessions || [])
+  const modalBodyRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    setSessions(employee.sessions || [])
+  }, [employee.employee_id, employee.sessions])
+
+  useEffect(() => {
+    if (!highlightAttendanceId && !highlightWorkDate) return
+    setActiveTab('ALL')
+    const timer = window.setTimeout(() => {
+      const container = modalBodyRef.current
+      if (!container) return
+      const selector = highlightAttendanceId
+        ? `tr[data-attendance-id="${highlightAttendanceId}"]`
+        : `tr[data-work-date="${highlightWorkDate}"]`
+      const rowEl = container.querySelector<HTMLElement>(selector)
+      if (rowEl) {
+        rowEl.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      }
+    }, 80)
+    return () => window.clearTimeout(timer)
+  }, [highlightAttendanceId, highlightWorkDate, employee.employee_id])
 
   // HR Resolution Dialog state
   const [resolvingSession, setResolvingSession] = useState<AttendanceSession | null>(null)
@@ -1446,7 +1480,7 @@ export function EmployeeAttendanceDetailModal({
         </div>
 
         {/* Modal Body */}
-        <div className="att-detail-modal-body">
+        <div ref={modalBodyRef} className="att-detail-modal-body">
           {/* Dải 4 Thẻ Summary của riêng nhân sự */}
           <div className="att-employee-kpi-grid">
             {/* KPI 1: Đi trễ quá hạn (>15p) & Tiền phạt */}
@@ -1619,11 +1653,16 @@ export function EmployeeAttendanceDetailModal({
                       }
                     }
 
+                    const isHighlighted =
+                      (highlightAttendanceId != null && s.attendance_id === highlightAttendanceId) ||
+                      (highlightAttendanceId == null && Boolean(highlightWorkDate) && workDateStr === highlightWorkDate)
+
                     return (
                       <AttendanceSessionTableRow
                         key={s.attendance_id}
                         session={s}
                         isFirstLateInDay={isFirstLate}
+                        isHighlighted={isHighlighted}
                         isAdmin={isAdmin}
                         isStoreManager={cannotResolve}
                         onOpenResolve={handleOpenResolve}
