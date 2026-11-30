@@ -141,6 +141,12 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
               penalty: data.late_penalty_amount,
             })
           }
+          setSelectedEmployeeForDetail((prev: any) =>
+            prev ? freshEmployees.find((e: any) => e.employee_id === prev.employee_id) || prev : null
+          )
+          setSelectedEmployeeForPrint((prev: any) =>
+            prev ? freshEmployees.find((e: any) => e.employee_id === prev.employee_id) || prev : null
+          )
           if (deepLinkEmployeeId && (!deepLinkPeriod || deepLinkPeriod === period)) {
             const deepKey = `${period}|${deepLinkEmployeeId}|${deepLinkAttendanceId || ''}|${deepLinkWorkDate || ''}`
             if (handledDeepLinkRef.current !== deepKey) {
@@ -1050,6 +1056,8 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
           employee={selectedEmployeeForPrint}
           period={period}
           standardWorkingDays={standardWorkingDays}
+          lateToleranceMinutes={policySettings.tolerance}
+          latePenaltyAmount={policySettings.penalty}
           onClose={() => setSelectedEmployeeForPrint(null)}
         />
       )}

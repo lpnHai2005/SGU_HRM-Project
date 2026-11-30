@@ -16,6 +16,8 @@ interface EmployeeAttendancePrintModalProps {
   employee: any
   period: string
   standardWorkingDays?: number
+  lateToleranceMinutes?: number
+  latePenaltyAmount?: number
   onClose: () => void
 }
 
@@ -34,10 +36,16 @@ export function EmployeeAttendancePrintModal({
   employee,
   period,
   standardWorkingDays,
+  lateToleranceMinutes,
+  latePenaltyAmount,
   onClose,
 }: EmployeeAttendancePrintModalProps) {
   const [checksum, setChecksum] = useState<string>('COMPUTING...')
   const company = useCompanyProfile()
+
+  const appliedStandardDays = standardWorkingDays ?? employee.standard_working_days ?? 26
+  const toleranceMinutes = lateToleranceMinutes ?? 15
+  const penaltyPerViolation = latePenaltyAmount ?? 50000
 
   const isReconciled =
     (employee.needs_review_session_count || 0) === 0 &&
@@ -46,6 +54,12 @@ export function EmployeeAttendancePrintModal({
 
   // Phân loại phiên: Phiên hợp lệ (Bảng II) vs Phiên bất thường (Bảng III) vs Phiên loại trừ (Bảng IV) vs Nghỉ phép (Bảng V)
   const sessions = employee.sessions || []
+
+  const getPayableHours = (session: any): number | null => {
+    if (session.payable_hours == null) return null
+    const n = Number(session.payable_hours)
+    return Number.isFinite(n) ? Math.max(0, n) : null
+  }
 
   const getReviewDecision = (session: any) =>
     String(
@@ -68,14 +82,8 @@ export function EmployeeAttendancePrintModal({
       Boolean(session.notes?.includes('Đơn nghỉ phép'))
     )
   const isOpenSession = (session: any) =>
-    Boolean(session.check_in_time) &&
-    !session.check_out_time &&
-    (session.session_quality_status === 'OPEN_SESSION' ||
-      session.session_quality_status === 'OVERDUE_OPEN_SESSION' ||
-      session.is_overdue_open_session)
+    Boolean(session.check_in_time) && !session.check_out_time
 
-  const isConfirmedWorkDecision = (session: any) =>
-    ['CONFIRMED_RAW_WORK', 'CONFIRMED_LATE', 'SHIFT_REASSIGNED'].includes(getReviewDecision(session))
   const isConfirmedAsRawWork = (session: any) =>
     getReviewDecision(session) === 'CONFIRMED_RAW_WORK'
 
@@ -90,46 +98,43 @@ export function EmployeeAttendancePrintModal({
       (isHeldSession(s) || isOpenSession(s))
   )
 
-  // Phiên làm việc thực tế hợp lệ: có check-in, không bị loại trừ, không bị hold, không phải phiên mở chưa checkout
+  // Phiên làm việc thực tế hợp lệ: đã đóng (check-in & check-out), không bị loại trừ, không bị hold, không phải dòng nghỉ phép
   const regularSessions = sessions.filter(
     (s: any) =>
       Boolean(s.check_in_time) &&
+      Boolean(s.check_out_time) &&
       !isExcludedSession(s) &&
       !isHeldSession(s) &&
-      !isOpenSession(s) &&
       !isLeaveSession(s)
   )
 
+  // Đồng bộ quy tắc summarize_work_sessions & EmployeeAttendanceDetailModal:
+  // chỉ đếm ngày có giờ công hợp lệ trong ca > 0
   const actualWorkDates = new Set(
     regularSessions
+      .filter((session: any) => (getPayableHours(session) ?? 0) > 0)
       .map((session: any) => String(session.work_date || '').slice(0, 10))
       .filter(Boolean)
   )
   const actualWorkingDays = Array.isArray(employee.sessions)
     ? actualWorkDates.size
     : (employee.working_days ?? 0)
-  const validLogDates = new Set(
-    regularSessions
-      .filter((session: any) => session.check_in_time)
-      .map((session: any) => String(session.work_date || '').slice(0, 10))
-      .filter(Boolean)
-  )
-  const workDatesOutsideValidLog = [...actualWorkDates].filter(date => !validLogDates.has(date))
 
   // Theo dõi ngày công cho cột "Tính ngày trễ" (1 ngày nhiều phiên chỉ +1 ngày)
   const seenLateDates = new Set<string>()
 
-  const totalLatePenalty = employee.late_penalty_amount ?? (employee.late_session_count ?? 0) * 50000
+  const totalLatePenalty =
+    employee.late_penalty_amount ?? (employee.late_session_count ?? 0) * penaltyPerViolation
 
-  const totalWorkHours = regularSessions.reduce((sum: number, s: any) => {
-    const hrs =
-      s.actual_work_hours != null
-        ? Number(s.actual_work_hours)
-        : s.raw_duration_minutes
-        ? s.raw_duration_minutes / 60
-        : 0
-    return sum + (Number.isFinite(hrs) ? Math.max(0, hrs) : 0)
+  const hasCompletePayableHours = regularSessions.every((s: any) => getPayableHours(s) !== null)
+  const totalPayableHours = regularSessions.reduce((sum: number, s: any) => {
+    return sum + (getPayableHours(s) ?? 0)
   }, 0)
+  const summaryPayableHours =
+    Array.isArray(employee.sessions) && hasCompletePayableHours
+      ? totalPayableHours
+      : Number(employee.actual_work_hours ?? 0)
+
   const totalPrintLateMinutes = regularSessions.reduce(
     (sum: number, s: any) => sum + (s.is_valid_late ? Number(s.late_minutes || 0) : 0),
     0
@@ -151,7 +156,7 @@ export function EmployeeAttendancePrintModal({
       employee.employee_code || `NV${employee.employee_id}`,
       period,
       (employee.scheduled_hours ?? 0).toFixed(2),
-      (employee.actual_work_hours ?? 0).toFixed(2),
+      summaryPayableHours.toFixed(2),
       employee.late_day_count ?? 0,
       employee.late_session_count ?? 0,
       employee.verified_late_minutes ?? 0,
@@ -178,7 +183,7 @@ export function EmployeeAttendancePrintModal({
     } else {
       setChecksum(`TZ-${employee.employee_id}-${period.replace('-', '')}-SECURE`)
     }
-  }, [employee, period, totalLatePenalty])
+  }, [employee, period, totalLatePenalty, summaryPayableHours, actualWorkingDays])
 
   // ESC để đóng modal
   useEffect(() => {
@@ -288,7 +293,7 @@ export function EmployeeAttendancePrintModal({
         <div className="print-title-section">
           <h1 className="print-timesheet-title">BẢNG XÁC NHẬN CHẤM CÔNG VÀ GIỜ LÀM VIỆC</h1>
           <div className="print-timesheet-subtitle">
-            Kỳ đối soát: Tháng {monthStr} năm {yearStr} · Quy định: Chuẩn 26 ngày công · Ân hạn trễ: 15 phút (0đ) · Phạt trễ quá hạn: 50.000 ₫/lần
+            Kỳ đối soát: Tháng {monthStr} năm {yearStr} · Quy định: Chuẩn {appliedStandardDays} ngày công · Ân hạn trễ: {toleranceMinutes} phút (0đ) · Phạt trễ quá hạn: {formatCurrency(penaltyPerViolation)}/lần
           </div>
         </div>
 
@@ -317,9 +322,12 @@ export function EmployeeAttendancePrintModal({
           <div className="print-kpi-title">I. TỔNG HỢP CÔNG &amp; THỜI GIAN LÀM VIỆC TRONG THÁNG (CHUẨN HOÁ HR)</div>
           <div className="print-kpi-grid">
             <div className="print-kpi-cell">
-              <div className="print-kpi-lbl">Ngày công thực tế</div>
+              <div className="print-kpi-lbl">Giờ công trong ca / Phân ca</div>
               <div className="print-kpi-val">
-                {actualWorkingDays} / {standardWorkingDays ?? employee.standard_working_days ?? 26} ngày
+                {hasCompletePayableHours ? `${summaryPayableHours.toFixed(2)}h` : '—'} / {Number(employee.scheduled_hours ?? 0).toFixed(2)}h
+              </div>
+              <div className="print-kpi-sub">
+                {actualWorkingDays} / {appliedStandardDays} ngày công thực tế
               </div>
             </div>
             <div className="print-kpi-cell">
@@ -333,15 +341,22 @@ export function EmployeeAttendancePrintModal({
             <div className="print-kpi-cell">
               <div className="print-kpi-lbl">OT đối soát hợp lệ (VERIFIED)</div>
               <div className="print-kpi-val highlight-ot">
-                {(employee.verified_ot_hours ?? 0).toFixed(2)} giờ
+                {employee.verified_ot_source_available === false || employee.verified_ot_hours == null
+                  ? '—'
+                  : `${Number(employee.verified_ot_hours).toFixed(2)} giờ`}
               </div>
             </div>
 
             <div className="print-kpi-cell">
-              <div className="print-kpi-lbl">Số ngày đi trễ (&gt;15p)</div>
+              <div className="print-kpi-lbl">Số ngày đi trễ (&gt;{toleranceMinutes}p)</div>
               <div className={`print-kpi-val ${(employee.late_day_count ?? 0) > 0 ? 'highlight-alert' : ''}`}>
                 {employee.late_day_count ?? 0} ngày ({employee.late_session_count ?? 0} lần phạt)
               </div>
+              {(employee.grace_late_session_count ?? 0) > 0 && (
+                <div className="print-kpi-sub">
+                  Ân hạn ≤{toleranceMinutes}p: {employee.grace_late_session_count} lần ({employee.grace_late_minutes ?? 0}p · 0₫)
+                </div>
+              )}
             </div>
             <div className="print-kpi-cell">
               <div className="print-kpi-lbl">Tổng phút trễ &amp; Tiền phạt</div>
@@ -354,6 +369,9 @@ export function EmployeeAttendancePrintModal({
               <div className={`print-kpi-val ${(employee.early_day_count ?? 0) > 0 ? 'highlight-late' : ''}`}>
                 {employee.early_day_count ?? 0} ngày ({employee.verified_early_minutes ?? 0}p)
               </div>
+              {(employee.early_session_count ?? 0) > 0 && (
+                <div className="print-kpi-sub">{employee.early_session_count} lần về sớm</div>
+              )}
             </div>
             <div className="print-kpi-cell">
               <div className="print-kpi-lbl">Phiên bất thường cần rà soát</div>
@@ -371,10 +389,7 @@ export function EmployeeAttendancePrintModal({
           </span>
         </div>
         <div style={{ margin: '-3px 0 6px', color: '#475569', fontSize: '9px', lineHeight: 1.4 }}>
-          Số phiên đếm từng bản ghi quẹt thẻ làm việc thực tế; ngày công thực tế đếm ngày duy nhất có check-in và chưa bị loại trừ/giữ xử lý.
-          {workDatesOutsideValidLog.length > 0 && (
-            <> Có {workDatesOutsideValidLog.length} ngày công có check-in chưa nằm trong nhật ký phiên hợp lệ; xem phiên bất thường tại Mục III.</>
-          )}
+          Số phiên đếm từng bản ghi chấm công hợp lệ đã đóng; giờ công tính phần thời gian làm việc hợp lệ nằm trong khung ca cố định (đã trừ nghỉ giữa ca và giới hạn theo định mức ca); ngày công thực tế đếm ngày duy nhất có giờ công &gt; 0h.
         </div>
         <table className="print-table">
           <thead>
@@ -385,9 +400,9 @@ export function EmployeeAttendancePrintModal({
               <th style={{ width: '90px' }}>Khung giờ ca</th>
               <th style={{ width: '65px' }}>Check-in</th>
               <th style={{ width: '65px' }}>Check-out</th>
-              <th style={{ width: '60px' }}>Giờ làm</th>
-              <th style={{ width: '60px' }}>Trễ (p)</th>
-              <th style={{ width: '60px' }}>Sớm (p)</th>
+              <th style={{ width: '64px' }}>Giờ công</th>
+              <th style={{ width: '58px' }}>Trễ (p)</th>
+              <th style={{ width: '58px' }}>Sớm (p)</th>
               <th style={{ width: '85px' }}>OT / Ngoài ca*</th>
               <th style={{ width: '125px' }}>Tính ngày trễ &amp; Phạt</th>
             </tr>
@@ -401,9 +416,14 @@ export function EmployeeAttendancePrintModal({
                   : s.attendance_context?.actual?.start_time
                   ? `${s.attendance_context.actual.start_time.slice(0, 5)} - ${s.attendance_context.actual.end_time?.slice(0, 5) || '—'}`
                   : '—'
+                const shiftLabel =
+                  getReviewDecision(s) === 'SHIFT_REASSIGNED'
+                    ? s.shift_name || s.attendance_context?.actual?.shift_name || 'Ca làm việc'
+                    : s.attendance_context?.actual?.shift_name || s.shift_name || 'Ca làm việc'
 
                 let lateDayText = <span style={{ color: '#94a3b8' }}>—</span>
                 const rawWorkConfirmed = isConfirmedAsRawWork(s)
+                const penaltyShortLabel = `${Math.round(penaltyPerViolation / 1000)}k`
                 if (rawWorkConfirmed) {
                   lateDayText = (
                     <span title="HR xác nhận công thực tế, chưa kết luận vi phạm trễ hoặc tiền phạt">
@@ -413,30 +433,31 @@ export function EmployeeAttendancePrintModal({
                 } else if (s.is_valid_late) {
                   if (!seenLateDates.has(workDateStr)) {
                     seenLateDates.add(workDateStr)
-                    lateDayText = <span className="tag-print-late-day">+1 ngày trễ (50k)</span>
+                    lateDayText = <span className="tag-print-late-day">+1 ngày trễ ({penaltyShortLabel})</span>
                   } else {
-                    lateDayText = <span className="tag-print-late-sub">Trễ ca 2 (0d, 50k)</span>
+                    lateDayText = <span className="tag-print-late-sub">Trễ ca 2 (0d, {penaltyShortLabel})</span>
                   }
-                } else if ((s.late_minutes ?? 0) > 0 && (s.late_minutes ?? 0) <= 15) {
-                  lateDayText = <span style={{ color: '#059669', fontSize: '9px' }}>≤15p (Miễn phạt)</span>
+                } else if ((s.late_minutes ?? 0) > 0 && (s.late_minutes ?? 0) <= toleranceMinutes) {
+                  lateDayText = <span style={{ color: '#059669', fontSize: '9px' }}>≤{toleranceMinutes}p (Miễn phạt)</span>
                 }
 
                 const outsideValue = Number(s.outside_schedule_hours ?? s.overtime_hours ?? 0)
                 const outsideH = Number.isFinite(outsideValue) ? outsideValue.toFixed(2) : '—'
                 const lateMinutes = Number(s.late_minutes ?? 0)
                 const earlyMinutes = Number(s.early_minutes ?? 0)
-                const actualHours = s.actual_work_hours == null ? null : Number(s.actual_work_hours)
+                const payableHours = getPayableHours(s)
+                const verifiedOtValue = Number(s.verified_ot_hours ?? 0)
 
                 return (
                   <tr key={s.attendance_id}>
                     <td className="text-center">{formatDate(s.work_date)}</td>
                     <td className="text-center">{getDayOfWeek(s.work_date)}</td>
-                    <td className="text-left">{s.shift_name || s.attendance_context?.actual?.shift_name || 'Ca làm việc'}</td>
+                    <td className="text-left">{shiftLabel}</td>
                     <td className="text-center">{scheduledTime}</td>
                     <td className="text-center">{formatTime(s.check_in_time)}</td>
                     <td className="text-center">{s.check_out_time ? formatTime(s.check_out_time) : '—'}</td>
                     <td className="text-center">
-                      <strong>{actualHours !== null && Number.isFinite(actualHours) ? `${actualHours}h` : '—'}</strong>
+                      <strong>{payableHours !== null ? `${payableHours.toFixed(2)}h` : 'Chưa tính'}</strong>
                     </td>
                     <td className="text-center">
                       {rawWorkConfirmed && lateMinutes > 0 ? (
@@ -445,7 +466,7 @@ export function EmployeeAttendancePrintModal({
                         </span>
                       ) : s.is_valid_late ? (
                         <strong style={{ color: '#b91c1c' }}>{lateMinutes}</strong>
-                      ) : lateMinutes > 0 && lateMinutes <= 15 ? (
+                      ) : lateMinutes > 0 && lateMinutes <= toleranceMinutes ? (
                         <span style={{ color: '#059669' }}>{lateMinutes}</span>
                       ) : (
                         rawWorkConfirmed ? '—' : '0'
@@ -465,14 +486,14 @@ export function EmployeeAttendancePrintModal({
                       )}
                     </td>
                     <td className="text-center">
-                      {s.has_verified_ot && s.verified_ot_hours > 0 ? (
+                      {s.has_verified_ot && verifiedOtValue > 0 ? (
                         <div>
                           <span style={{ color: '#059669', fontWeight: 700 }} title={`Đơn OT #${s.ot_request_id} đã duyệt & đối soát`}>
-                            ✓ {s.verified_ot_hours}h
+                            ✓ {verifiedOtValue.toFixed(2)}h
                           </span>
-                          {Number(outsideH) > s.verified_ot_hours && (
+                          {Number(outsideH) > verifiedOtValue && (
                             <div style={{ fontSize: '9px', color: '#64748b' }}>
-                              (+{(Number(outsideH) - s.verified_ot_hours).toFixed(2)}h thô)
+                              (+{(Number(outsideH) - verifiedOtValue).toFixed(2)}h thô)
                             </div>
                           )}
                         </div>
@@ -497,10 +518,10 @@ export function EmployeeAttendancePrintModal({
           <tfoot>
             <tr className="print-table-total-row">
               <td colSpan={6} style={{ textAlign: 'right', paddingRight: '8px', fontWeight: 700 }}>
-                TỔNG CỘNG:
+                TỔNG GIỜ CÔNG:
               </td>
               <td className="text-center" style={{ fontWeight: 700 }}>
-                {totalWorkHours.toFixed(1)}h
+                {hasCompletePayableHours ? `${totalPayableHours.toFixed(2)}h` : '—'}
               </td>
               <td
                 className="text-center"
@@ -518,7 +539,7 @@ export function EmployeeAttendancePrintModal({
                 className="text-center"
                 style={{ fontWeight: 700, color: totalPrintOtHours > 0 ? '#059669' : '#64748b' }}
               >
-                {totalPrintOtHours > 0 ? `${totalPrintOtHours.toFixed(1)}h` : '0h'}
+                {totalPrintOtHours > 0 ? `${totalPrintOtHours.toFixed(2)}h` : '0h'}
               </td>
               <td className="text-center" style={{ fontWeight: 700 }}>
                 {totalLatePenalty > 0 ? formatCurrency(totalLatePenalty) : '0₫'}
@@ -540,7 +561,7 @@ export function EmployeeAttendancePrintModal({
               <th>Ca gán ban đầu</th>
               <th style={{ width: '70px' }}>Vào thực tế</th>
               <th style={{ width: '70px' }}>Ra thực tế</th>
-              <th style={{ width: '85px' }}>Thời lượng</th>
+              <th style={{ width: '90px' }}>Giờ công / Có mặt</th>
               <th style={{ width: '75px' }}>Trễ thô (p)</th>
               <th style={{ width: '75px' }}>Sớm thô (p)</th>
               <th style={{ width: '130px' }}>Cờ cảnh báo (Flags)</th>
@@ -549,32 +570,40 @@ export function EmployeeAttendancePrintModal({
           </thead>
           <tbody>
             {anomalySessions.length > 0 ? (
-              anomalySessions.map((s: any) => (
-                <tr key={s.attendance_id}>
-                  <td className="text-center"><strong>{formatDate(s.work_date)}</strong></td>
-                  <td className="text-left">{s.shift_name || s.attendance_context?.actual?.shift_name || 'Ca sáng bán lẻ'}</td>
-                  <td className="text-center">{formatTime(s.check_in_time)}</td>
-                  <td className="text-center">{s.check_out_time ? formatTime(s.check_out_time) : 'Chưa ra'}</td>
-                  <td className="text-center">{s.actual_work_hours !== undefined && s.actual_work_hours !== null ? `${Number(s.actual_work_hours).toFixed(1)}h công` : formatDurationMinutes(s.raw_duration_minutes)}</td>
-                  <td className="text-center" style={{ color: '#b91c1c' }}><strong>{s.late_minutes ?? 0}p</strong></td>
-                  <td className="text-center" style={{ color: '#c2410c' }}>{s.early_minutes ?? 0}p</td>
-                  <td className="text-center">
-                    <span style={{ fontSize: '9px', fontWeight: 600, color: '#92400e' }}>
-                      {s.quality_flags?.map((f: string) => formatQualityFlag(f)).join(', ') ||
-                        formatQualityStatus(s.session_quality_status)}
-                    </span>
-                  </td>
-                  <td className="text-left" style={{ fontSize: '10px', color: '#475569' }}>
-                    {isHeldSession(s)
-                      ? (s.hr_review?.reason ? `Chờ giải trình: ${s.hr_review.reason}` : 'Phiên đang tạm giữ (HOLD) chờ HR và nhân viên giải trình.')
-                      : s.session_quality_status === 'OPEN_SESSION' || !s.check_out_time
-                      ? 'Phiên chưa check-out, chờ nhân sự giải trình thời gian ra thực tế.'
-                      : s.session_quality_status === 'SHORT_SESSION'
-                      ? 'Phiên kiểm thử ngắn ≤15p, lệch giờ ca. Chờ HR đối soát.'
-                      : 'Thời lượng hoặc độ lệch vượt ngưỡng (>240p), chờ HR đối soát.'}
-                  </td>
-                </tr>
-              ))
+              anomalySessions.map((s: any) => {
+                const anomalyPayable = getPayableHours(s)
+                return (
+                  <tr key={s.attendance_id}>
+                    <td className="text-center"><strong>{formatDate(s.work_date)}</strong></td>
+                    <td className="text-left">{s.attendance_context?.actual?.shift_name || s.shift_name || 'Ca làm việc'}</td>
+                    <td className="text-center">{formatTime(s.check_in_time)}</td>
+                    <td className="text-center">{s.check_out_time ? formatTime(s.check_out_time) : 'Chưa ra'}</td>
+                    <td className="text-center">
+                      <div><strong>{anomalyPayable !== null ? `${anomalyPayable.toFixed(2)}h công` : 'Chưa tính'}</strong></div>
+                      <div style={{ fontSize: '9px', color: '#64748b' }}>
+                        {s.raw_duration_minutes ? `Có mặt: ${formatDurationMinutes(s.raw_duration_minutes)}` : 'Chưa checkout'}
+                      </div>
+                    </td>
+                    <td className="text-center" style={{ color: '#b91c1c' }}><strong>{s.late_minutes ?? 0}p</strong></td>
+                    <td className="text-center" style={{ color: '#c2410c' }}>{s.early_minutes ?? 0}p</td>
+                    <td className="text-center">
+                      <span style={{ fontSize: '9px', fontWeight: 600, color: '#92400e' }}>
+                        {s.quality_flags?.map((f: string) => formatQualityFlag(f)).join(', ') ||
+                          formatQualityStatus(s.session_quality_status)}
+                      </span>
+                    </td>
+                    <td className="text-left" style={{ fontSize: '10px', color: '#475569' }}>
+                      {isHeldSession(s)
+                        ? (s.hr_review?.reason ? `Chờ giải trình: ${s.hr_review.reason}` : 'Phiên đang tạm giữ (HOLD) chờ HR và nhân viên giải trình.')
+                        : s.session_quality_status === 'OPEN_SESSION' || !s.check_out_time
+                        ? 'Phiên chưa check-out, chờ nhân sự giải trình thời gian ra thực tế.'
+                        : s.session_quality_status === 'SHORT_SESSION'
+                        ? 'Phiên kiểm thử ngắn ≤15p, lệch giờ ca. Chờ HR đối soát.'
+                        : 'Thời lượng hoặc độ lệch vượt ngưỡng (>240p), chờ HR đối soát.'}
+                    </td>
+                  </tr>
+                )
+              })
             ) : (
               <tr>
                 <td colSpan={9} className="text-center" style={{ padding: '8px', color: '#059669' }}>
@@ -676,17 +705,19 @@ export function EmployeeAttendancePrintModal({
         <div className="print-footnote">
           <strong>Ghi chú bắt buộc:</strong>
           <br />
+          - <strong>Giờ công trong ca:</strong> Tính phần thời gian làm việc hợp lệ nằm trong khung ca cố định (đã trừ giờ nghỉ giữa ca theo cấu hình và giới hạn tối đa theo định mức giờ ca); thời gian trước hoặc sau khung ca không cộng bù vào giờ công thường.
+          <br />
           - (*) <strong>OT / Ngoài ca:</strong> Ký hiệu (✓) thể hiện giờ OT đã có đơn duyệt và mã đối soát hợp lệ liên kết schema (VERIFIED). Giờ ngoài ca không có ký hiệu (✓) là giờ làm thực tế ngoài ca chưa duyệt đơn OT. Chỉ số{' '}
           <strong>OT đối soát (VERIFIED)</strong> trên Khung tổng hợp là căn cứ tính phụ cấp/lương làm thêm giờ sau khi
           được HR phê duyệt theo quy trình đối soát OT.
           <br />
-          - <strong>Xác nhận công loại trừ thô:</strong> HR xác nhận giờ công thực tế, không đồng nghĩa xác nhận trễ/sớm hợp lệ hoặc đơn OT được duyệt.
+          - <strong>Xác nhận công loại trừ thô:</strong> HR xác nhận giờ công thực tế trong khung ca, không đồng nghĩa xác nhận trễ/sớm hợp lệ hoặc đơn OT được duyệt.
           Số phút có dấu (*) ở phiên này là số đo thô, không phải kết luận vi phạm.
           <br />
           - <strong>Phiên đã loại trừ:</strong> Không được tính vào nhật ký phiên hợp lệ và ngày công thực tế; được lưu dấu vết tại Phụ lục IV.
           <br />
-          - <strong>Chính sách ân hạn &amp; Xử lý vi phạm:</strong> Thời gian trễ cho phép tối đa 15 phút đầu ca (không trừ tiền).
-          Mỗi lần trễ vượt quá 15 phút bị phạt 50.000 ₫/lần theo quy chế công ty TechZone.
+          - <strong>Chính sách ân hạn &amp; Xử lý vi phạm:</strong> Thời gian trễ cho phép tối đa {toleranceMinutes} phút đầu ca (không trừ tiền).
+          Mỗi lần trễ vượt quá {toleranceMinutes} phút bị phạt {formatCurrency(penaltyPerViolation)}/lần theo quy chế công ty TechZone.
           <br />
           - <strong>Cam kết xác nhận:</strong> Người lao động có trách nhiệm kiểm tra toàn bộ mốc thời gian và phản hồi cho HR
           trong vòng 48 giờ kể từ ngày ban hành. Sau thời hạn này, bảng công được coi là chính thức chốt để lập phiếu lương.

@@ -262,6 +262,14 @@
   color: #0f172a;
 }
 
+.print-kpi-sub {
+  font-size: 9.5px;
+  color: #475569;
+  margin-top: 2px;
+  font-weight: 500;
+  line-height: 1.25;
+}
+
 .print-kpi-val.highlight-ot {
   color: #059669;
 }
