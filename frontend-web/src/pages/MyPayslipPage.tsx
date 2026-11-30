@@ -1,7 +1,8 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { createPortal } from 'react-dom'
-import { useSearchParams } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Icons } from '../components/common/Icons'
+import { canAccessPath } from '../constants/navigation'
 import { useCompanyProfile } from '../hooks/useCompanyProfile'
 import { StatCard } from '../components/common/StatCard'
 import { ContractAmendments } from '../components/ContractAmendments'
@@ -111,6 +112,7 @@ function parsePrintDate(dateStr?: string) {
 }
 
 export function MyPayslipPage({ user, employeeId, initialTab = 'monthly' }: MyPayslipPageProps) {
+  const navigate = useNavigate()
   const company = useCompanyProfile()
   const [searchParams, setSearchParams] = useSearchParams()
   const tabParam = searchParams.get('tab') as 'monthly' | 'annual' | 'contracts' | null
@@ -869,10 +871,92 @@ export function MyPayslipPage({ user, employeeId, initialTab = 'monthly' }: MyPa
                       <div style={{ display: 'flex', gap: '10px 16px', flexWrap: 'wrap' }}>
                         <div>Lương hợp đồng: <strong style={{ color: "var(--color-primary, #2563eb)" }}>{formatCurrency(displayPayroll.contract_salary)}</strong></div>
                         <div>Công chuẩn: <strong>{displayPayroll.standard_working_days ?? 26}</strong> ngày</div>
-                        <div>Công thực tế: <strong style={{ color: 'var(--status-success)' }}>{displayPayroll.actual_working_days ?? 0}</strong> ngày</div>
-                        <div>Phép có lương: <strong>{displayPayroll.paid_leave_days ?? 0}</strong> ngày</div>
-                        <div>Nghỉ Lễ/Tết có lương: <strong>{displayPayroll.holiday_paid_days ?? 0}</strong> ngày</div>
-                        <div>Nghỉ không lương: <strong style={{ color: (displayPayroll.unpaid_leave_days || 0) > 0 ? 'var(--status-error)' : 'inherit' }}>{displayPayroll.unpaid_leave_days ?? 0}</strong> ngày</div>
+                        {(() => {
+                          const canOpenAttMgmt = canAccessPath('/attendance', user)
+                          const canOpenAttPersonal = canAccessPath('/my-attendance', user)
+                          const canJumpAtt = canOpenAttMgmt || canOpenAttPersonal
+                          const attTargetLabel = canOpenAttMgmt ? 'Quản lý công' : 'Bảng công cá nhân'
+
+                          const canOpenLeaveMgmt = canAccessPath('/leave', user)
+                          const canOpenLeavePersonal = canAccessPath('/my-leave', user)
+                          const canJumpLeave = canOpenLeaveMgmt || canOpenLeavePersonal
+                          const leaveTargetLabel = canOpenLeaveMgmt ? 'Quản lý nghỉ phép' : 'Nghỉ phép cá nhân'
+
+                          const periodVal = displayPayroll.salary_period || selectedPeriod || ''
+
+                          const jumpToAttendance = () => {
+                            if (!canJumpAtt) return
+                            const params = new URLSearchParams()
+                            if (periodVal) params.set('period', periodVal)
+                            if (canOpenAttMgmt && displayPayroll.employee_id) {
+                              params.set('employee_id', String(displayPayroll.employee_id))
+                            }
+                            navigate(`${canOpenAttMgmt ? '/attendance' : '/my-attendance'}?${params.toString()}`)
+                          }
+
+                          const jumpToLeave = (kind: 'paid' | 'unpaid') => {
+                            if (!canJumpLeave) return
+                            const params = new URLSearchParams()
+                            if (periodVal) params.set('period', periodVal)
+                            params.set('leave_kind', kind)
+                            params.set('tab', 'approved')
+                            if (canOpenLeaveMgmt && displayPayroll.employee_id) {
+                              params.set('employee_id', String(displayPayroll.employee_id))
+                              if (displayPayroll.employee_code) {
+                                params.set('search', displayPayroll.employee_code)
+                              }
+                            }
+                            navigate(`${canOpenLeaveMgmt ? '/leave' : '/my-leave'}?${params.toString()}`)
+                          }
+
+                          return (
+                            <>
+                              <div>
+                                {canJumpAtt ? (
+                                  <button
+                                    type="button"
+                                    className="payslip-stat-link"
+                                    onClick={jumpToAttendance}
+                                    title={`Bấm để xem bảng công thực tế tại ${attTargetLabel} (Kỳ ${periodVal})`}
+                                  >
+                                    Công thực tế: <strong style={{ color: 'var(--status-success)' }}>{displayPayroll.actual_working_days ?? 0}</strong> ngày
+                                  </button>
+                                ) : (
+                                  <>Công thực tế: <strong style={{ color: 'var(--status-success)' }}>{displayPayroll.actual_working_days ?? 0}</strong> ngày</>
+                                )}
+                              </div>
+                              <div>
+                                {canJumpLeave ? (
+                                  <button
+                                    type="button"
+                                    className="payslip-stat-link"
+                                    onClick={() => jumpToLeave('paid')}
+                                    title={`Bấm để xem đơn nghỉ phép có lương tại ${leaveTargetLabel} (Kỳ ${periodVal})`}
+                                  >
+                                    Phép có lương: <strong>{displayPayroll.paid_leave_days ?? 0}</strong> ngày
+                                  </button>
+                                ) : (
+                                  <>Phép có lương: <strong>{displayPayroll.paid_leave_days ?? 0}</strong> ngày</>
+                                )}
+                              </div>
+                              <div>Nghỉ Lễ/Tết có lương: <strong>{displayPayroll.holiday_paid_days ?? 0}</strong> ngày</div>
+                              <div>
+                                {canJumpLeave ? (
+                                  <button
+                                    type="button"
+                                    className="payslip-stat-link"
+                                    onClick={() => jumpToLeave('unpaid')}
+                                    title={`Bấm để xem đơn nghỉ không lương tại ${leaveTargetLabel} (Kỳ ${periodVal})`}
+                                  >
+                                    Nghỉ không lương: <strong style={{ color: (displayPayroll.unpaid_leave_days || 0) > 0 ? 'var(--status-error)' : 'inherit' }}>{displayPayroll.unpaid_leave_days ?? 0}</strong> ngày
+                                  </button>
+                                ) : (
+                                  <>Nghỉ không lương: <strong style={{ color: (displayPayroll.unpaid_leave_days || 0) > 0 ? 'var(--status-error)' : 'inherit' }}>{displayPayroll.unpaid_leave_days ?? 0}</strong> ngày</>
+                                )}
+                              </div>
+                            </>
+                          )
+                        })()}
                         {(() => {
                           const lates = lateAttendances.filter(a => (a.late_minutes || 0) > 0)
                           const earlies = lateAttendances.filter(a => (a.early_minutes || 0) > 0)

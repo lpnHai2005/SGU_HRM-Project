@@ -198,15 +198,15 @@ export function PayrollImportDialog({ period, onClose, onSuccess }: PayrollImpor
           {/* Step 1: Template & Upload */}
           <div className="payroll-import-step1">
             <div className="payroll-import-template-row">
-              <div>
+              <div className="payroll-import-template-info">
                 <strong>Bước 1: Chuẩn bị file Excel (.xlsx)</strong>
-                <p style={{ margin: '4px 0 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
-                  Hỗ trợ nạp trực tiếp <strong>File Xuất bảng lương (.xlsx)</strong> (chỉnh sửa các cột tô xanh dương) hoặc <strong>File mẫu nhập công &amp; bổ sung</strong>.
+                <p className="payroll-import-template-desc">
+                  Hỗ trợ nạp trực tiếp <strong>file Xuất bảng lương</strong> (sửa cột xanh) hoặc <strong>file mẫu</strong>.
                 </p>
               </div>
               <button
                 type="button"
-                className="btn btn-secondary"
+                className="btn btn-secondary payroll-import-template-btn"
                 onClick={handleDownloadTemplate}
                 disabled={isBusy}
               >

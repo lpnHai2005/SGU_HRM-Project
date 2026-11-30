@@ -3,6 +3,7 @@ import { toast } from 'sonner'
 import { confirmAction } from '../components/common/ConfirmDialog'
 import { useCompanyProfile } from '../hooks/useCompanyProfile'
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { Icons } from '../components/common/Icons'
 import { StatCard } from '../components/common/StatCard'
 import { EmptyState } from '../components/common/EmptyState'
@@ -151,6 +152,13 @@ interface LocalProofFile {
 
 export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageProps) {
   const company = useCompanyProfile()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const deepLinkPeriod = searchParams.get('period')
+  const deepLinkEmployeeId = searchParams.get('employee_id')
+  const deepLinkSearch = searchParams.get('search')
+  const deepLinkLeaveKind = searchParams.get('leave_kind')
+  const deepLinkTab = searchParams.get('tab')
+
   const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([])
   const [leaveBalance, setLeaveBalance] = useState<LeaveBalance | null>(null)
   const [leaveTypes, setLeaveTypes] = useState<LeaveType[]>([])
@@ -158,11 +166,68 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
   const [leaveStats, setLeaveStats] = useState<any>(null)
   const [calendarLeaves, setCalendarLeaves] = useState<LeaveRequest[]>([])
 
-  const [activeTab, setActiveTab] = useState<'all' | 'pending' | 'overdue' | 'director_pending' | 'approved' | 'rejected' | 'calendar'>('all')
+  const [activeTab, setActiveTab] = useState<'all' | 'pending' | 'overdue' | 'director_pending' | 'approved' | 'rejected' | 'calendar'>(() => {
+    const allowed = ['all', 'pending', 'overdue', 'director_pending', 'approved', 'rejected', 'calendar'] as const
+    if (deepLinkTab && (allowed as readonly string[]).includes(deepLinkTab)) {
+      return deepLinkTab as typeof allowed[number]
+    }
+    return 'all'
+  })
   const todayVietnam = vietnamDate.format(new Date())
-  const [searchTerm, setSearchTerm] = useState('')
+  const [searchTerm, setSearchTerm] = useState(() => deepLinkSearch || '')
   const [selectedTypeFilter, setSelectedTypeFilter] = useState<string>('all')
-  const [calendarMonth, setCalendarMonth] = useState<string>(new Date().toISOString().slice(0, 7))
+  const [periodFilter, setPeriodFilter] = useState<string>(() => (
+    deepLinkPeriod && /^\d{4}-(0[1-9]|1[0-2])$/.test(deepLinkPeriod) ? deepLinkPeriod : ''
+  ))
+  const [leaveKindFilter, setLeaveKindFilter] = useState<'all' | 'paid' | 'unpaid'>(() => (
+    deepLinkLeaveKind === 'paid' || deepLinkLeaveKind === 'unpaid' ? deepLinkLeaveKind : 'all'
+  ))
+  const [employeeIdFilter, setEmployeeIdFilter] = useState<number | null>(() => {
+    const parsed = deepLinkEmployeeId ? Number(deepLinkEmployeeId) : NaN
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null
+  })
+  const [calendarMonth, setCalendarMonth] = useState<string>(() => (
+    deepLinkPeriod && /^\d{4}-(0[1-9]|1[0-2])$/.test(deepLinkPeriod)
+      ? deepLinkPeriod
+      : new Date().toISOString().slice(0, 7)
+  ))
+
+  useEffect(() => {
+    if (deepLinkPeriod && /^\d{4}-(0[1-9]|1[0-2])$/.test(deepLinkPeriod)) {
+      setPeriodFilter(deepLinkPeriod)
+      setCalendarMonth(deepLinkPeriod)
+    }
+    if (deepLinkSearch !== null) {
+      setSearchTerm(deepLinkSearch)
+    }
+    if (deepLinkLeaveKind === 'paid' || deepLinkLeaveKind === 'unpaid') {
+      setLeaveKindFilter(deepLinkLeaveKind)
+    }
+    if (deepLinkEmployeeId) {
+      const parsed = Number(deepLinkEmployeeId)
+      if (Number.isFinite(parsed) && parsed > 0) setEmployeeIdFilter(parsed)
+    }
+    const allowed = ['all', 'pending', 'overdue', 'director_pending', 'approved', 'rejected', 'calendar'] as const
+    if (deepLinkTab && (allowed as readonly string[]).includes(deepLinkTab)) {
+      setActiveTab(deepLinkTab as typeof allowed[number])
+    }
+  }, [deepLinkPeriod, deepLinkEmployeeId, deepLinkSearch, deepLinkLeaveKind, deepLinkTab])
+
+  const clearDeepLinkFilters = () => {
+    setPeriodFilter('')
+    setLeaveKindFilter('all')
+    setEmployeeIdFilter(null)
+    setSearchTerm('')
+    if (deepLinkPeriod || deepLinkEmployeeId || deepLinkSearch || deepLinkLeaveKind || deepLinkTab) {
+      const next = new URLSearchParams(searchParams)
+      next.delete('period')
+      next.delete('employee_id')
+      next.delete('search')
+      next.delete('leave_kind')
+      next.delete('tab')
+      setSearchParams(next, { replace: true })
+    }
+  }
   const [isLoading, setIsLoading] = useState(true)
   const [actionLoading, setActionLoading] = useState(false)
   const [openMenuId, setOpenMenuId] = useState<number | null>(null)
@@ -405,6 +470,44 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
       return { calendarDays, workingDays, overlappedOffDays }
     },
     [holidayByDateMap],
+  )
+
+  // Tách số ngày nghỉ theo từng kỳ lương (YYYY-MM) cho đơn vắt ngang nhiều tháng (khớp sp_generate_monthly_payroll: trừ Chủ nhật & ngày Lễ)
+  const getCrossMonthBreakdown = useCallback(
+    (startStr?: string | null, endStr?: string | null): Array<{ period: string; label: string; days: number }> => {
+      if (!startStr || !endStr) return []
+      const sIso = String(startStr).slice(0, 10)
+      const eIso = String(endStr).slice(0, 10)
+      const startPeriod = sIso.slice(0, 7)
+      const endPeriod = eIso.slice(0, 7)
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(sIso) || !/^\d{4}-\d{2}-\d{2}$/.test(eIso) || startPeriod === endPeriod || eIso < sIso) {
+        return []
+      }
+      const result: Array<{ period: string; label: string; days: number }> = []
+      let [y, m] = startPeriod.split('-').map(Number)
+      const [ey, em] = endPeriod.split('-').map(Number)
+      while (y < ey || (y === ey && m <= em)) {
+        const pStr = `${y}-${String(m).padStart(2, '0')}`
+        const mStart = `${pStr}-01`
+        const lastDay = new Date(y, m, 0).getDate()
+        const mEnd = `${pStr}-${String(lastDay).padStart(2, '0')}`
+        const clipStart = sIso > mStart ? sIso : mStart
+        const clipEnd = eIso < mEnd ? eIso : mEnd
+        const { workingDays } = analyzeLeaveDates(clipStart, clipEnd)
+        result.push({
+          period: pStr,
+          label: `${String(m).padStart(2, '0')}/${y}`,
+          days: workingDays,
+        })
+        m += 1
+        if (m > 12) {
+          m = 1
+          y += 1
+        }
+      }
+      return result
+    },
+    [analyzeLeaveDates],
   )
 
   const leaveRangeAnalysis = useMemo(
@@ -746,6 +849,35 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
         if (String(req.leave_type_id) !== selectedTypeFilter) return false
       }
 
+      // Deep-link filter: paid vs unpaid leave
+      if (leaveKindFilter !== 'all') {
+        const lt = leaveTypes.find(t => t.leave_type_id === req.leave_type_id)
+        if (lt) {
+          if (leaveKindFilter === 'paid' && !lt.is_paid) return false
+          if (leaveKindFilter === 'unpaid' && lt.is_paid) return false
+        }
+      }
+
+      // Deep-link filter: period overlap (YYYY-MM)
+      if (periodFilter && /^\d{4}-(0[1-9]|1[0-2])$/.test(periodFilter)) {
+        const [yStr, mStr] = periodFilter.split('-')
+        const y = Number(yStr)
+        const m = Number(mStr)
+        const monthStart = `${periodFilter}-01`
+        const lastDay = new Date(y, m, 0).getDate()
+        const monthEnd = `${periodFilter}-${String(lastDay).padStart(2, '0')}`
+        const reqStart = String(req.start_date || '').slice(0, 10)
+        const reqEnd = String(req.end_date || req.start_date || '').slice(0, 10)
+        if (!reqStart || reqStart > monthEnd || reqEnd < monthStart) {
+          return false
+        }
+      }
+
+      // Deep-link filter: exact employee_id (when in management view)
+      if (!isPersonalView && employeeIdFilter != null) {
+        if (req.employee_id !== employeeIdFilter) return false
+      }
+
       // Search term
       if (searchTerm.trim()) {
         const term = searchTerm.toLowerCase()
@@ -761,9 +893,12 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
 
       return true
     })
-  }, [leaveRequests, activeTab, selectedTypeFilter, searchTerm, todayVietnam])
+  }, [leaveRequests, leaveTypes, activeTab, selectedTypeFilter, leaveKindFilter, periodFilter, employeeIdFilter, isPersonalView, searchTerm, todayVietnam])
 
-  const { pageItems: pagedRequests, paginationProps } = useClientPagination(filteredRequests, `${activeTab}|${selectedTypeFilter}|${searchTerm}`)
+  const { pageItems: pagedRequests, paginationProps } = useClientPagination(
+    filteredRequests,
+    `${activeTab}|${selectedTypeFilter}|${leaveKindFilter}|${periodFilter}|${employeeIdFilter ?? ''}|${searchTerm}`
+  )
 
   const showNotification = (type: 'success' | 'error', text: string) => {
     toast[type](text)
@@ -1211,6 +1346,47 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
           </div>
         </div>
 
+        {(periodFilter || leaveKindFilter !== 'all' || (!isPersonalView && employeeIdFilter != null)) && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: '8px',
+              padding: '8px 16px',
+              background: 'rgba(37, 99, 235, 0.06)',
+              borderBottom: '1px solid var(--border-default)',
+              fontSize: '12.5px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <span style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>Đang lọc đối chiếu từ Phiếu lương:</span>
+              {periodFilter && (
+                <span className="badge badge-blue">Kỳ {formatMonthDisplay(periodFilter)}</span>
+              )}
+              {leaveKindFilter !== 'all' && (
+                <span className={`badge ${leaveKindFilter === 'paid' ? 'active' : 'rejected'}`}>
+                  {leaveKindFilter === 'paid' ? 'Phép có lương' : 'Nghỉ không lương'}
+                </span>
+              )}
+              {!isPersonalView && employeeIdFilter != null && (
+                <span className="badge badge-gray">
+                  NV: {searchTerm || `#${employeeIdFilter}`}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={clearDeepLinkFilters}
+              style={{ height: '26px', padding: '0 10px', fontSize: '12px' }}
+            >
+              Bỏ lọc đối chiếu
+            </button>
+          </div>
+        )}
+
         {/* Tab 1: List Table */}
         {activeTab !== 'calendar' ? (
           isLoading ? (
@@ -1321,7 +1497,32 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
                           </div>
                         </td>
                         <td>
-                          <span style={{ fontWeight: 600 }}>{req.total_days} ngày</span>
+                          {(() => {
+                            const breakdown = getCrossMonthBreakdown(req.start_date, req.end_date)
+                            const matchedPeriod = periodFilter
+                              ? breakdown.find(b => b.period === periodFilter)
+                              : null
+                            return (
+                              <div>
+                                <span style={{ fontWeight: 600 }}>{req.total_days} ngày</span>
+                                {matchedPeriod ? (
+                                  <div
+                                    style={{ fontSize: '11px', color: 'var(--color-primary, #2563eb)', marginTop: '2px', whiteSpace: 'nowrap' }}
+                                    title={breakdown.map(b => `${b.days} ngày trong ${b.label}`).join(' · ')}
+                                  >
+                                    ({matchedPeriod.days} ngày trong {matchedPeriod.label})
+                                  </div>
+                                ) : breakdown.length > 1 ? (
+                                  <div
+                                    style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}
+                                    title="Đơn nghỉ vắt ngang nhiều kỳ lương (đã trừ Chủ nhật & ngày Lễ)"
+                                  >
+                                    ({breakdown.map(b => `${b.days}n T${b.label}`).join(' · ')})
+                                  </div>
+                                ) : null}
+                              </div>
+                            )
+                          })()}
                         </td>
                         <td style={{ maxWidth: '200px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={req.reason || ''}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -2929,6 +3130,15 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
                       ? 'Chấm dứt HĐLĐ'
                       : `${detailModalRequest.total_days} ngày`}
                   </div>
+                  {(() => {
+                    const detailBreakdown = getCrossMonthBreakdown(detailModalRequest.start_date, detailModalRequest.end_date)
+                    if (detailBreakdown.length <= 1) return null
+                    return (
+                      <div style={{ fontSize: '0.78rem', color: 'var(--color-primary, #2563eb)', marginTop: '3px' }}>
+                        Phân bổ kỳ lương: {detailBreakdown.map(b => `${b.days} ngày trong ${b.label}`).join(' · ')}
+                      </div>
+                    )
+                  })()}
                 </div>
               </div>
 

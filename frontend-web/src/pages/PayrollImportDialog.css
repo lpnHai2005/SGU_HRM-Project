@@ -68,8 +68,36 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
+  gap: 16px;
+  flex-wrap: nowrap;
+}
+
+.payroll-import-template-info {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.payroll-import-template-desc {
+  margin: 3px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.payroll-import-template-btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  min-width: 174px;
+  justify-content: center;
+}
+
+@media (max-width: 600px) {
+  .payroll-import-template-row {
+    flex-wrap: wrap;
+  }
+  .payroll-import-template-btn {
+    width: 100%;
+  }
 }
 
 .payroll-import-dropzone {

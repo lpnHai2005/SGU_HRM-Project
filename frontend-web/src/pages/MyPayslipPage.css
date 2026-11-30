@@ -809,3 +809,34 @@
 [data-theme="dark"] .payslip-tooltip-late-jump {
   color: #38bdf8;
 }
+
+
+/* Interactive stat links in Payslip detail callout (Công thực tế / Phép có lương / Nghỉ không lương) */
+.payslip-stat-link {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  padding: 1px 5px;
+  margin: -1px -5px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-style: dashed;
+  text-decoration-color: var(--border-strong, #94a3b8);
+  text-underline-offset: 3px;
+  transition: background-color 0.14s ease, color 0.14s ease, text-decoration-color 0.14s ease;
+}
+
+.payslip-stat-link:hover,
+.payslip-stat-link:focus-visible {
+  background: rgba(37, 99, 235, 0.08);
+  color: var(--color-primary, #2563eb);
+  text-decoration-style: solid;
+  text-decoration-color: var(--color-primary, #2563eb);
+  outline: none;
+}
