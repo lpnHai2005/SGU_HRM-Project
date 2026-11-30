@@ -445,15 +445,3 @@
   color: var(--text-primary);
   word-break: break-all;
 }
-
-/* Topbar & Sidebar Mini Avatar Image Helper */
-.user-avatar-img,
-.sidebar-user-avatar-img {
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  object-fit: cover;
-  border: 1px solid var(--border-strong);
-  flex-shrink: 0;
-  display: block;
-}

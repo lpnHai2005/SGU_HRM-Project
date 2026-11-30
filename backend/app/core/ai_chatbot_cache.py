@@ -3,7 +3,7 @@ TechZone HRM - AI Chatbot Cache Engine
 Cung cấp bộ đệm (Deterministic Caching) cho các câu hỏi chính sách nhân sự (HR_POLICY):
 - Hỗ trợ Redis khi có cấu hình REDIS_URL
 - Tự động fallback sang In-Memory LRU Cache có TTL (Time-To-Live)
-- Tiết kiệm chi phí token Mistral AI và giảm độ trễ từ vài giây xuống mili-giây
+- Tiết kiệm chi phí token và giảm độ trễ từ vài giây xuống mili-giây
 """
 
 import time
@@ -54,7 +54,7 @@ class PolicyResponseCache:
         q_clean = " ".join(query.lower().strip().split())
         # Bỏ dấu câu ở cuối
         q_clean = q_clean.rstrip("?!.,;:")
-        key_raw = f"{user_role.upper()}:{q_clean}"
+        key_raw = f"{settings.LLM_MODEL}:{settings.EMBEDDING_MODEL}:{user_role.upper()}:{q_clean}"
         digest = hashlib.sha256(key_raw.encode("utf-8")).hexdigest()[:16]
         return f"ai_policy_cache:{digest}"
 

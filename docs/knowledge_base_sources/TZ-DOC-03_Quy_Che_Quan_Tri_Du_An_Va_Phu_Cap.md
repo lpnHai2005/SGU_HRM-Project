@@ -14,9 +14,9 @@ keywords: ["dự án", "phụ cấp dự án", "project allowance", "project_rol
 - **Dự án mở rộng điểm bán:** `PRJ-EXPAND-Q7` (Flagship Quận 7 - Ngân sách 500.000.000 VNĐ).
 - **Chiến dịch mở bán độc quyền:** `PRJ-IPHONE16-LAUNCH` (Mở bán iPhone 16 Series - Ngân sách 350.000.000 VNĐ).
 - **Dự án chuyển đổi số:** `PRJ-ERP-HRM` (Chuyển đổi số Quản trị Nhân sự - Ngân sách 200.000.000 VNĐ).
-- **Trạng thái:** `PLANNING` (lập kế hoạch), `IN_PROGRESS` (đang chạy), `COMPLETED` (hoàn tất), `CANCELLED` (hủy bỏ).
+- **Trạng thái xét phụ cấp:** `IN_PROGRESS`, `ACTIVE`, `COMPLETED`; không tính `PLANNING` hoặc `CANCELLED`.
 
-## 2. Khung 5 vai trò chuẩn và định mức phụ cấp hàng tháng
+## 2. Ví dụ vai trò và định mức phụ cấp hàng tháng
 | Mã vai trò | Tên vai trò | Định mức phụ cấp / tháng | Trách nhiệm chính |
 |---|---|---|---|
 | `PROJECT_LEAD` | Trưởng dự án | **1.500.000 – 2.000.000 VNĐ** | Quản lý toàn diện tiến độ, ngân sách, nhân sự |
@@ -25,16 +25,12 @@ keywords: ["dự án", "phụ cấp dự án", "project allowance", "project_rol
 | `TECH_LEAD` | Trưởng nhóm Kỹ thuật | **1.000.000 VNĐ** | Giải pháp kỹ thuật, hạ tầng quầy demo và POS |
 | `MEMBER` | Thành viên thông thường | **500.000 VNĐ** | Hỗ trợ vận hành và tác nghiệp theo phân công |
 
-Định mức được thiết lập riêng cho từng vai trò trong từng dự án: `PROJECT_LEAD` tại `PRJ-EXPAND-Q7` là 2.000.000 VNĐ, tại `PRJ-ERP-HRM` là 1.500.000 VNĐ. HR hoặc Giám đốc có thể tạo thêm vai trò mới.
+Các con số và dự án trên là ví dụ dữ liệu mẫu, không phải mức cố định. Định mức được thiết lập riêng cho từng vai trò trong từng dự án; HR hoặc Giám đốc có thể tạo thêm vai trò mới.
 
 ## 3. Điều kiện tính phụ cấp dự án vào kỳ lương
-Khi chạy chốt lương (`sp_generate_monthly_payroll`), nhân viên được hưởng phụ cấp khi:
-1. `project_members.is_active = TRUE`.
-2. Dự án có trạng thái `IN_PROGRESS`.
-3. Ngày tham gia `joined_date` <= kỳ lương hạch toán.
-4. Ngày rời dự án `left_date` chưa đến hoặc >= kỳ lương hạch toán.
+Theo migration `20261205`, tính phần giao giữa kỳ lương, thời gian dự án và thời gian tham gia. Đủ cả tháng hưởng 100% mức tháng; từ một nửa tháng nhưng chưa đủ tháng hưởng 50%; dưới một nửa tháng không hưởng. Dùng ngày lịch, tính cả hai đầu khoảng.
 
 ## 4. Cơ chế Ưu tiên Override và Quy tắc Cộng dồn
 - **Ưu tiên Override:** Mức `project_members.project_allowance` (> 0) nếu cấu hình riêng sẽ ưu tiên thay thế định mức vai trò.
-- **Quy tắc Cộng dồn (Multi-project Accumulation):** Nhân viên tham gia nhiều dự án đồng thời được cộng dồn toàn bộ phụ cấp của tất cả các dự án hợp lệ vào bảng lương tháng.
+- **Quy tắc cộng dồn:** Tính mức hưởng theo thời gian hợp lệ cho từng dự án rồi cộng vào bảng lương tháng.
 - Dòng giải trình sinh tự động: `PROJECT_ALLOWANCE` trong `payroll_details`.

@@ -20,10 +20,10 @@ keywords: ["hợp đồng lao động", "thăng chức", "bổ nhiệm", "rbac",
 - Không gia hạn hợp đồng không xác định thời hạn, không gia hạn thành hợp đồng thử việc.
 
 ## 2. Tiêu chuẩn bổ nhiệm và đồng bộ vai trò RBAC
-Khi thăng chức hoặc điều chuyển qua hệ thống (`/employees/promotions`, do HR hoặc Giám đốc thực hiện):
+Khi đề xuất thay đổi nhân sự được duyệt, ký phụ lục và đến thời điểm áp dụng:
 1. Tự động ghi lịch sử vào `position_histories`.
 2. Cập nhật chức vụ, cửa hàng mới trong `employees`.
-3. **Tự động đổi quyền người dùng (user_roles):** Chỉ khi thăng lên CHT mới tự động gán role `STORE_MANAGER`; các chức vụ khác, kể cả Giám đốc, do Quản trị viên cập nhật tại Tài khoản & Phân quyền.
+3. **Đồng bộ quyền:** Khi áp dụng thay đổi chức vụ, hệ thống gỡ vai trò mặc định cũ và thêm vai trò mặc định mới nếu thuộc `EMPLOYEE`, `STORE_MANAGER` hoặc `HR_MANAGER`. `ADMIN` và `DIRECTOR` không được tự cấp.
 4. Tự động cập nhật phụ cấp chức vụ và hệ số thưởng lễ trong kỳ lương tiếp theo.
 
 ## 3. Phân quyền theo vai trò
@@ -32,3 +32,12 @@ Khi thăng chức hoặc điều chuyển qua hệ thống (`/employees/promotio
 - `ADMIN`: Quản lý tài khoản, phân quyền, nhật ký, cửa hàng; chỉ xem ở nghiệp vụ.
 - `STORE_MANAGER`: Phân ca, duyệt đơn Cấp 1; chỉ xem dữ liệu chi nhánh mình.
 - `EMPLOYEE`: Chấm công, nộp đơn, xem lương cá nhân.
+
+## 4. Phụ lục hợp đồng và đề xuất thay đổi nhân sự
+- Hợp đồng đã kích hoạt không được sửa trực tiếp điều khoản; thay đổi được ghi bằng phụ lục.
+- HR hoặc Giám đốc tạo đề xuất thăng chức, điều chuyển hoặc giáng chức. Điều chuyển được HR duyệt khi tạo; thăng chức và giáng chức cần Giám đốc duyệt; giáng chức cần biên bản đồng ý.
+- Sau khi duyệt, phụ lục ở trạng thái DRAFT. HR hoặc Giám đốc tải bản PDF đã ký và kích hoạt. Phụ lục ACTIVE hoặc CANCELLED không được sửa hoặc xóa.
+- Ngày hiệu lực phụ lục nằm trong thời hạn hợp đồng. Phụ lục đổi chức vụ hoặc lương có hiệu lực từ đầu tháng. Phụ lục điều chuyển chỉ đổi chi nhánh hoặc phòng ban có thể hiệu lực giữa tháng.
+- Với đề xuất thăng chức có ngày nhận chức riêng, hồ sơ và quyền thay đổi từ ngày nhận chức, còn lương mới áp dụng từ ngày đầu tháng sau.
+- Phụ lục ACTIVE đến ngày tra cứu được phủ theo từng trường lên hợp đồng gốc; tính lương dùng điều khoản đến cuối kỳ.
+- Đề xuất có trạng thái PENDING, APPROVED, SIGNED, APPLIED, REJECTED hoặc CANCELLED. Nhân viên chỉ xem phụ lục của mình; HR và Giám đốc được xem phụ lục nhân viên.

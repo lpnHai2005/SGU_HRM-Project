@@ -11,7 +11,7 @@ keywords: ["chấm công", "geofence", "gps", "selfie", "cooldown 60s", "làm th
 *Số: TZ-DOC-05/QĐ-TZ2026 - Ban hành ngày 01/01/2026 bởi Ban Giám Đốc TechZone*
 
 ## 1. Phương thức chấm công và Geofence
-- **Mobile App:** Định vị GPS trong bán kính Geofence của chi nhánh (hiện tất cả cửa hàng là **100 mét**) + Chụp ảnh selfie tại showroom.
+- **Mobile App:** Định vị GPS trong bán kính Geofence được cấu hình của chi nhánh, sai số không vượt quá bán kính hoặc 100m (lấy giới hạn nhỏ hơn), và chụp ảnh selfie.
 - **Web App:** Kiểm tra IP theo danh sách dải mạng được phép của cửa hàng; cửa hàng chưa khai báo thì chưa giới hạn IP.
 - **Giờ chuẩn:** Dùng giờ máy chủ Backend UTC+07:00.
 - **Khoảng chờ Cooldown 60 giây:** Sau Check-in phải chờ 60s mới được Check-out; sau Check-out phải chờ 60s mới được mở phiên mới.

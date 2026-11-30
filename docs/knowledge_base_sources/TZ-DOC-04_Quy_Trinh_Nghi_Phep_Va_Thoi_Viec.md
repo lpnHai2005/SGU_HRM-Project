@@ -10,13 +10,15 @@ keywords: ["nghỉ phép", "đơn từ", "duyệt 2 cấp", "phép năm", "ngh�
 # QUY TRÌNH QUẢN LÝ NGHỈ PHÉP, THAI SẢN, NGHỈ VIỆC VÀ PHÊ DUYỆT TRỰC TUYẾN 2 CẤP
 *Số: TZ-DOC-04/QĐ-TZ2026 - Ban hành ngày 01/01/2026 bởi Ban Giám Đốc TechZone*
 
-## 1. Danh mục 6 loại đơn nghỉ phép
+## 1. Danh mục đơn nghỉ phép trên web
+
+Hệ thống tính thai sản theo ngày lịch. Các loại nghỉ khác bỏ Chủ nhật và ngày lễ. Phép năm được kiểm tra theo số dư. Giới hạn của các loại còn lại được kiểm tra trên từng đơn.
+
 1. **`PHEP_NAM` (Nghỉ phép năm):** 12 ngày/năm (+1 ngày cho mỗi 5 năm thâm niên), hưởng 100% lương, trừ vào số dư phép năm.
 2. **`VIEC_RIENG` (Nghỉ việc riêng):** Hưởng 100% lương, tối đa 3 ngày (kết hôn, tang chế). Bắt buộc chặn nếu nộp > 3 ngày.
-3. **`KHONG_LUONG` (Nghỉ không hưởng lương):** Tối đa 15 ngày/năm, trừ lương theo đơn giá ngày `(Lương HĐ / Công chuẩn của kỳ)`.
-4. **`NGHI_OM` (Nghỉ ốm đau BHXH):** Tối đa 30 ngày, BHXH trả 75%. **Bắt buộc có tệp minh chứng y tế.**
-5. **`THAI_SAN` (Nghỉ thai sản):** Tối đa 180 ngày (6 tháng), chuyển `ON_LEAVE`, không phát sinh phiếu lương trong thời gian này. **Bắt buộc có giấy chứng sinh.**
-6. **`THOI_VIEC` (Đơn thôi việc):** Báo trước theo luật (30-45 ngày). Khi duyệt: chuyển `RESIGNED` và khóa tài khoản `users`.
+3. **`KHONG_LUONG` (Nghỉ không hưởng lương)** có giới hạn cấu hình 15 ngày mỗi đơn. Bảng lương khấu trừ theo đơn giá ngày.
+4. **`NGHI_OM` (Nghỉ ốm)** có giới hạn cấu hình 30 ngày mỗi đơn. Bảng lương ghi nhận ngày nghỉ ốm là ngày không hưởng lương. Đơn cần tệp minh chứng y tế.
+5. **`THAI_SAN` (Nghỉ thai sản)** có giới hạn cấu hình 180 ngày lịch mỗi đơn và cần tệp minh chứng. Hồ sơ chuyển `ON_LEAVE` trong thời gian nghỉ đã duyệt. Hệ thống bỏ qua phiếu lương khi đơn đã duyệt bao trọn kỳ lương.
 
 ## 2. Quy trình phê duyệt 2 cấp (2-Level Approval)
 - **Cấp 1 - Cửa hàng trưởng (STORE_MANAGER):** Duyệt sơ bộ trong vòng 24h để bố trí đổi ca showroom.
@@ -31,9 +33,10 @@ keywords: ["nghỉ phép", "đơn từ", "duyệt 2 cấp", "phép năm", "ngh�
 ## 4. Hủy đơn, Thu hồi phê duyệt & Hoàn phép năm (Revocation)
 - Nhân viên chỉ tự hủy được đơn ở trạng thái `PENDING`.
 - Trưởng phòng Nhân sự và Giám đốc có quyền thu hồi đơn đã duyệt (`HR_APPROVED` -> `REJECTED`) kèm lý do; đơn của HR/Admin chỉ do Giám đốc thu hồi. Admin không duyệt hoặc thu hồi đơn.
-- Hệ thống tự động hoàn lại 100% số ngày phép vào quỹ phép năm của nhân viên; đơn thôi việc hoặc thai sản được hoàn nguyên hồ sơ về `ACTIVE`.
+- Hệ thống hoàn lại số ngày phép năm đã trừ. Với đơn thai sản, hồ sơ hoàn nguyên về `ACTIVE`.
 
 ## 5. Quy trình thôi việc gắn với hợp đồng
-- Trưởng phòng Nhân sự hoặc Giám đốc tạo đơn tại trang Quản lý thôi việc, gắn với hợp đồng `ACTIVE`; mỗi nhân viên chỉ có một đơn chờ duyệt.
+- Nhân viên tự nộp tại **Đơn từ của tôi > Đơn thôi việc**, chọn hợp đồng `ACTIVE` của mình. Hệ thống yêu cầu ngày làm việc cuối dự kiến ít nhất một tháng lịch sau ngày nộp. Chỉ rút được đơn tự nộp khi còn `PENDING`.
+- HR hoặc Giám đốc cũng có thể nhập đơn cho nhân viên. Mỗi nhân viên chỉ có một đơn chờ duyệt.
 - Trạng thái: `PENDING`, `APPROVED`, `REJECTED`, `CANCELLED`. Đơn của HR/Admin chỉ do Giám đốc duyệt.
 - Ngày làm việc cuối cùng là hôm nay hoặc đã qua: chuyển `RESIGNED`, khóa tài khoản và chấm dứt hợp đồng ngay; ngày trong tương lai: thực hiện khi bấm Hoàn tất thủ tục thôi việc.

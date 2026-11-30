@@ -46,7 +46,7 @@ if settings.SYNC_DATABASE_URL:
 Base = declarative_base()
 
 async def release_connection(db: AsyncSession) -> None:
-    """Trả kết nối về pool: pool chỉ có 3 kết nối, không được giữ khi chờ Mistral hay Cloudinary."""
+    """Trả kết nối về pool: pool chỉ có 3 kết nối, không được giữ khi chờ API ngoài."""
     try:
         await db.commit()
     except SQLAlchemyError:

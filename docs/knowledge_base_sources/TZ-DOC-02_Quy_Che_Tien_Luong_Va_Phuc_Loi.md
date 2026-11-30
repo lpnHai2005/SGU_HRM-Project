@@ -11,7 +11,7 @@ keywords: ["tiền lương", "gross", "net", "công chuẩn theo kỳ", "giờ c
 *Số: TZ-DOC-02/QĐ-TZ2026 - Ban hành ngày 01/01/2026 bởi Ban Giám Đốc TechZone*
 
 ## 1. Định mức ngày công chuẩn và chu kỳ lương
-- **Công chuẩn của kỳ:** Tổng ngày trong tháng trừ Chủ nhật và ngày Lễ, Tết rơi vào Thứ 2 đến Thứ 7 (năm 2026: tháng 10 là 27 ngày, tháng 11 là 25 ngày, tháng 02 là 19 ngày). HR hoặc Giám đốc có thể ghi đè theo từng kỳ; chỉ dùng 26.0 khi không xác định được.
+- **Công chuẩn của kỳ** mặc định bằng số ngày lịch trong tháng trừ Chủ nhật. Ngày lễ đủ điều kiện được ghi riêng vào công nghỉ lễ hưởng lương. HR hoặc Giám đốc có thể đặt công chuẩn cho kỳ mở. Kỳ có phiếu đã duyệt hoặc đã chi trả dùng công chuẩn đã khóa.
 - **Kỳ hạch toán:** Từ ngày 01 đến ngày cuối tháng; chuyển khoản từ ngày 05 đến 10 tháng sau.
 
 ## 2. Công thức tính lương tổng quát
@@ -23,7 +23,7 @@ keywords: ["tiền lương", "gross", "net", "công chuẩn theo kỳ", "giờ c
 ## 3. Các cấu phần thu nhập chi tiết
 - **Đơn giá ngày:** `Lương HĐ / Công chuẩn của kỳ`.
 - **Đơn giá giờ:** `Đơn giá ngày / Giờ chuẩn ngày`, với `Giờ chuẩn ngày = Giờ/tuần trên hợp đồng / 6` (48 giờ/tuần là 8.0; 44 là 7.33; 40 là 6.67).
-- **Khấu trừ thời gian thiếu:** `(Ngày không lương + Ngày vắng) * Đơn giá ngày + (Phút trễ quá 15 phút + Phút về sớm) / 60 * Đơn giá giờ`.
+- **Khấu trừ thời gian thiếu** gồm ngày nghỉ không lương và ngày vắng theo đơn giá ngày, cùng thời gian đi muộn và về sớm theo đơn giá giờ. Nếu đi muộn vượt ngưỡng tính lương, tính toàn bộ số phút muộn của lần đó.
 - **Lương theo thời gian:** `GREATEST(0, Lương HĐ - Khấu trừ thời gian thiếu + Tiền OT)`.
 - **Tăng ca OT:** `Đơn giá giờ * (Giờ OT thường * 1.5 + Giờ OT Chủ nhật * 2.0 + Giờ OT Lễ Tết * 3.0)`.
 - **Giám đốc:** Không chấm công, được tính đủ công chuẩn, không bị khấu trừ đi muộn, về sớm.
@@ -34,5 +34,5 @@ keywords: ["tiền lương", "gross", "net", "công chuẩn theo kỳ", "giờ c
 - **Hoa hồng bán lẻ:** 1% doanh số điện thoại và laptop, 3% doanh số phụ kiện.
 - **Thưởng KPI:** Từ 100% KPI 1.000.000 VNĐ; từ 120% KPI 2.000.000 VNĐ.
 - **Bảo hiểm 10.5%:** BHXH 8%, BHYT 1.5%, BHTN 1% tính trên `insurance_salary`.
-- **Phạt đi muộn:** 50.000 VNĐ / lần trễ > 15 phút.
+- **Phạt đi muộn** theo cấu hình tính lương. Mặc định là 50.000 VNĐ mỗi lần trễ trên 15 phút.
 - **Thuế TNCN:** Hệ thống hiện chưa tự tính và chưa khấu trừ trong bảng lương.

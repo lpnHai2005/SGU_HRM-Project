@@ -3,7 +3,7 @@ import json
 from datetime import date
 from typing import Literal, Optional
 from typing import List, Union
-from pydantic import ValidationError, field_validator, model_validator
+from pydantic import AliasChoices, Field, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Đường dẫn linh hoạt tới file .env
@@ -11,6 +11,19 @@ CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 APP_DIR = os.path.dirname(CURRENT_DIR)
 BACKEND_DIR = os.path.dirname(APP_DIR)
 ENV_PATH = os.path.join(BACKEND_DIR, ".env")
+
+
+def normalize_ai_model(value: str) -> str:
+    value = value.strip().removeprefix("models/")
+    provider, separator, model = value.partition("/")
+    if not separator:
+        provider, model = "gemini", value
+    if provider == "gemini":
+        model = model.removeprefix("models/")
+    if provider not in {"gemini", "mistral", "cohere"} or not model or any(char.isspace() for char in model):
+        raise ValueError("Use gemini/<model>, mistral/<model>, or cohere/<model>.")
+    return f"{provider}/{model}"
+
 
 class Settings(BaseSettings):
     # Leave disabled until the project owner approves a Vietnam business-date cutoff.
@@ -29,11 +42,20 @@ class Settings(BaseSettings):
     PROJECT_NAME: str = "TechZone HRM API"
     API_V1_STR: str = "/api/v1"
 
-    # Mistral AI & LangChain / LangSmith Configuration
+    GEMINI_API_KEY: str = ""
     MISTRAL_API_KEY: str = ""
-    MISTRAL_CHAT_MODEL: str = "ministral-14b-2512"  # Đổi model tại đây (ví dụ: mistral-small-latest, mistral-large-latest, open-mistral-nemo, codestral-latest)
-    MISTRAL_EMBED_MODEL: str = "mistral-embed-2312"   # Model tạo vector 1024 chiều
-    MISTRAL_TEMPERATURE: float = 0.1
+    COHERE_API_KEY: str = ""
+    LLM_MODEL: str = Field(
+        default="gemini/gemini-3.5-flash-lite",
+        validation_alias=AliasChoices("LLM_MODEL", "GEMINI_CHAT_MODEL"),
+    )
+    EMBEDDING_MODEL: str = Field(
+        default="gemini/gemini-embedding-001",
+        validation_alias=AliasChoices("EMBEDDING_MODEL", "GEMINI_EMBED_MODEL"),
+    )
+    LLM_TEMPERATURE: float = Field(
+        default=0.1, validation_alias=AliasChoices("LLM_TEMPERATURE", "GEMINI_TEMPERATURE"),
+    )
     LANGCHAIN_API_KEY: str = ""
     LANGSMITH_API_KEY: str = ""
     LANGCHAIN_PROJECT: str = "hrm-rag-chatbot"
@@ -98,6 +120,11 @@ class Settings(BaseSettings):
     # Chỉ bật khi chạy sau Cloudflare (Render): edge ghi đè True-Client-IP nên client không giả được.
     TRUST_TRUE_CLIENT_IP: bool = False
     CORS_ORIGIN_REGEX: str = r"^https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|26\.\d+\.\d+\.\d+)(:\d+)?$"
+
+    @field_validator("LLM_MODEL", "EMBEDDING_MODEL")
+    @classmethod
+    def validate_ai_model(cls, value: str) -> str:
+        return normalize_ai_model(value)
 
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod

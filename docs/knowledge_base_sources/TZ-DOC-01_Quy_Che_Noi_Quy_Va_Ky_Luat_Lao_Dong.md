@@ -25,8 +25,8 @@ keywords: ["nội quy", "đi muộn", "đi trễ", "phạt 50000", "ân hạn 15
 - **Thời gian ân hạn:** 15 phút đầu ca trực (check-in trước hoặc đúng +15 phút tính là Đúng giờ NORMAL, không phạt và không trừ lương).
 - **Xử phạt đi muộn (> 15 phút):**
   - Ghi nhận trạng thái `LATE`.
-  - Khấu trừ vi phạm: **50.000 VNĐ / lần** vào kỳ lương.
-  - Trừ lương theo toàn bộ số phút trễ: `Đơn giá giờ * (Số phút trễ / 60)`, với `Đơn giá giờ = Lương HĐ / Công chuẩn của kỳ / Giờ chuẩn ngày`.
+  - Bảng lương dùng ngưỡng và mức khấu trừ được cấu hình, mặc định 15 phút và 50.000 VNĐ mỗi lần vượt ngưỡng.
+  - Khi vượt ngưỡng tính lương, tính toàn bộ phút đi muộn theo `Đơn giá giờ * (Số phút trễ / 60)`, với `Đơn giá giờ = Lương HĐ / Công chuẩn của kỳ / Giờ chuẩn ngày`.
 - **Về sớm:** Ghi nhận `EARLY` và trừ lương theo số phút về sớm, không áp dụng ân hạn. Vừa muộn vừa sớm ghi nhận `LATE_AND_EARLY`.
 - **Vắng không phép:** Không chấm công cả ngày và không có đơn nghỉ bị trừ 1 ngày công.
 

@@ -27,6 +27,9 @@ from app.core.ai_chatbot_db import (
     save_chat_message, save_turn, resolve_thread_id, create_action_proposal
 )
 from app.core.ai_chatbot_cache import ai_policy_cache
+from app.core.ai_chatbot_models import (
+    get_embeddings, get_llm, policy_embedding_model,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +90,8 @@ def sanitize_trace_outputs(outputs: Dict[str, Any]) -> Dict[str, Any]:
     safe = {}
     sensitive_keys = {
         "contract_salary", "net_salary", "gross_income", "total_earnings",
-        "basic_salary", "insurance_salary", "bank_account_number", "tax_code", "insurance_code"
+        "basic_salary", "insurance_salary", "basic_salary_formatted", "insurance_salary_formatted",
+        "bank_account_number", "tax_code", "insurance_code"
     }
 
     for k, v in outputs.items():
@@ -147,38 +151,6 @@ class AgentState(TypedDict):
 
 
 # ===================================================================================
-# HELPER: MISTRAL CLIENTS (2.3 Temperature Split)
-# ===================================================================================
-
-def get_mistral_llm(temperature: Optional[float] = None):
-    if not settings.MISTRAL_API_KEY:
-        return None
-    try:
-        from langchain_mistralai import ChatMistralAI
-        temp = temperature if temperature is not None else getattr(settings, "MISTRAL_TEMPERATURE", 0.2)
-        return ChatMistralAI(
-            model=settings.MISTRAL_CHAT_MODEL,
-            mistral_api_key=settings.MISTRAL_API_KEY,
-            temperature=temp,
-        )
-    except Exception:
-        return None
-
-
-def get_mistral_embeddings():
-    if not settings.MISTRAL_API_KEY:
-        return None
-    try:
-        from langchain_mistralai import MistralAIEmbeddings
-        return MistralAIEmbeddings(
-            model=settings.MISTRAL_EMBED_MODEL,
-            mistral_api_key=settings.MISTRAL_API_KEY,
-        )
-    except Exception:
-        return None
-
-
-# ===================================================================================
 # 1. INTENT ROUTER NODE (Defense-in-Depth Intent Classifier & Security Guardrails)
 # ===================================================================================
 
@@ -220,7 +192,7 @@ Chatbot chỉ hỗ trợ các nhóm sau:
    - Lịch làm việc, ca làm ("Lịch làm việc tuần này của tôi?")
    - Chấm công, giờ công, đi trễ ("Chấm công của tôi tháng này")
    - Dự án tham gia và mức phụ cấp dự án ("Các dự án và mức phụ cấp tôi đang tham gia?", "Chi tiết dự án PRJ-ERP-HRM", "Tôi tham gia dự án nào?")
-   - Hợp đồng lao động ("Hợp đồng lao động của tôi", "Thời hạn hợp đồng")
+   - Hợp đồng lao động ("Hợp đồng lao động của tôi", "Xem hợp đồng nhân viên TZ-002", "Xem hợp đồng của Nguyễn Văn An")
    - Danh sách và trạng thái các đơn nghỉ phép đã gửi ("Các đơn xin nghỉ của tôi", "Đơn của tôi đã duyệt chưa?")
    - Thông tin cá nhân, hồ sơ lý lịch ("Thông tin của bản thân", "Hồ sơ của tôi")
    - Cửa hàng / chi nhánh trực thuộc ("Thông tin cửa hàng của tôi")
@@ -291,7 +263,7 @@ PERSONAL_DATA_KEYWORDS = [
     "hồ sơ của tôi", "danh sách nhân viên", "nhân sự chi nhánh", "đơn chờ duyệt", "lịch sử lương",
     "tôi đang", "tôi đã", "tôi làm", "đã gửi", "đang tham gia", "nhận được", "của em", "cho em", "hôm nay tôi",
     "mức phụ cấp", "phụ cấp của tôi", "các dự án", "dự án tôi", "dự án em", "bản thân", "thông tin cá nhân",
-    "thông tin của bản thân", "phiếu lương", "cửa hàng của tôi", "chi nhánh của tôi", "hợp đồng của tôi", "hợp đồng lao động"
+    "thông tin của bản thân", "phiếu lương", "cửa hàng của tôi", "chi nhánh của tôi"
 ]
 
 TECHZONE_HR_KEYWORDS = [
@@ -308,6 +280,50 @@ GREETING_KEYWORDS = [
     "xin chào", "chào bạn", "hello", "hi", "chào", "bạn là ai", "bạn giúp được gì",
     "bạn có thể giúp được gì", "giúp được gì cho tôi", "giúp gì được cho tôi", "halo", "chào em"
 ]
+
+
+CONTRACT_TERMS = r"\b(?:hợp đồng(?: lao động)?|hđlđ|hđld|hdld)\b"
+CONTRACT_EMPLOYEE_CODE = r"\b(?:tz-\d+|(?:emp|nv)[-_]?\d+)\b"
+
+
+def is_contract_lookup(q: str) -> bool:
+    if not re.search(CONTRACT_TERMS, q) or re.search(
+        r"\b(?:quy định|quy chế|nội quy|chính sách|quy trình|thủ tục|hướng dẫn|mẫu hợp đồng)\b", q
+    ):
+        return False
+    return bool(
+        re.fullmatch(CONTRACT_TERMS, q.rstrip("!?. "))
+        or re.search(CONTRACT_EMPLOYEE_CODE, q)
+        or re.search(
+            r"\b(?:xem|tra cứu|kiểm tra|thông tin|chi tiết|loại hợp đồng|thời hạn|còn hạn|hết hạn|ngày ký|"
+            r"lương|của|nhân viên|đồng nghiệp|tôi|em|id|tên)\b", q
+        )
+    )
+
+
+def contract_lookup_query(state: AgentState) -> Optional[str]:
+    q = state["query"].strip().lower()
+    if is_contract_lookup(q):
+        return q
+    history = state.get("chat_history") or []
+    if not history or history[-1].get("role") != "assistant":
+        return None
+    reply = history[-1].get("content", "")
+    if not any(message in reply for message in (
+        "Vui lòng nhập họ tên đầy đủ, mã hoặc ID nhân viên.",
+        "Có nhiều nhân viên trùng tên trong phạm vi bạn được phép xem.",
+        "Không tìm thấy nhân viên theo họ tên trong phạm vi bạn được phép xem.",
+    )):
+        return None
+    if re.fullmatch(CONTRACT_EMPLOYEE_CODE, q):
+        return f"xem hợp đồng {q}"
+    if re.fullmatch(r"[0-9]+", q):
+        return f"xem hợp đồng nhân viên id {q}"
+    if q in GREETING_KEYWORDS or q in {"cảm ơn", "thôi", "ok"} or any(k in q for k in PERSONAL_DATA_KEYWORDS + POLICY_KEYWORDS):
+        return None
+    if re.fullmatch(r"[^\W\d_]+(?:[ -][^\W\d_]+){0,5}", q):
+        return f"xem hợp đồng của {q}"
+    return None
 
 
 def is_leave_request_intent(q: str) -> bool:
@@ -449,6 +465,13 @@ async def router_node(state: AgentState) -> Dict[str, Any]:
             "intent_reason": fast_check["reason"]
         }
 
+    if contract_lookup_query(state):
+        return {
+            "intent": "PERSONAL_DATA",
+            "confidence": 1.0,
+            "intent_reason": "Tra cứu dữ liệu hợp đồng lao động."
+        }
+
     # 2. Fast check Greeting (Exact matching, prefix & common phrases) (2.3)
     is_greeting = (
         q_norm in ["xin chào", "chào bạn", "hello", "hi", "chào", "halo"]
@@ -463,7 +486,7 @@ async def router_node(state: AgentState) -> Dict[str, Any]:
         }
 
     # 3. LLM Router (temperature=0.0 cho tính phân loại chính xác, bất biến) (2.3)
-    llm = get_mistral_llm(temperature=0.0)
+    llm = get_llm(temperature=0.0)
     if llm:
         try:
             history = state.get("chat_history") or []
@@ -476,7 +499,7 @@ async def router_node(state: AgentState) -> Dict[str, Any]:
                 {"role": "system", "content": ROUTER_SYSTEM_PROMPT},
                 {"role": "user", "content": f"{ctx_prefix}User query: {query}"}
             ])
-            txt = (res.content or "").strip()
+            txt = res.text.strip()
             txt = re.sub(r"^```(?:json)?", "", txt, flags=re.MULTILINE)
             txt = re.sub(r"```$", "", txt, flags=re.MULTILINE).strip()
             parsed = json.loads(txt)
@@ -533,7 +556,7 @@ async def retriever_node(state: AgentState, db: AsyncSession) -> Dict[str, Any]:
     """
     Truy xuất tài liệu chính sách lai (Hybrid Retrieval) chuẩn Production:
     1. Kiểm tra phân quyền tài liệu theo vai trò (Role-based RAG Scope Check).
-    2. Truy vấn ngữ nghĩa pgvector qua Stored Procedure match_policy_documents_mistral (hoặc fallback).
+    2. Truy vấn pgvector với các vector do cùng mô hình embedding tạo.
     3. Truy vấn từ khóa ngữ cảnh (Lexical search) trên policy_embeddings với bộ lọc target_roles.
     4. Hợp nhất thứ hạng Reciprocal Rank Fusion (RRF k=60) để đưa trích đoạn chuẩn xác nhất lên đầu.
     """
@@ -548,52 +571,30 @@ async def retriever_node(state: AgentState, db: AsyncSession) -> Dict[str, Any]:
             primary_role = r
             break
 
-    emb_client = get_mistral_embeddings()
     vector_results: List[Dict[str, Any]] = []
-
-    # 1. Nhánh Vector Search
-    if emb_client:
-        try:
-            if hasattr(emb_client, "aembed_query"):
-                query_vec = await emb_client.aembed_query(query_text)
-            else:
-                query_vec = emb_client.embed_query(query_text)
-
-            vec_str = "[" + ",".join(str(x) for x in query_vec) + "]"
-
-            # Thử gọi Stored Procedure có bộ lọc vai trò match_policy_documents_mistral
-            try:
-                async with db.begin_nested():
-                    sp_res = await db.execute(text("""
-                        SELECT id, document_title, category, chunk_content, metadata, similarity
-                        FROM match_policy_documents_mistral(
-                            query_embedding := CAST(:vec AS vector),
-                            match_threshold := 0.2,
-                            match_count := 6,
-                            user_role := :role
-                        )
-                    """), {"vec": vec_str, "role": primary_role})
-                    vector_results = [dict(r) for r in sp_res.mappings().all()]
-            except Exception as spe:
-                logger.warning(f"SP match_policy_documents_mistral fallback to direct query: {spe}")
-                async with db.begin_nested():
-                    raw_res = await db.execute(text("""
-                        SELECT id, document_title, category, chunk_content, metadata,
-                               1 - (embedding <=> CAST(:vec AS vector)) AS similarity
-                        FROM policy_embeddings
-                        WHERE embedding IS NOT NULL
-                          AND (
-                              metadata->'target_roles' IS NULL
-                              OR metadata->'target_roles' ? :role
-                              OR metadata->'target_roles' ? 'ALL'
-                          )
-                        ORDER BY embedding <=> CAST(:vec AS vector)
-                        LIMIT 6
-                    """), {"vec": vec_str, "role": primary_role})
-                    vector_results = [dict(r) for r in raw_res.mappings().all()]
-        except Exception as ve:
-            logger.warning(f"Vector retrieval exception: {ve}")
-            vector_results = []
+    try:
+        embeddings = get_embeddings()
+        if embeddings:
+            query_vector = await embeddings.aembed_query(query_text)
+            async with db.begin_nested():
+                result = await db.execute(text("""
+                    SELECT id, document_title, category, chunk_content, metadata,
+                           1 - (embedding <=> CAST(:vec AS vector)) AS similarity
+                    FROM policy_embeddings
+                    WHERE embedding IS NOT NULL
+                      AND metadata->>'embedding_model' = :model
+                      AND (
+                          metadata->'target_roles' IS NULL
+                          OR metadata->'target_roles' ? :role
+                          OR metadata->'target_roles' ? 'ALL'
+                      )
+                      AND (embedding <=> CAST(:vec AS vector)) < 0.8
+                    ORDER BY embedding <=> CAST(:vec AS vector)
+                    LIMIT 6
+                """), {"vec": json.dumps(query_vector), "role": primary_role, "model": policy_embedding_model()})
+                vector_results = [dict(row) for row in result.mappings().all()]
+    except Exception as exc:
+        logger.warning("Vector retrieval failed: %s", exc)
 
     # 2. Nhánh Lexical / Full-Text Search
     words = [w for w in re.split(r"[^\w]+", query_text.lower()) if len(w) > 2]
@@ -679,7 +680,7 @@ async def grader_node(state: AgentState) -> Dict[str, Any]:
 async def rewrite_node(state: AgentState) -> Dict[str, Any]:
     current_retry = state.get("retry_count", 0) + 1
     raw_query = state["query"]
-    llm = get_mistral_llm(temperature=0.1)
+    llm = get_llm(temperature=0.1)
 
     if llm:
         try:
@@ -695,7 +696,7 @@ async def rewrite_node(state: AgentState) -> Dict[str, Any]:
                 f"Truy vấn tối ưu:"
             )
             resp = await llm.ainvoke(prompt)
-            rewritten = resp.content.strip().strip('"')
+            rewritten = resp.text.strip().strip('"')
         except Exception:
             rewritten = raw_query + " quy định chính sách techzone"
     else:
@@ -722,7 +723,7 @@ DANH SÁCH TOOL VÀ CHỨC NĂNG:
 8. `get_leave_request_detail`: Xem chi tiết 1 đơn nghỉ phép cụ thể (args: request_id).
 9. `get_my_work_schedule`: Xem lịch làm việc, ca làm việc, ca trực cá nhân trong tuần/ngày.
 10. `get_my_attendance`: Xem dữ liệu chấm công, quẹt thẻ, số giờ công, tình trạng đi trễ/vào muộn/về sớm của cá nhân.
-11. `get_employee_contract`: Xem hợp đồng lao động cá nhân, thời hạn, ngày ký, mức lương cơ bản hợp đồng.
+11. `get_employee_contract`: Xem hợp đồng lao động, thời hạn, ngày ký và lương hợp đồng. Để trống args khi xem của mình. Khi xem của người khác, truyền employee_code, employee_id hoặc employee_name theo mã, ID hoặc họ tên đã được nêu trong câu hỏi hay ngữ cảnh. Không tự suy đoán thông tin nhân viên.
 12. `get_store_info`: Xem thông tin chi nhánh cửa hàng mà nhân viên đang trực thuộc (địa chỉ, SĐT, CHT).
 13. `get_pending_leave_requests`: Dành cho Quản lý/HR xem danh sách đơn nghỉ chờ duyệt.
 14. `get_store_employees`: Dành cho Cửa hàng trưởng/HR xem danh sách nhân sự tại chi nhánh.
@@ -751,7 +752,7 @@ Nếu không có tool phù hợp, trả về:
 
 async def llm_plan_tool_fallback(query: str, current_user: dict, chat_history: Optional[List[Dict[str, str]]] = None) -> Optional[Dict[str, Any]]:
     """Safety Net: Sử dụng LLM phân tích câu hỏi tự nhiên khi Regex chưa bao quát hết (có xét ngữ cảnh hội thoại)."""
-    llm = get_mistral_llm(temperature=0.0)
+    llm = get_llm(temperature=0.0)
     if not llm:
         return None
     try:
@@ -770,7 +771,7 @@ async def llm_plan_tool_fallback(query: str, current_user: dict, chat_history: O
             {"role": "system", "content": TOOL_PLANNER_SYSTEM_PROMPT},
             {"role": "user", "content": prompt_user}
         ])
-        txt = (res.content or "").strip()
+        txt = res.text.strip()
         txt = re.sub(r"^```(?:json)?", "", txt, flags=re.MULTILINE)
         txt = re.sub(r"```$", "", txt, flags=re.MULTILINE).strip()
         parsed = json.loads(txt)
@@ -800,12 +801,17 @@ def verify_planned_tool_authorization(planned: Dict[str, Any], user: dict) -> tu
             return False, "Tài khoản của bạn chưa được liên kết với hồ sơ nhân viên để thực hiện tra cứu này."
         return True, None
 
-    if t_name == "get_employee_contract":
+    if t_name in ("get_employee_contract", "get_contract_amendments"):
+        target_id = args.get("employee_id")
         target_code = args.get("employee_code")
-        if target_code:
-            curr_code = (user.get("employee_code") or "").strip().upper()
-            if target_code.strip().upper() != curr_code and not (is_hr_or_admin(user) or is_store_manager(user)):
-                return False, "Truy cập bị từ chối: Nhân viên thông thường chỉ có thể xem hợp đồng lao động của chính mình."
+        if not (is_hr_or_admin(user) or is_store_manager(user)):
+            if target_id is not None:
+                is_self = str(target_id).strip() == str(user.get("employee_id"))
+            else:
+                own_code = (user.get("employee_code") or "").strip().casefold()
+                is_self = not target_code or str(target_code).strip().casefold() == own_code
+            if not is_self:
+                return False, "Truy cập bị từ chối: Nhân viên chỉ có thể xem hợp đồng lao động của chính mình."
         return True, None
 
     if t_name == "get_store_info":
@@ -883,6 +889,40 @@ async def auth_scope_node(state: AgentState) -> Dict[str, Any]:
                 "reason": "Nhân viên yêu cầu hủy đơn qua AI Chatbot"
             }
         })
+
+    elif contract_query := contract_lookup_query(state):
+        q = contract_query
+        code = re.search(CONTRACT_EMPLOYEE_CODE, q)
+        employee_id = re.search(r"\b(?:id(?:\s+nhân viên)?|nhân viên(?:\s+(?:id|số))?)\s*[:#]?\s*(\d+)\b", q)
+        explicit_code = re.search(r"\bmã (?:nhân viên|nv)\b\s*[:#]?\s*([a-z0-9][a-z0-9_-]*)\b", q)
+        args = {}
+        if code:
+            args["employee_code"] = code.group().upper()
+        elif employee_id:
+            args["employee_id"] = int(employee_id.group(1))
+        elif explicit_code:
+            args["employee_code"] = explicit_code.group(1).upper()
+        else:
+            name_match = re.search(
+                rf"{CONTRACT_TERMS}\s+(?:của(?:\s+(?:nhân viên|đồng nghiệp))?|nhân viên|đồng nghiệp|tên)\s+(.+)", q
+            )
+            name = name_match.group(1) if name_match else ""
+            name = re.split(
+                r"\s+(?:đã|đang|hiện tại|còn|hết hạn|bao giờ|khi nào|là gì|ký (?:ngày|khi nào))\b", name, maxsplit=1
+            )[0]
+            name = re.sub(r"^(?:(?:tên|anh|chị|ông|bà)[\s:]+)+", "", name).strip(" \"'“”.?!:")
+            self_reference = re.match(r"(?:tôi|em|mình|tui|bản thân|cá nhân)\b", name) if name_match else re.search(
+                r"\b(?:của (?:tôi|em|mình|tui)|bản thân|cá nhân)\b", q
+            )
+            if not self_reference and name and name not in {"ai", "khác", "tên", "nhân viên", "đồng nghiệp"}:
+                args["employee_name"] = name
+            elif not self_reference and (name_match or re.search(r"\b(?:nhân viên\b|đồng nghiệp\b|của (?!hợp đồng\b))", q)):
+                return {
+                    "tool_auth_status": "DENIED",
+                    "tool_denied_reason": "Vui lòng nhập họ tên đầy đủ, mã hoặc ID nhân viên.",
+                    "tools_planned": []
+                }
+        tools_planned.append({"tool": "get_contract_amendments" if "phụ lục" in q else "get_employee_contract", "args": args})
 
     # 3. Xem bảng lương cá nhân & lịch sử lương (2.5)
     elif any(k in q for k in ["lịch sử lương", "lương các tháng trước", "các kỳ lương trước", "bảng lương cũ", "lịch sử nhận lương", "lương 3 tháng", "lương 6 tháng"]) or (
@@ -993,19 +1033,6 @@ async def auth_scope_node(state: AgentState) -> Dict[str, Any]:
         and not any(w in q for w in ["lương", "phép", "hợp đồng", "chấm công", "lịch làm", "dự án", "cửa hàng"])
     ):
         tools_planned.append({"tool": "get_my_profile", "args": {"query": state["query"]}})
-
-    # 11. Hợp đồng lao động (Cá nhân hoặc tra cứu nhân viên)
-    elif any(k in q for k in [
-        "hợp đồng", "hdld", "hđlđ", "thông tin hợp đồng", "loại hợp đồng",
-        "thời hạn hợp đồng", "ngày ký hợp đồng", "lương hợp đồng", "hợp đồng của tôi",
-        "hợp đồng lao động", "thời hạn hđld", "ngày hết hạn hợp đồng", "hợp đồng còn hạn không"
-    ]):
-        m_code = re.search(r"\b(tz-\d+|emp\d+|nv\d+)\b", q)
-        has_other_emp = bool(re.search(r"\b(nhân viên|đồng nghiệp|của tz-|của emp)\b", q)) and not any(k in q for k in ["của tôi", "cho tôi", "của em", "cho em", "bản thân"])
-        if has_other_emp and m_code and (is_hr_or_admin(user) or is_store_manager(user)):
-            tools_planned.append({"tool": "get_employee_contract", "args": {"employee_code": m_code.group(1).upper()}})
-        else:
-            tools_planned.append({"tool": "get_employee_contract", "args": {}})
 
     # 12. Cửa hàng / Chi nhánh làm việc
     elif any(k in q for k in [
@@ -1143,14 +1170,26 @@ def format_tool_results_offline(user: dict, tool_results: list) -> List[str]:
     """Tổng hợp dữ liệu kết quả tools thành Markdown có định dạng đẹp mắt khi LLM offline."""
     lines = [f"Xin chào **{user.get('full_name', '')}**! Dưới đây là thông tin tra cứu từ hệ thống TechZone HRM:"]
     for r in tool_results:
-        if r.get("status") != "SUCCESS":
-            continue
         t_name = r.get("tool")
+        if r.get("status") != "SUCCESS":
+            if t_name in ("get_employee_contract", "get_contract_amendments") and r.get("message"):
+                lines.append(f"\n{r['message']}")
+            continue
         data = r.get("data", {})
         if not isinstance(data, dict):
             continue
 
-        if t_name == "get_my_projects":
+        if t_name == "get_contract_amendments":
+            lines.append(f"\n### Phụ lục hợp đồng {data.get('contract_number', '')}")
+            amendments = data.get("amendments", [])
+            if not amendments:
+                lines.append("Chưa có phụ lục cho hợp đồng này.")
+            for item in amendments:
+                lines.append(f"\n**{item['amendment_number']}** — {item['status']}, hiệu lực: {item['effective_date']}")
+                for field, label in (("position_name", "Chức vụ"), ("department_name", "Phòng ban"), ("store_name", "Chi nhánh"), ("basic_salary", "Lương cơ bản"), ("insurance_salary", "Lương đóng bảo hiểm")):
+                    if item.get(field) is not None:
+                        lines.append(f"• **{label}:** {item[field]}")
+        elif t_name == "get_my_projects":
             projects = data.get("projects", [])
             total_active = data.get("total_active_projects", len(projects))
             total_allowance_fmt = data.get("total_monthly_project_allowance_formatted", f"{int(data.get('total_monthly_project_allowance', 0)):,} VNĐ")
@@ -1175,11 +1214,11 @@ def format_tool_results_offline(user: dict, tool_results: list) -> List[str]:
         elif t_name == "get_project_detail":
             proj = data.get("project", {})
             lines.append(f"\n### 📁 Chi tiết Dự án: {proj.get('project_name')} (`{proj.get('project_code')}`)")
-            lines.append(f"• **Trạng thái:** {proj.get('status')}")
-            lines.append(f"• **Thời gian:** Từ {proj.get('start_date')} đến {proj.get('end_date') or 'Hiện tại'}")
+            lines.append(f"\n • **Trạng thái:** {proj.get('status')}")
+            lines.append(f"\n • **Thời gian:** Từ {proj.get('start_date')} đến {proj.get('end_date') or 'Hiện tại'}")
             if proj.get("budget"):
-                lines.append(f"• **Ngân sách:** {int(proj.get('budget')):,} VNĐ")
-            lines.append(f"• **Tổng số thành viên:** {data.get('total_members', len(data.get('members', [])))}")
+                lines.append(f"\n • **Ngân sách:** {int(proj.get('budget')):,} VNĐ")
+            lines.append(f"\n • **Tổng số thành viên:** {data.get('total_members', len(data.get('members', [])))}")
             for m in data.get("members", [])[:6]:
                 m_allow = f" (Phụ cấp: {int(m.get('allowance', 0)):,} VNĐ)" if m.get("allowance") else ""
                 lines.append(f"  - {m.get('full_name')} ({m.get('employee_code')}): {m.get('role_name', m.get('project_role'))}{m_allow}")
@@ -1187,14 +1226,14 @@ def format_tool_results_offline(user: dict, tool_results: list) -> List[str]:
         elif t_name == "get_my_payroll":
             summary = data.get("summary", {})
             lines.append(f"\n### 💰 Bảng lương kỳ {summary.get('salary_period', '')}")
-            lines.append(f"• **Số ngày công thực tế:** {summary.get('actual_working_days', 0)} / {summary.get('standard_working_days', 26)} ngày")
-            lines.append(f"• **Lương hợp đồng:** {int(summary.get('contract_salary', 0)):,} VNĐ")
-            lines.append(f"• **Tổng phụ cấp:** {int(summary.get('total_allowances', 0)):,} VNĐ")
-            lines.append(f"• **Tổng thưởng:** {int(summary.get('total_bonuses', 0)):,} VNĐ")
-            lines.append(f"• **Tổng bảo hiểm bắt buộc:** {int(summary.get('total_insurance', 0)):,} VNĐ")
-            lines.append(f"• **Tổng khấu trừ:** {int(summary.get('total_deductions', 0)):,} VNĐ")
-            lines.append(f"• **Thu nhập thực nhận (Net):** **{int(summary.get('net_salary', 0)):,} VNĐ**")
-            lines.append(f"• **Trạng thái thanh toán:** {summary.get('payment_status', 'CONFIRMED')}")
+            lines.append(f"\n • **Số ngày công thực tế:** {summary.get('actual_working_days', 0)} / {summary.get('standard_working_days', 26)} ngày")
+            lines.append(f"\n • **Lương hợp đồng:** {int(summary.get('contract_salary', 0)):,} VNĐ")
+            lines.append(f"\n • **Tổng phụ cấp:** {int(summary.get('total_allowances', 0)):,} VNĐ")
+            lines.append(f"\n • **Tổng thưởng:** {int(summary.get('total_bonuses', 0)):,} VNĐ")
+            lines.append(f"\n • **Tổng bảo hiểm bắt buộc:** {int(summary.get('total_insurance', 0)):,} VNĐ")
+            lines.append(f"\n • **Tổng khấu trừ:** {int(summary.get('total_deductions', 0)):,} VNĐ")
+            lines.append(f"\n • **Thu nhập thực nhận (Net):** **{int(summary.get('net_salary', 0)):,} VNĐ**")
+            lines.append(f"\n • **Trạng thái thanh toán:** {summary.get('payment_status', 'CONFIRMED')}")
 
         elif t_name == "get_my_payroll_history":
             payrolls = data.get("payrolls", [])
@@ -1204,10 +1243,10 @@ def format_tool_results_offline(user: dict, tool_results: list) -> List[str]:
 
         elif t_name == "get_my_leave_balance":
             lines.append("\n### 🏖️ Số dư Ngày phép")
-            lines.append(f"• **Tổng ngày phép năm được cấp:** {data.get('annual_leave_total', 12)} ngày")
-            lines.append(f"• **Số ngày phép đã sử dụng:** {data.get('annual_leave_used', 0.0)} ngày")
-            lines.append(f"• **Số ngày phép đang chờ duyệt:** {data.get('annual_leave_pending', 0.0)} ngày")
-            lines.append(f"• **Số ngày phép còn lại:** **{data.get('annual_leave_remaining', 0.0)} ngày**")
+            lines.append(f"\n • **Tổng ngày phép năm được cấp:** {data.get('annual_leave_total', 12)} ngày")
+            lines.append(f"\n • **Số ngày phép đã sử dụng:** {data.get('annual_leave_used', 0.0)} ngày")
+            lines.append(f"\n • **Số ngày phép đang chờ duyệt:** {data.get('annual_leave_pending', 0.0)} ngày")
+            lines.append(f"\n • **Số ngày phép còn lại:** **{data.get('annual_leave_remaining', 0.0)} ngày**")
 
         elif t_name == "get_my_leave_requests":
             reqs = data.get("requests", [])
@@ -1219,36 +1258,36 @@ def format_tool_results_offline(user: dict, tool_results: list) -> List[str]:
 
         elif t_name == "get_leave_request_detail":
             lines.append(f"\n### 📄 Chi tiết Đơn nghỉ phép (#{data.get('request_id')})")
-            lines.append(f"• **Loại đơn:** {data.get('type_name')}")
-            lines.append(f"• **Thời gian nghỉ:** Từ {data.get('start_date')} đến {data.get('end_date')} ({data.get('total_days')} ngày)")
-            lines.append(f"• **Lý do xin nghỉ:** {data.get('reason') or 'Không ghi'}")
-            lines.append(f"• **Trạng thái phê duyệt:** **{data.get('status')}**")
+            lines.append(f"\n • **Loại đơn:** {data.get('type_name')}")
+            lines.append(f"\n • **Thời gian nghỉ:** Từ {data.get('start_date')} đến {data.get('end_date')} ({data.get('total_days')} ngày)")
+            lines.append(f"\n • **Lý do xin nghỉ:** {data.get('reason') or 'Không ghi'}")
+            lines.append(f"\n • **Trạng thái phê duyệt:** **{data.get('status')}**")
             if data.get("rejection_reason"):
-                lines.append(f"• **Lý do từ chối:** {data.get('rejection_reason')}")
+                lines.append(f"\n • **Lý do từ chối:** {data.get('rejection_reason')}")
 
         elif t_name == "get_my_work_schedule":
             schedules = data.get("schedules", [])
             lines.append(f"\n### 📅 Lịch Làm việc Cá nhân ({len(schedules)} ca làm)")
             if not schedules:
-                lines.append("• Hiện tại chưa có ca làm việc nào được phân công.")
+                lines.append("\n • Hiện tại chưa có ca làm việc nào được phân công.")
             for sc in schedules[:7]:
-                lines.append(f"• **Ngày {sc.get('work_date')}**: {sc.get('shift_name')} ({sc.get('start_time')} - {sc.get('end_time')})")
+                lines.append(f"\n • **Ngày {sc.get('work_date')}**: {sc.get('shift_name')} ({sc.get('start_time')} - {sc.get('end_time')})")
 
         elif t_name == "get_my_attendance":
             lines.append(f"\n### ⏱️ Dữ liệu Chấm công (Tháng {data.get('month')}/{data.get('year')})")
-            lines.append(f"• **Tổng ngày công thực tế:** {data.get('total_days_worked', 0)} ngày")
-            lines.append(f"• **Tổng số phút đi trễ:** {data.get('total_late_minutes', 0)} phút")
-            lines.append(f"• **Tổng giờ làm thêm (OT):** {data.get('total_overtime_hours', 0.0)} giờ")
-            lines.append(f"• **Tổng giờ làm thực tế:** {data.get('total_actual_work_hours', 0.0)} giờ")
+            lines.append(f"\n • **Tổng ngày công thực tế:** {data.get('total_days_worked', 0)} ngày")
+            lines.append(f"\n • **Tổng số phút đi trễ:** {data.get('total_late_minutes', 0)} phút")
+            lines.append(f"\n • **Tổng giờ làm thêm (OT):** {data.get('total_overtime_hours', 0.0)} giờ")
+            lines.append(f"\n • **Tổng giờ làm thực tế:** {data.get('total_actual_work_hours', 0.0)} giờ")
 
         elif t_name == "get_my_profile":
             lines.append(f"\n### 👤 Hồ sơ Nhân viên: {data.get('full_name')} (`{data.get('employee_code')}`)")
-            lines.append(f"• **Chức danh / Vị trí:** {data.get('position_name') or 'N/A'}")
-            lines.append(f"• **Phòng ban:** {data.get('department_name') or 'N/A'}")
-            lines.append(f"• **Chi nhánh:** {data.get('store_name') or 'Văn phòng chính'}")
-            lines.append(f"• **Email công ty:** {data.get('company_email') or 'N/A'}")
-            lines.append(f"• **Số điện thoại:** {data.get('phone') or 'N/A'}")
-            lines.append(f"• **Ngày vào làm:** {data.get('join_date') or 'N/A'}")
+            lines.append(f"\n • **Chức danh / Vị trí:** {data.get('position_name') or 'N/A'}")
+            lines.append(f"\n • **Phòng ban:** {data.get('department_name') or 'N/A'}")
+            lines.append(f"\n • **Chi nhánh:** {data.get('store_name') or 'Văn phòng chính'}")
+            lines.append(f"\n • **Email công ty:** {data.get('company_email') or 'N/A'}")
+            lines.append(f"\n • **Số điện thoại:** {data.get('phone') or 'N/A'}")
+            lines.append(f"\n • **Ngày vào làm:** {data.get('join_date') or 'N/A'}")
             if data.get("tax_code"):
                 lines.append(f"• **Mã số thuế:** {data.get('tax_code')}")
             if data.get("insurance_code"):
@@ -1258,22 +1297,24 @@ def format_tool_results_offline(user: dict, tool_results: list) -> List[str]:
 
         elif t_name == "get_employee_contract":
             lines.append(f"\n### 📜 Hợp đồng Lao động (#{data.get('contract_number', '')})")
-            lines.append(f"• **Nhân viên:** {data.get('full_name')} ({data.get('employee_code')})")
-            lines.append(f"• **Loại hợp đồng:** {data.get('contract_type_label', data.get('contract_type'))}")
-            lines.append(f"• **Thời hạn:** Từ {data.get('start_date_str', data.get('start_date'))} đến {data.get('end_date_str', 'Không thời hạn')}")
-            basic_sal = data.get('basic_salary_formatted') or f"{data.get('basic_salary')} VNĐ"
-            ins_sal = data.get('insurance_salary_formatted') or f"{data.get('insurance_salary')} VNĐ"
-            lines.append(f"• **Lương cơ bản hợp đồng:** {basic_sal}")
-            lines.append(f"• **Lương đóng BHXH:** {ins_sal}")
-            lines.append(f"• **Thời giờ làm việc:** {data.get('working_hours_per_week', 48)} giờ/tuần")
-            lines.append(f"• **Trạng thái hợp đồng:** {data.get('status_label', data.get('status'))}")
+            lines.append(f"\n • **Nhân viên:** {data.get('full_name')} ({data.get('employee_code')})")
+            lines.append(f"\n • **Loại hợp đồng:** {data.get('contract_type_label', data.get('contract_type'))}")
+            lines.append(f"\n • **Thời hạn:** Từ {data.get('start_date_str', data.get('start_date'))} đến {data.get('end_date_str', 'Không thời hạn')}")
+            if data.get('signed_date'):
+                lines.append(f"\n • **Ngày ký:** {data['signed_date']:%d/%m/%Y}")
+            if data.get('basic_salary_formatted'):
+                lines.append(f"\n • **Lương cơ bản hợp đồng:** {data['basic_salary_formatted']}")
+            if data.get('insurance_salary_formatted'):
+                lines.append(f"\n • **Lương đóng BHXH:** {data['insurance_salary_formatted']}")
+            lines.append(f"\n • **Thời giờ làm việc:** {data.get('working_hours_per_week', 48)} giờ/tuần")
+            lines.append(f"\n • **Trạng thái hợp đồng:** {data.get('status_label', data.get('status'))}")
 
         elif t_name == "get_store_info":
             lines.append(f"\n### 🏬 Chi nhánh / Cửa hàng: {data.get('store_name')} (`{data.get('store_code')}`)")
-            lines.append(f"• **Địa chỉ:** {data.get('address')}, {data.get('district')}, {data.get('city')}")
-            lines.append(f"• **Số điện thoại:** {data.get('phone') or 'N/A'}")
-            lines.append(f"• **Cửa hàng trưởng:** {data.get('manager_name') or 'Chưa phân công'}")
-            lines.append(f"• **Nhân sự đang hoạt động:** {data.get('active_headcount', 0)} nhân viên")
+            lines.append(f"\n • **Địa chỉ:** {data.get('address')}, {data.get('district')}, {data.get('city')}")
+            lines.append(f"\n • **Số điện thoại:** {data.get('phone') or 'N/A'}")
+            lines.append(f"\n • **Cửa hàng trưởng:** {data.get('manager_name') or 'Chưa phân công'}")
+            lines.append(f"\n • **Nhân sự đang hoạt động:** {data.get('active_headcount', 0)} nhân viên")
 
         else:
             lines.append(f"\n**Dữ liệu từ {t_name}:**")
@@ -1281,6 +1322,13 @@ def format_tool_results_offline(user: dict, tool_results: list) -> List[str]:
                 lines.append(f"• **{k}**: {v}")
 
     return lines
+
+
+def format_contract_lookup_answer(state: AgentState) -> Optional[str]:
+    results = state.get("tool_results", [])
+    if state.get("intent") == "PERSONAL_DATA" and len(results) == 1 and results[0]["tool"] == "get_employee_contract":
+        return "\n".join(format_tool_results_offline(state["current_user"], results))
+    return None
 
 
 @traceable(name="8_Answer_Generator_Node", process_inputs=sanitize_trace_inputs, process_outputs=sanitize_trace_outputs)
@@ -1312,6 +1360,10 @@ async def generator_node(state: AgentState) -> Dict[str, Any]:
                 "sources": [],
                 "tools_used": []
             }
+
+    contract_answer = format_contract_lookup_answer(state)
+    if contract_answer is not None:
+        return {"final_answer": contract_answer, "sources": [], "tools_used": state.get("tools_used", [])}
 
     # 3. Thu thập Trích dẫn PDF
     chunks = state.get("retrieved_chunks", [])
@@ -1384,8 +1436,8 @@ async def generator_node(state: AgentState) -> Dict[str, Any]:
             "tools_used": state.get("tools_used", [])
         }
 
-    # 5. Tạo câu trả lời qua Mistral LLM (Cập nhật phản ánh thực tế hoa hồng/phụ cấp dự án)
-    llm = get_mistral_llm(temperature=getattr(settings, "MISTRAL_TEMPERATURE", 0.2))
+    # 5. Tạo câu trả lời (Cập nhật phản ánh thực tế hoa hồng/phụ cấp dự án)
+    llm = get_llm()
     if llm:
         system_prompt = (
             f"Bạn là Trợ lý AI Nhân sự TechZone HRM chuyên nghiệp, chính xác, thân thiện.\n"
@@ -1413,13 +1465,14 @@ async def generator_node(state: AgentState) -> Dict[str, Any]:
                 messages_to_send,
                 config={"metadata": {"thread_id": state.get("thread_id")}}
             )
-            return {
-                "final_answer": res.content,
-                "sources": sources,
-                "tools_used": state.get("tools_used", [])
-            }
-        except Exception:
-            pass
+            if res.text.strip():
+                return {
+                    "final_answer": res.text,
+                    "sources": sources,
+                    "tools_used": state.get("tools_used", [])
+                }
+        except Exception as exc:
+            logger.warning("Answer generation failed: %s", exc)
 
     # Fallback khi LLM offline: tổng hợp trực tiếp
     lines = format_tool_results_offline(user, tool_results)
@@ -1431,7 +1484,6 @@ async def generator_node(state: AgentState) -> Dict[str, Any]:
     if state.get("tool_auth_status") == "DENIED" and intent == "HYBRID":
         lines.append(f"\n*(Lưu ý về dữ liệu cá nhân: {state.get('tool_denied_reason')})*")
 
-    lines.append("\n*(Ghi chú: Cấu hình MISTRAL_API_KEY trong .env để kích hoạt mô hình sinh câu trả lời tự nhiên nhất)*")
     return {
         "final_answer": "\n".join(lines),
         "sources": sources,
@@ -1458,7 +1510,7 @@ async def get_recent_thread_history(db: AsyncSession, thread_id: str, limit: int
             SELECT sender, content
             FROM ai_chat_messages
             WHERE {' AND '.join(where)}
-            ORDER BY created_at DESC
+            ORDER BY created_at DESC, message_id DESC
             LIMIT :lim
         """), params)
         rows = list(res.mappings().all())
@@ -1889,7 +1941,7 @@ async def stream_ai_chatbot_pipeline(
         await save_turn(db, thread_id, current_user.get("user_id"), current_user.get("employee_id"), query, proposal_text, state.get("sources", []), state.get("tools_used", []), prop)
         return
 
-    # 5. Sinh câu trả lời qua Streaming (Mistral AI astream)
+    # 5. Sinh câu trả lời qua streaming
     sources = []
     chunks = state.get("retrieved_chunks", [])
     pdf_context_blocks = []
@@ -1930,10 +1982,14 @@ async def stream_ai_chatbot_pipeline(
     if state.get("tool_auth_status") == "DENIED" and state["intent"] == "HYBRID":
         system_prompt += f"\nLƯU Ý QUAN TRỌNG: Phần dữ liệu cá nhân bị hạn chế: {state.get('tool_denied_reason')}. Hãy giải đáp đầy đủ phần chính sách dựa trên tài liệu, và thông báo nhẹ nhàng về phần dữ liệu cá nhân."
 
-    llm = get_mistral_llm(temperature=getattr(settings, "MISTRAL_TEMPERATURE", 0.2))
+    contract_answer = format_contract_lookup_answer(state)
+    llm = None if contract_answer is not None else get_llm()
     accumulated_tokens = []
 
-    if llm:
+    if contract_answer is not None:
+        accumulated_tokens.append(contract_answer)
+        yield {"event": "token", "text": contract_answer}
+    elif llm:
         try:
             messages_to_send = [{"role": "system", "content": system_prompt}]
             if state.get("chat_history"):
@@ -1944,17 +2000,24 @@ async def stream_ai_chatbot_pipeline(
                 messages_to_send,
                 config={"metadata": {"thread_id": thread_id}}
             ):
-                token = chunk.content or ""
+                token = chunk.text
+                if not token:
+                    continue
                 accumulated_tokens.append(token)
                 yield {"event": "token", "text": token}
         except Exception as e:
-            logger.exception(f"Lỗi khi sinh câu trả lời trực tiếp stream: {e}")
-            fallback = "Xin lỗi, đã xảy ra lỗi trong quá trình xử lý câu trả lời. Vui lòng thử lại sau."
-            accumulated_tokens.append(fallback)
-            yield {"event": "token", "text": fallback}
-    else:
-        # Fallback offline
+            logger.warning("Answer streaming failed: %s", e)
+            if accumulated_tokens:
+                notice = "\n\nCâu trả lời bị gián đoạn. Vui lòng thử lại."
+                accumulated_tokens.append(notice)
+                yield {"event": "token", "text": notice}
+
+    if not accumulated_tokens:
         fb_lines = format_tool_results_offline(user, tool_results)
+        if chunks:
+            fb_lines.append("\n**Căn cứ theo quy chế công ty:**")
+            for chunk in chunks[:2]:
+                fb_lines.append(f"> {chunk.get('chunk_content', '')}")
         if state.get("tool_auth_status") == "DENIED" and state["intent"] == "HYBRID":
             fb_lines.append(f"\n*(Lưu ý về dữ liệu cá nhân: {state.get('tool_denied_reason')})*")
         fallback_msg = "\n".join(fb_lines)

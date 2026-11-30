@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.abspath("backend"))
 from app.core.ai_chatbot_graph import (
     sanitize_trace_inputs, sanitize_trace_outputs,
     router_node, extract_dates_from_query,
-    tools_node, generator_node, get_mistral_llm
+    tools_node, generator_node
 )
 from app.core.ai_chatbot_tools import (
     assert_can_access_employee, mask_middle,

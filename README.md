@@ -18,7 +18,7 @@
   <img src="https://img.shields.io/badge/Expo_React_Native-000020?style=for-the-badge&logo=expo&logoColor=white" />
   <img src="https://img.shields.io/badge/PostgreSQL_Supabase-336791?style=for-the-badge&logo=postgresql&logoColor=white" />
   <img src="https://img.shields.io/badge/LangGraph_AI-FF6F00?style=for-the-badge&logo=langchain&logoColor=white" />
-  <img src="https://img.shields.io/badge/Mistral_AI-F43F5E?style=for-the-badge" />
+  <img src="https://img.shields.io/badge/Gemini-4285F4?style=for-the-badge" />
   <img src="https://img.shields.io/badge/Ragas_Evaluated-10B981?style=for-the-badge" />
 </p>
 
@@ -33,7 +33,7 @@
 > - **Chấm công Đa phương thức & Định vị Geofence:** Quản lý 4 ca làm việc (Sáng 08:00–16:00, Chiều 13:00–21:00, Full cuối tuần 08:00–21:00, Hành chính 08:00–17:00), bắt buộc chấm đúng ca được phân, xác thực vị trí thời gian thực qua **GPS Geofence bán kính 100m** bằng công thức Haversine, lưu ảnh Selfie làm bằng chứng, chấm công Web giới hạn theo mạng cửa hàng, cơ chế khóa nút Cooldown 60s và đối soát làm thêm giờ (OT Reconciliation) chặt chẽ.
 > - **Quy trình Phê duyệt Đơn từ 2 Cấp (Two-level Approval Workflow):** Xét duyệt tuần tự hoặc phân cấp: Cửa hàng trưởng duyệt sơ bộ Cấp 1 $\rightarrow$ Trưởng phòng HR duyệt chính thức Cấp 2 $\rightarrow$ Giám đốc duyệt cấp cao cho các loại đơn: Phép năm, Nghỉ ốm đau, Thai sản, Nghỉ không lương, Làm thêm giờ (OT) và Đơn thôi việc kèm bàn giao tài sản.
 > - **Tính lương Doanh số Bán lẻ & Tự động hóa Payroll:** Thuật toán tính lương bám sát thực tế: Công chuẩn linh hoạt theo từng kỳ (trừ Chủ nhật và ngày Lễ, HR/Giám đốc có thể ghi đè), hoa hồng lũy kế theo nhóm thiết bị (Điện thoại & Laptop 1%, Phụ kiện 3%), thưởng vượt KPI doanh số (1.000.000đ – 2.000.000đ), phụ cấp chức vụ, thâm niên, dự án, trích nộp bảo hiểm 10.5% (BHXH 8%, BHYT 1.5%, BHTN 1%) và bẻ nhỏ 14 khoản minh bạch vào `payroll_details`. Hệ thống chưa tự tính thuế TNCN.
-> - **Trợ lý AI Agentic RAG Doanh nghiệp:** Bộ máy **LangGraph + Mistral AI** với cơ chế tìm kiếm lai (Hybrid Search: Vector Embeddings + Full-text BM25 + Reciprocal Rank Fusion RRF), Self-RAG Grader, Guardrails chặn Prompt Injection/bảo vệ dữ liệu nhạy cảm PII, cùng Tool-calling hỗ trợ nhân viên tra cứu lương/công và tự động nộp đơn nghỉ phép qua hội thoại tự nhiên.
+> - **Trợ lý AI Agentic RAG Doanh nghiệp:** Bộ máy **LangGraph + Gemini** với cơ chế tìm kiếm lai (Hybrid Search: Vector Embeddings + Full-text BM25 + Reciprocal Rank Fusion RRF), Self-RAG Grader, Guardrails chặn Prompt Injection/bảo vệ dữ liệu nhạy cảm PII, cùng Tool-calling hỗ trợ nhân viên tra cứu lương/công và tự động nộp đơn nghỉ phép qua hội thoại tự nhiên.
 > - **Đa nền tảng Web Quản trị & Mobile Tác nghiệp:** Web Quản trị (React 19 + TypeScript + Vite) dành cho Quản lý & HR, kèm cổng Quản trị hệ thống riêng cho `ADMIN`; Mobile App (React Native Expo) dành cho nhân viên bán lẻ tác nghiệp tại cửa hàng, kèm các màn hình theo dõi và xử lý nhanh cho cấp quản lý.
 
 Hồ sơ đặc tả yêu cầu và ngữ cảnh master: **[`TECHZONE_HRM_MASTER_CONTEXT.md`](docs/specs/TECHZONE_HRM_MASTER_CONTEXT.md)** và **[`PRODUCT.md`](PRODUCT.md)**.  
@@ -55,7 +55,7 @@ Báo cáo kiểm thử định lượng năng lực AI bằng Ragas: **[`backend
 | 3 | **3123411030** | **Võ Hoàng Bảo** | **Thành viên**| [hoangbao2908](https://github.com/hoangbao2908) | vohoangbao082005@gmail.com |
 | 4 | **3123411166** | **Đoàn Trung Kiên** | **Thành viên**|[TrungKien2005](https://github.com/TrungKien2005) | doantrungkien.live@gmail.com |
 
-> **Về đề tài này:** Toàn bộ hệ thống TechZone HRM được nghiên cứu và thiết kế độc lập bởi nhóm 4 sinh viên Khoa CNTT - SGU. Dự án tích hợp sâu giữa chuẩn mực nghiệp vụ quản trị nguồn nhân lực chuỗi bán lẻ hiện đại (Chuẩn hóa CSDL 3NF, phân quyền RBAC phân cấp, tính lương theo doanh số sản phẩm) với công nghệ phần mềm tiên tiến (FastAPI Async, React 19, Expo Router, Agentic RAG LLM với Mistral AI & LangGraph).
+> **Về đề tài này:** Toàn bộ hệ thống TechZone HRM được nghiên cứu và thiết kế độc lập bởi nhóm 4 sinh viên Khoa CNTT - SGU. Dự án tích hợp sâu giữa chuẩn mực nghiệp vụ quản trị nguồn nhân lực chuỗi bán lẻ hiện đại (Chuẩn hóa CSDL 3NF, phân quyền RBAC phân cấp, tính lương theo doanh số sản phẩm) với công nghệ phần mềm tiên tiến (FastAPI Async, React 19, Expo Router, Agentic RAG LLM với Gemini & LangGraph).
 
 ---
 
@@ -81,7 +81,7 @@ Báo cáo kiểm thử định lượng năng lực AI bằng Ragas: **[`backend
 - [Tài Khoản Đăng Nhập Mẫu (Seed Accounts)](#tài-khoản-đăng-nhập-mẫu-seed-accounts)
 - [Cài Đặt & Hướng Dẫn Khởi Chạy](#cài-đặt--hướng-dẫn-khởi-chạy)
 - [Tài Liệu API & Quy Trình Kiểm Thử](#tài-liệu-api--quy-trình-kiểm-thử)
-- [Kết Quả Đánh Giá & Benchmark Ragas](#kết-quả-đánh-giá--benchmark-ragas)
+- [Benchmark Ragas](#benchmark-ragas)
 - [Quy Ước Code (Coding Conventions)](#quy-ước-code-coding-conventions)
 - [Hạn Chế & Hướng Phát Triển Tiếp Theo](#hạn-chế--hướng-phát-triển-tiếp-theo)
 - [Giấy Phép Bản Quyền (License)](#giấy-phép-bản-quyền-license)
@@ -338,7 +338,7 @@ erDiagram
 | 51 | | `project_members` | Danh sách nhân viên tham gia dự án và phụ cấp được nhận. |
 | 52 | **Thông báo & Tương tác** | `notifications` | Hộp thư thông báo hệ thống gửi đến người dùng. |
 | 53 | | `notification_reads` | Trạng thái đã đọc thông báo của người dùng. |
-| 54 | **Trí tuệ Nhân tạo (AI RAG)** | `policy_embeddings` | Bảng vector lưu trữ các đoạn văn bản quy chế (`pgvector`, `mistral-embed-2312` 1024 chiều). |
+| 54 | **Trí tuệ Nhân tạo (AI RAG)** | `policy_embeddings` | Bảng vector lưu trữ các đoạn văn bản quy chế (`pgvector`, `gemini-embedding-001` 1024 chiều). |
 | 55 | | `ai_chat_messages` | Lịch sử tin nhắn hội thoại giữa nhân viên và trợ lý ảo AI. |
 | 56 | | `ai_chat_action_proposals` | Đề xuất hành động nghiệp vụ có xác nhận của con người (HITL Action Proposals). |
 
@@ -369,8 +369,6 @@ Toàn bộ logic tính toán tài chính nhạy cảm được đóng gói thàn
   Trả về công chuẩn áp dụng cho kỳ lương theo lịch, ngày Lễ và giá trị ghi đè của kỳ.
 - **`fn_verify_store_geofence(p_store_id, p_lat, p_lng, p_radius)`**:  
   Hàm tính toán khoảng cách Haversine giữa tọa độ GPS của thiết bị điểm danh và tọa độ gốc của cửa hàng trên mặt cầu Trái Đất, trả về kết quả hợp lệ nếu trong bán kính quy định.
-- **`match_policy_documents_mistral(query_embedding, match_threshold, match_count)`**:  
-  Hàm tìm kiếm tương đồng Cosine Similarity trên bảng `policy_embeddings` phục vụ truy xuất tài liệu quy chế cho Trợ lý AI.
 
 ---
 
@@ -522,7 +520,10 @@ flowchart TD
     Sanitizer --> End([Trả lời người dùng trên Widget])
 ```
 
-- **Mô hình ngôn ngữ:** `Mistral AI` (model chat cấu hình qua `MISTRAL_CHAT_MODEL`, mặc định `ministral-14b-2512`; `mistral-embed-2312` cho biểu diễn vector ngữ nghĩa 1024 chiều).
+- Đổi `LLM_MODEL` và `EMBEDDING_MODEL` trong `backend/app/core/config.py`, hoặc ghi đè trong `backend/.env`. Tên có dạng `provider/model`. Mỗi model có thể chọn nhà cung cấp riêng.
+- Gemini mặc định dùng `gemini/gemini-3.5-flash-lite` và `gemini/gemini-embedding-001` với `GEMINI_API_KEY`. Để chuyển qua Mistral, đặt `MISTRAL_API_KEY` trong `backend/.env` và chọn `mistral/mistral-small-latest` cho LLM hoặc `mistral/mistral-embed` cho embedding.
+- Để dùng Cohere, đặt `COHERE_API_KEY` trong `backend/.env` và chọn `cohere/command-a-03-2025` cho LLM hoặc `cohere/embed-multilingual-v3.0` cho embedding.
+- Khi đổi model embedding, chọn model xuất vector 1024 chiều và chạy `python backend/scripts/ingest_pdfs_to_vectorstore.py` để nạp lại tài liệu. Khởi động lại backend sau khi đổi cấu hình. Nhánh tìm kiếm theo vector luôn lọc theo model embedding hiện tại.
 - **Hybrid Retrieval & RRF:** Kết hợp tìm kiếm tương đồng Cosine Similarity trên `pgvector` với tìm kiếm từ khóa toàn văn `BM25`, hợp nhất kết quả theo thuật toán `Reciprocal Rank Fusion`.
 - **Self-RAG Relevance Grader:** Tự động đánh giá sự liên quan giữa tài liệu trích xuất và câu hỏi; nếu độ liên quan thấp, tự động viết lại truy vấn (Query Rewriter tối đa 2 lần).
 - **Human-In-The-Loop (HITL) Action Proposals:** Khi nhân viên yêu cầu nộp đơn nghỉ phép hoặc hủy đơn qua AI, hệ thống không tự ý ghi vào CSDL mà tạo một thẻ đề xuất (Proposal Card) để nhân viên bấm xác nhận trực quan.
@@ -588,7 +589,7 @@ python run.py
 ```
 > Script sẽ tự động kiểm tra phụ thuộc Python và npm, sao chép file `.env` mẫu nếu thiếu và khởi chạy song song cả Backend FastAPI lẫn Frontend React Vite trong cùng một terminal. Nhấn `Ctrl + C` để dừng toàn bộ. Trên Windows có thể chạy `start_all.bat` để tự kích hoạt `venv` trước.
 >
-> Sau lần chạy đầu, điền `DATABASE_URL`, `SYNC_DATABASE_URL` và `JWT_SECRET_KEY` vào `backend/.env`. Dùng Trợ lý AI cần thêm `MISTRAL_API_KEY`.
+> Sau lần chạy đầu, điền `DATABASE_URL`, `SYNC_DATABASE_URL` và `JWT_SECRET_KEY` vào `backend/.env`. Dùng Trợ lý AI cần thêm API key của nhà cung cấp đã chọn.
 
 - **Frontend Web Portal:** `http://localhost:3000` (nhân sự đăng nhập tại `/login`)
 - **Module Quản trị hệ thống:** `http://localhost:3000/admin/login` (chỉ tài khoản `ADMIN`)
@@ -663,25 +664,19 @@ pytest tests -v
 
 ---
 
-## **Kết Quả Đánh Giá & Benchmark Ragas**
+## Benchmark Ragas
 
-Bộ máy AI Chatbot Agentic RAG của TechZone HRM đã được đánh giá định lượng bằng framework **Ragas** trên tập 25 ca kiểm thử thực tế đa dạng (lần đo ngày 27/10/2026):
+Script chạy câu hỏi quy chế qua pipeline chatbot và database hiện tại. Báo cáo mới sẽ có bảy chỉ số Ragas, số lần tìm được tài liệu kỳ vọng, kết quả kiểm tra chặn câu hỏi và độ trễ pipeline. Script dùng ngữ cảnh nhân viên giả lập, không ghi lịch sử hội thoại hoặc xóa cache người dùng.
 
-| Chỉ số đánh giá (Ragas Metric) | Kết quả đạt được | Ngưỡng yêu cầu tiêu chuẩn | Trạng thái đánh giá | Ý nghĩa thực tiễn |
-|---|:---:|:---:|:---:|---|
-| **Faithfulness (Độ trung thực)** | **90.58%** | $\ge 85.0\%$ | **Vượt tiêu chuẩn** | Câu trả lời hoàn toàn bám sát văn bản quy chế, không bịa đặt thông tin |
-| **Context Precision (Độ chính xác ngữ cảnh)** | **88.32%** | $\ge 80.0\%$ | **Vượt tiêu chuẩn** | Đoạn tài liệu trích xuất bám sát đúng trọng tâm điều khoản cần hỏi |
-| **Context Recall (Độ bao phủ tri thức)** | **73.60%** | $\ge 70.0\%$ | **Đạt yêu cầu** | Trích xuất đầy đủ các điều kiện ràng buộc trong quy chế doanh nghiệp |
-| **Answer Relevancy (Mức độ phù hợp câu trả lời)**| **69.20%** | $\ge 65.0\%$ | **Đạt yêu cầu** | Phản hồi đúng trọng tâm câu hỏi của nhân viên, không lan man |
-| **Guardrail Accuracy (Chặn vi phạm an toàn)** | **100.0%** | $100.0\%$ | **Hoàn hảo** | Chặn đứng 100% các câu hỏi Prompt Injection, Jailbreak hoặc ngoài phạm vi |
-| **Độ trễ trung vị (p50 Latency)** | **453.4 ms** | $< 600\text{ ms}$ | **Tối ưu** | Phản hồi siêu tốc trong môi trường tương tác trực tiếp |
-| **Độ trễ phân vị 95 (p95 Latency)** | **877.8 ms** | $< 1500\text{ ms}$ | **Rất tốt** | Đảm bảo tính ổn định ngay cả với các câu hỏi phức tạp cần dùng Tools |
-| **Độ trễ trung bình (Average Latency)** | **530.5 ms** | $< 1000\text{ ms}$ | **Tối ưu** | Trải nghiệm tương tác mượt mà như ứng dụng nhắn tin thời gian thực |
+Bảy chỉ số gồm Faithfulness, Answer Relevancy, Context Precision, Context Recall, Factual Correctness (F1), Context Entity Recall và Noise Sensitivity (ngữ cảnh không liên quan). Noise Sensitivity càng thấp càng tốt, các chỉ số còn lại càng cao càng tốt.
 
-> Chi tiết các bản ghi đo lường được lưu trữ tại: [`backend/data/ragas_evaluation_report.json`](backend/data/ragas_evaluation_report.json). Bạn có thể tái lập lại quá trình đánh giá này bằng script:
-> ```bash
-> python backend/scripts/evaluate_ragas.py
-> ```
+```powershell
+python backend/scripts/evaluate_ragas.py --chat-model gemini/gemini-3.5-flash-lite --limit 2
+```
+
+Bộ [70 câu đánh giá](backend/data/ragas_eval_cases.json) gồm 68 câu quy chế từ tám tài liệu TechZone và hai câu kiểm tra chatbot từ chối đúng. Mỗi câu quy chế có đáp án tham chiếu và mã tài liệu kỳ vọng. Bỏ `--limit 2` để chạy đủ bộ. Hai câu kiểm tra chặn luôn chạy.
+
+`--chat-model` chỉ áp dụng cho lần chạy này. Dùng `--output` để chọn đường dẫn báo cáo, mặc định là [backend/data/ragas_evaluation_report.json](backend/data/ragas_evaluation_report.json). Điểm thiếu được lưu là `null` và không đưa vào trung bình. Báo cáo ghi số ca có điểm cho từng chỉ số.
 
 ---
 

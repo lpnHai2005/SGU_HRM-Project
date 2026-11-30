@@ -180,14 +180,40 @@ async def search_employees(args: Dict[str, Any], current_user: dict, db: AsyncSe
 
 
 async def get_employee_contract(args: Dict[str, Any], current_user: dict, db: AsyncSession) -> Dict[str, Any]:
-    emp_ident = args.get("employee_id") or args.get("employee_code") or current_user.get("employee_id")
-    if not emp_ident:
+    employee_id = args.get("employee_id")
+    employee_code = args.get("employee_code") or None
+    if employee_id is None and employee_code is None:
+        employee_name = " ".join(str(args.get("employee_name") or "").split())
+        if employee_name:
+            given_name_pattern = f"% {employee_name}" if employee_name.isalpha() else None
+            result = await db.execute(text("""
+                SELECT employee_id, store_id
+                FROM employees
+                WHERE LOWER(extensions.unaccent(full_name)) = LOWER(extensions.unaccent(:name))
+                   OR LOWER(extensions.unaccent(full_name)) LIKE LOWER(extensions.unaccent(:given_name_pattern))
+            """), {"name": employee_name, "given_name_pattern": given_name_pattern})
+            matches = [
+                row["employee_id"] for row in result.mappings()
+                if assert_can_access_employee(current_user, row["employee_id"], row["store_id"]) is None
+            ]
+            if not matches:
+                return {"error": "Không tìm thấy nhân viên theo họ tên trong phạm vi bạn được phép xem. Vui lòng kiểm tra họ tên đầy đủ hoặc nhập mã nhân viên."}
+            if len(matches) > 1:
+                identifier = "họ tên đầy đủ, mã hoặc ID" if given_name_pattern else "mã hoặc ID"
+                return {"error": f"Có nhiều nhân viên trùng tên trong phạm vi bạn được phép xem. Vui lòng nhập {identifier} nhân viên."}
+            employee_id = matches[0]
+        else:
+            employee_id = current_user.get("employee_id")
+    by_id = employee_id is not None
+    emp_ident = employee_id if by_id else employee_code
+    if emp_ident is None:
         return {"error": "Tài khoản của bạn chưa được liên kết với hồ sơ nhân viên để tra cứu hợp đồng."}
 
-    query = text("""
+    employee_filter = "CAST(c.employee_id AS TEXT) = :ident" if by_id else "LOWER(e.employee_code) = LOWER(:ident)"
+    query = text(f"""
         SELECT c.contract_id, c.contract_number, c.contract_type, c.start_date, c.end_date,
                c.basic_salary, c.insurance_salary, c.working_hours_per_week, c.status,
-               c.signed_date, c.salary_percentage,
+               c.signed_date,
                e.employee_id, e.employee_code, e.full_name, e.store_id,
                pos.position_name, d.department_name, s.store_name
         FROM contracts c
@@ -195,7 +221,7 @@ async def get_employee_contract(args: Dict[str, Any], current_user: dict, db: As
         LEFT JOIN positions pos ON e.position_id = pos.position_id
         LEFT JOIN departments d ON e.department_id = d.department_id
         LEFT JOIN stores s ON e.store_id = s.store_id
-        WHERE (e.employee_id::text = :ident OR LOWER(e.employee_code) = LOWER(:ident))
+        WHERE {employee_filter}
         ORDER BY c.created_at DESC
         LIMIT 1
     """)
@@ -225,13 +251,14 @@ async def get_employee_contract(args: Dict[str, Any], current_user: dict, db: As
         "TERMINATED": "Đã chấm dứt"
     }
 
-    basic_sal = float(data.get("basic_salary") or 0)
-    ins_sal = float(data.get("insurance_salary") or 0)
-
     data["contract_type_label"] = contract_type_map.get(data.get("contract_type"), data.get("contract_type"))
     data["status_label"] = status_map.get(data.get("status"), data.get("status"))
-    data["basic_salary_formatted"] = f"{basic_sal:,.0f} VNĐ"
-    data["insurance_salary_formatted"] = f"{ins_sal:,.0f} VNĐ"
+    can_view_salary = is_hr_or_admin(current_user) or str(row["employee_id"]) == str(current_user.get("employee_id"))
+    for field in ("basic_salary", "insurance_salary"):
+        if not can_view_salary:
+            data.pop(field, None)
+        elif data.get(field) is not None:
+            data[f"{field}_formatted"] = f"{data[field]:,.0f} VNĐ"
     if data.get("start_date"):
         data["start_date_str"] = data["start_date"].strftime("%d/%m/%Y")
     if data.get("end_date"):
@@ -241,6 +268,26 @@ async def get_employee_contract(args: Dict[str, Any], current_user: dict, db: As
 
     return data
 
+
+
+async def get_contract_amendments(args: Dict[str, Any], current_user: dict, db: AsyncSession) -> Dict[str, Any]:
+    """Tra cứu phụ lục theo phạm vi API hợp đồng."""
+    contract = await get_employee_contract(args, current_user, db)
+    if "error" in contract:
+        return contract
+    if not is_hr_or_admin(current_user) and str(contract["employee_id"]) != str(current_user.get("employee_id")):
+        return {"error": "Truy cập bị từ chối: Bạn chỉ có thể xem phụ lục hợp đồng của chính mình."}
+    result = await db.execute(text("""
+        SELECT a.amendment_number, a.status, a.effective_date, a.signed_date,
+               a.basic_salary, a.insurance_salary, p.position_name, d.department_name, s.store_name
+        FROM contract_amendments a
+        LEFT JOIN positions p ON p.position_id = a.position_id
+        LEFT JOIN departments d ON d.department_id = a.department_id
+        LEFT JOIN stores s ON s.store_id = a.store_id
+        WHERE a.contract_id = :contract_id
+        ORDER BY a.effective_date DESC, a.amendment_id DESC
+    """), {"contract_id": contract["contract_id"]})
+    return {"contract_number": contract["contract_number"], "amendments": [dict(row) for row in result.mappings().all()]}
 
 # ===================================================================================
 # 2. ATTENDANCE & SCHEDULE TOOLS (4 tools)
@@ -1261,6 +1308,7 @@ HRM_TOOLS_REGISTRY = {
     "get_employee_profile": get_employee_profile,
     "search_employees": search_employees,
     "get_employee_contract": get_employee_contract,
+    "get_contract_amendments": get_contract_amendments,
     # 2. Attendance & Schedule
     "get_my_attendance": get_my_attendance,
     "get_employee_attendance": get_employee_attendance,
