@@ -1,6 +1,7 @@
 import { CalendarField } from './calendar-picker';
 import { AppIcon, AppText as Text } from '@/components/app-icon';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { randomUUID } from 'expo-crypto';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
@@ -20,6 +21,7 @@ import {
   fetchMyOvertimeRequests,
   fetchManagerOvertimeRequests,
   createOvertimeRequest,
+  submitOvertimeRequest,
   employeeConfirmOvertime,
   employeeDeclineOvertime,
   approveOvertime,
@@ -27,6 +29,8 @@ import {
   cancelOvertime,
   calculateOvertimeHours,
   fetchEmployeesForOvertime,
+  isOverdueOvertime,
+  isPendingOvertime,
   overtimeStatusMeta,
   getOvertimeMultiplier,
   formatVerifiedHoursDisplay,
@@ -91,6 +95,7 @@ function formatDateTimeDMY(dateTimeStr: string | null | undefined): string {
 interface Props {
   token: string | null;
   profile: Profile | null;
+  now: number;
   isManager: boolean;
   isStoreManager: boolean;
   isHrManager: boolean;
@@ -106,9 +111,12 @@ interface Props {
   onScopeTabChange?: (tab: 'my_ot' | 'manager_ot') => void;
 }
 
+const overdueMessage = 'Ca OT đã tới giờ bắt đầu. Vui lòng xử lý theo quy trình rà soát ngoại lệ.';
+
 export function OvertimeManagement({
   token,
   profile,
+  now,
   isManager,
   isStoreManager,
   isHrManager,
@@ -123,6 +131,12 @@ export function OvertimeManagement({
   onScopeTabChange,
 }: Props) {
   const p = usePalette();
+  const getStatusMeta = (item: OvertimeRequestItem) => {
+    const meta = overtimeStatusMeta[item.status] ?? { label: item.status, color: p.text, bg: p.card, step: 'Đang xử lý' };
+    return isOverdueOvertime(item, now)
+      ? { ...meta, label: 'Quá hạn', color: p.amberText, bg: p.amberBg }
+      : meta;
+  };
 
   // 1. Tab trong: 'my_ot' (Đơn của tôi) | 'manager_ot' (Quản lý duyệt)
   const [internalScopeTab, setInternalScopeTab] = useState<'my_ot' | 'manager_ot'>('my_ot');
@@ -167,12 +181,15 @@ export function OvertimeManagement({
   const [otEndTime, setOtEndTime] = useState('20:00');
   const [otReason, setOtReason] = useState('');
   const [otNotes, setOtNotes] = useState('');
+  const createAttempt = useRef<{ payload: string; key: string } | null>(null);
 
   // 5. Modal Xem chi tiết đơn OT
   const [detailItem, setDetailItem] = useState<OvertimeRequestItem | null>(null);
+  const detailStatus = detailItem ? getStatusMeta(detailItem) : null;
 
   // 6. Modal Xác nhận Duyệt / Từ chối của Quản lý
   const [confirmApproveItem, setConfirmApproveItem] = useState<OvertimeRequestItem | null>(null);
+  const confirmOverdue = !!confirmApproveItem && isOverdueOvertime(confirmApproveItem, now);
   const [rejectItem, setRejectItem] = useState<OvertimeRequestItem | null>(null);
   const [rejectionReasonInput, setRejectionReasonInput] = useState('');
 
@@ -240,9 +257,9 @@ export function OvertimeManagement({
   const pendingOtApprovalCount = useMemo(() => {
     return managerOtList.filter(item => {
       if (item.employee_id === profile?.employee_id) return false;
-      return item.status === 'PENDING_HR' || item.status === 'PENDING_EMPLOYEE_CONFIRMATION';
+      return isPendingOvertime(item) && !isOverdueOvertime(item, now);
     }).length;
-  }, [managerOtList, profile?.employee_id]);
+  }, [managerOtList, profile?.employee_id, now]);
 
   // Thống kê nhanh giờ OT của tôi trong tháng được chọn
   // CHỈ tính giờ của các đơn ĐÃ ĐƯỢC ĐỐI SOÁT (VERIFIED), không lấy giờ đăng ký dự kiến
@@ -261,7 +278,7 @@ export function OvertimeManagement({
       return sum + hrs;
     }, 0);
     const pendingCount = list.filter(
-      r => r.status === 'PENDING_HR' || r.status === 'PENDING_EMPLOYEE_CONFIRMATION'
+      r => isPendingOvertime(r) && !isOverdueOvertime(r, now)
     ).length;
 
     return {
@@ -270,7 +287,7 @@ export function OvertimeManagement({
       pendingCount,
       verifiedCount: verifiedList.length,
     };
-  }, [myOtList, selectedMonth]);
+  }, [myOtList, selectedMonth, now]);
 
   // Lọc danh sách Đơn của tôi
   const filteredMyOtList = useMemo(() => {
@@ -280,8 +297,10 @@ export function OvertimeManagement({
     }
     if (myStatusFilter === 'PENDING') {
       list = list.filter(
-        r => r.status === 'PENDING_HR' || r.status === 'PENDING_EMPLOYEE_CONFIRMATION' || r.status === 'DRAFT'
+        r => r.status === 'DRAFT' || (isPendingOvertime(r) && !isOverdueOvertime(r, now))
       );
+    } else if (myStatusFilter === 'OVERDUE') {
+      list = list.filter(r => isOverdueOvertime(r, now));
     } else if (myStatusFilter === 'APPROVED') {
       list = list.filter(r => r.status === 'APPROVED');
     } else if (myStatusFilter === 'REJECTED') {
@@ -304,7 +323,7 @@ export function OvertimeManagement({
     }
 
     return list;
-  }, [myOtList, selectedMonth, myStatusFilter, searchQuery]);
+  }, [myOtList, selectedMonth, myStatusFilter, searchQuery, now]);
 
   // Lọc danh sách Quản lý duyệt
   const filteredManagerOtList = useMemo(() => {
@@ -315,8 +334,10 @@ export function OvertimeManagement({
 
     if (mgrStatusFilter === 'PENDING_ONLY') {
       candidateList = candidateList.filter(
-        r => r.status === 'PENDING_HR' || r.status === 'PENDING_EMPLOYEE_CONFIRMATION'
+        r => isPendingOvertime(r) && !isOverdueOvertime(r, now)
       );
+    } else if (mgrStatusFilter === 'OVERDUE') {
+      candidateList = candidateList.filter(r => isOverdueOvertime(r, now));
     } else if (mgrStatusFilter === 'APPROVED') {
       candidateList = candidateList.filter(r => r.status === 'APPROVED');
     }
@@ -338,7 +359,7 @@ export function OvertimeManagement({
     }
 
     return candidateList;
-  }, [managerOtList, profile?.employee_id, selectedMonth, mgrStatusFilter, searchQuery]);
+  }, [managerOtList, profile?.employee_id, selectedMonth, mgrStatusFilter, searchQuery, now]);
 
   // Hành động: Tạo đơn tăng ca
   const handleCreateOt = async () => {
@@ -370,6 +391,7 @@ export function OvertimeManagement({
 
     setActionBusy(true);
     setError('');
+    setNotice('');
     try {
       const payload: OvertimeRequestPayload = {
         employee_id: targetEmployeeId,
@@ -381,12 +403,25 @@ export function OvertimeManagement({
         notes: otNotes.trim() || undefined,
       };
 
-      await createOvertimeRequest(token, payload);
-      setNotice('Đã gửi đơn đăng ký tăng ca (OT) thành công!');
+      const signature = JSON.stringify(payload);
+      if (createAttempt.current?.payload !== signature) {
+        createAttempt.current = { payload: signature, key: randomUUID() };
+      }
+      const created = await createOvertimeRequest(token, payload, createAttempt.current.key);
+      createAttempt.current = null;
       setShowCreateModal(false);
       setOtReason('');
       setOtNotes('');
-      await loadOtData();
+      setSelectedMonth('ALL');
+      setMyStatusFilter('ALL');
+      setMgrStatusFilter('ALL');
+      setSearchQuery('');
+      if (created.status === 'DRAFT') {
+        await sendDraft(created.request_id);
+      } else {
+        await loadOtData();
+        setNotice(`Đơn OT #${created.request_id} · ${overtimeStatusMeta[created.status].label}.`);
+      }
     } catch (e: any) {
       setError(e?.message || 'Không thể tạo đơn tăng ca. Vui lòng kiểm tra lại.');
     } finally {
@@ -394,9 +429,26 @@ export function OvertimeManagement({
     }
   };
 
+  const sendDraft = async (requestId: number) => {
+    if (!token) return;
+    setActionBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const submitted = await submitOvertimeRequest(token, requestId);
+      await loadOtData();
+      setNotice(`Đơn OT #${requestId} · ${overtimeStatusMeta[submitted.status].label}.`);
+    } catch (cause) {
+      await loadOtData();
+      setError(`Chưa xác nhận đã gửi đơn OT #${requestId}. Nếu đơn vẫn là bản nháp, hãy chọn “Gửi duyệt”. ${cause instanceof Error ? cause.message : ''}`.trim());
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
   // Hành động: Quản lý Phê duyệt đơn OT
   const handleApproveOt = async (requestId: number) => {
-    if (!token) return;
+    if (!token || actionBusy) return;
     setActionBusy(true);
     setError('');
     try {
@@ -405,8 +457,8 @@ export function OvertimeManagement({
       setConfirmApproveItem(null);
       if (detailItem?.request_id === requestId) setDetailItem(null);
       await loadOtData();
-    } catch (e: any) {
-      setError(e?.message || 'Không thể phê duyệt đơn OT.');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Không thể phê duyệt đơn OT.');
     } finally {
       setActionBusy(false);
     }
@@ -466,8 +518,13 @@ export function OvertimeManagement({
   };
 
   // Hành động: Nhân viên Xác nhận đề xuất OT (Cấp 1)
-  const handleEmployeeConfirm = async (requestId: number) => {
+  const handleEmployeeConfirm = async (item: OvertimeRequestItem) => {
     if (!token) return;
+    if (isOverdueOvertime(item, Date.now())) {
+      setError(overdueMessage);
+      return;
+    }
+    const requestId = item.request_id;
     setActionBusy(true);
     try {
       await employeeConfirmOvertime(token, requestId);
@@ -743,6 +800,7 @@ export function OvertimeManagement({
             {[
               ['ALL', 'Tất cả'],
               ['PENDING', 'Chờ duyệt'],
+              ['OVERDUE', 'Quá hạn'],
               ['APPROVED', 'Đã duyệt'],
               ['REJECTED', 'Từ chối / Hủy'],
             ].map(([val, labelText]) => {
@@ -750,7 +808,9 @@ export function OvertimeManagement({
               return (
                 <Pressable
                   key={val}
-                  onPress={() => setMyStatusFilter(val)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                  onPress={() => { setMyStatusFilter(val); if (val === 'OVERDUE') setSelectedMonth('ALL'); }}
                   style={{
                     paddingVertical: 6,
                     paddingHorizontal: 12,
@@ -789,14 +849,11 @@ export function OvertimeManagement({
             </Card>
           ) : (
             filteredMyOtList.map(item => {
-              const meta = overtimeStatusMeta[item.status] || {
-                label: item.status,
-                color: p.text,
-                bg: p.card,
-                step: 'Đang xử lý',
-              };
+              const meta = getStatusMeta(item);
+              const overdue = isOverdueOvertime(item, now);
               const durationHours = calculateOvertimeHours(item.starts_at, item.ends_at);
-              const canCancel = item.status === 'PENDING_HR' || item.status === 'DRAFT';
+              const ownDraft = item.status === 'DRAFT' && !!profile?.user_id && item.created_by === profile.user_id;
+              const canCancel = item.status === 'PENDING_HR' || ownDraft;
               const needsConfirm = item.status === 'PENDING_EMPLOYEE_CONFIRMATION';
 
               return (
@@ -975,22 +1032,28 @@ export function OvertimeManagement({
                             Từ chối
                           </Text>
                         </Pressable>
-                        <Pressable
-                          onPress={() => void handleEmployeeConfirm(item.request_id)}
-                          style={{
-                            paddingVertical: 6,
-                            paddingHorizontal: 12,
-                            borderRadius: 8,
-                            backgroundColor: p.brand,
-                          }}
-                        >
-                          <Text style={{ fontFamily: 'BeVietnamBold', fontSize: 12, color: p.onBrand }}>
-                            Xác nhận OT
-                          </Text>
-                        </Pressable>
+                        {!overdue && (
+                          <Pressable
+                            accessibilityRole="button"
+                            onPress={() => void handleEmployeeConfirm(item)}
+                            style={{
+                              paddingVertical: 6,
+                              paddingHorizontal: 12,
+                              borderRadius: 8,
+                              backgroundColor: p.brand,
+                            }}
+                          >
+                            <Text style={{ fontFamily: 'BeVietnamBold', fontSize: 12, color: p.onBrand }}>
+                              Xác nhận OT
+                            </Text>
+                          </Pressable>
+                        )}
                       </View>
                     )}
 
+                    {ownDraft && (
+                      <Button title="Gửi duyệt" disabled={actionBusy} onPress={() => void sendDraft(item.request_id)} />
+                    )}
                     {/* Thao tác Hủy đơn */}
                     {canCancel && !needsConfirm && (
                       <Pressable
@@ -1097,9 +1160,10 @@ export function OvertimeManagement({
           </View>
 
           {/* Filter Pills */}
-          <View style={{ flexDirection: 'row', gap: 6 }}>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
             {[
               ['PENDING_ONLY', `Cần duyệt (${pendingOtApprovalCount})`],
+              ['OVERDUE', 'Quá hạn'],
               ['APPROVED', 'Đã duyệt'],
               ['ALL', 'Tất cả'],
             ].map(([val, labelText]) => {
@@ -1107,7 +1171,9 @@ export function OvertimeManagement({
               return (
                 <Pressable
                   key={val}
-                  onPress={() => setMgrStatusFilter(val)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                  onPress={() => { setMgrStatusFilter(val); if (val === 'OVERDUE') setSelectedMonth('ALL'); }}
                   style={{
                     paddingVertical: 6,
                     paddingHorizontal: 12,
@@ -1146,16 +1212,12 @@ export function OvertimeManagement({
             </Card>
           ) : (
             filteredManagerOtList.map(item => {
-              const meta = overtimeStatusMeta[item.status] || {
-                label: item.status,
-                color: p.text,
-                bg: p.card,
-                step: 'Đang xử lý',
-              };
+              const meta = getStatusMeta(item);
+              const overdue = isOverdueOvertime(item, now);
               const durationHours = calculateOvertimeHours(item.starts_at, item.ends_at);
               // Chỉ HR/Giám đốc duyệt OT; CHT và ADMIN chỉ theo dõi (backend trả 403).
               const isPendingApproval = item.status === 'PENDING_HR' && (isHrManager || isDirector)
-                && item.employee_id !== profile?.employee_id;
+                && item.employee_id !== profile?.employee_id && item.created_by !== profile?.user_id;
 
               return (
                 <Card key={item.request_id}>
@@ -1351,7 +1413,11 @@ export function OvertimeManagement({
                         <Pressable
                           accessibilityRole="button"
                           accessibilityLabel="Phê duyệt đơn OT"
-                          onPress={() => setConfirmApproveItem(item)}
+                          onPress={() => {
+                            setError('');
+                            setNotice('');
+                            setConfirmApproveItem(item);
+                          }}
                           disabled={actionBusy}
                           style={{
                             flexDirection: 'row',
@@ -1374,6 +1440,10 @@ export function OvertimeManagement({
                           </Text>
                         </Pressable>
                       </View>
+                    ) : item.status === 'DRAFT' && !!profile?.user_id && item.created_by === profile.user_id ? (
+                      <Button title="Gửi duyệt" disabled={actionBusy} onPress={() => void sendDraft(item.request_id)} />
+                    ) : overdue ? (
+                      <Label muted>Cần rà soát ngoại lệ</Label>
                     ) : (
                       <View>
                         <Text style={{ fontFamily: 'BeVietnam', fontSize: 11, color: p.muted }}>
@@ -1677,6 +1747,7 @@ export function OvertimeManagement({
                 onPress={() => void handleCreateOt()}
                 disabled={actionBusy || estimatedHours <= 0 || otReason.trim().length < 3}
               />
+              {showCreateModal && !!error && <Text accessibilityRole="alert" style={{ color: p.dangerText, fontFamily: 'BeVietnam', fontSize: 13 }}>{error}</Text>}
               <Button title="Hủy bỏ" secondary onPress={() => setShowCreateModal(false)} disabled={actionBusy} />
             </ScrollView>
           </View>
@@ -1732,25 +1803,28 @@ export function OvertimeManagement({
               </Pressable>
             </View>
 
-            {detailItem && (
+            {detailItem && detailStatus && (
               <ScrollView automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 10 }}>
                 {/* Status Badge Banner */}
                 <View
                   style={{
-                    backgroundColor: overtimeStatusMeta[detailItem.status]?.bg || p.bg,
+                    backgroundColor: detailStatus.bg,
                     padding: 12,
                     borderRadius: 6,
-                    flexDirection: 'row',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
+                    gap: 6,
                   }}
                 >
-                  <Text style={{ fontFamily: 'BeVietnamBold', fontSize: 13, color: overtimeStatusMeta[detailItem.status]?.color || p.text }}>
-                    {overtimeStatusMeta[detailItem.status]?.label || detailItem.status}
+                  <Text style={{ fontFamily: 'BeVietnamBold', fontSize: 13, color: detailStatus.color }}>
+                    {detailStatus.label}
                   </Text>
-                  <Text style={{ fontFamily: 'BeVietnam', fontSize: 12, color: overtimeStatusMeta[detailItem.status]?.color || p.text }}>
-                    {overtimeStatusMeta[detailItem.status]?.step}
+                  <Text style={{ fontFamily: 'BeVietnam', fontSize: 12, color: detailStatus.color }}>
+                    {detailStatus.step}
                   </Text>
+                  {isOverdueOvertime(detailItem, now) && (
+                    <Text style={{ fontFamily: 'BeVietnam', fontSize: 13, color: p.amberText, lineHeight: 18 }}>
+                      {overdueMessage}
+                    </Text>
+                  )}
                 </View>
 
                 {/* Nhân viên & Cửa hàng */}
@@ -1944,7 +2018,7 @@ export function OvertimeManagement({
       {/* ============================================================== */}
       {/* MODAL 3: XÁC NHẬN DUYỆT ĐƠN OT (QUẢN LÝ)                       */}
       {/* ============================================================== */}
-      <Modal visible={!!confirmApproveItem} transparent animationType="slide" onRequestClose={() => setConfirmApproveItem(null)}>
+      <Modal visible={!!confirmApproveItem} transparent animationType="slide" onRequestClose={() => { if (!actionBusy) setConfirmApproveItem(null); }}>
         <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
         <View
           style={{
@@ -1977,9 +2051,14 @@ export function OvertimeManagement({
                 </Text>
               </View>
             )}
-            <Text style={{ fontFamily: 'BeVietnam', fontSize: 12, color: p.muted }}>
-              Đơn sau khi duyệt sẽ chính thức có hiệu lực và được đối chiếu với chấm công thực tế để tính lương.
+            <Text style={{ fontFamily: 'BeVietnam', fontSize: 12, color: confirmOverdue ? p.amberText : p.muted }}>
+              {confirmOverdue ? overdueMessage : 'Đơn sau khi duyệt sẽ chính thức có hiệu lực và được đối chiếu với chấm công thực tế để tính lương.'}
             </Text>
+            {confirmApproveItem && !!error && (
+              <Text accessibilityRole="alert" style={{ fontFamily: 'BeVietnam', fontSize: 13, color: p.dangerText }}>
+                {error}
+              </Text>
+            )}
 
             <Button
               title={actionBusy ? 'Đang duyệt…' : 'Xác nhận phê duyệt (Cấp 2)'}

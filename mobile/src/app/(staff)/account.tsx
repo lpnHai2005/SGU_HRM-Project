@@ -67,6 +67,14 @@ export default function Account() {
         </Card>
       </Section>
 
+      {!!data?.employee_id && (
+        <Section title="Thu nhập">
+          <Card style={{ padding: 0, gap: 0, overflow: 'hidden' }}>
+            <NavRow icon="wallet-outline" title="Phiếu lương cá nhân" href="/(staff)/payroll" last />
+          </Card>
+        </Section>
+      )}
+
       {/* Security & app */}
       <Section title="Bảo mật & Cài đặt ứng dụng">
         <Card style={{ padding: 0, gap: 0, overflow: 'hidden' }}>

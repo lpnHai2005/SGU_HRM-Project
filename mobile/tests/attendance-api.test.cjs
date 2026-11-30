@@ -11,6 +11,11 @@ function client(fetch, url = 'https://test.local/api/v1', os = 'web', isDevice =
   return exports;
 }
 function response(status, data, retry = null) { return { ok: status < 400, status, headers: { get: () => retry }, json: async () => data }; }
+test('Vietnam calendar date crosses midnight independently of the device time zone', () => {
+  const { vietnamDate } = client(null);
+  assert.equal(vietnamDate(Date.parse('2026-11-30T16:59:59Z')), '2026-11-30');
+  assert.equal(vietnamDate(Date.parse('2026-11-30T17:00:00Z')), '2026-12-01');
+});
 test('emulator uses host alias; real devices keep configured URL', () => {
   assert.equal(client(null, 'https://api.example/api/v1', 'android', false).baseUrl, 'http://10.0.2.2:8000/api/v1');
   assert.equal(client(null, 'https://api.example/api/v1', 'android', true).baseUrl, 'https://api.example/api/v1');
@@ -56,4 +61,14 @@ test('missing API configuration fails without sending request', async () => {
 test('structured validation errors produce readable message', async () => {
   const api = client(async () => response(422, { detail: [{ loc: ['latitude'], msg: 'invalid' }] }));
   await assert.rejects(api.request('/mobile-attendance/check-in', 'token', {}), e => e.status === 422 && typeof e.message === 'string');
+});
+test('OT requests preserve the idempotency key and actionable API message', async () => {
+  const api = client(async (_, options) => {
+    assert.equal(options.headers['Idempotency-Key'], 'same-attempt-id');
+    assert.equal(options.headers.Authorization, 'Bearer token');
+    return response(409, { detail: { code: 'OVERTIME_EXCEPTION_REVIEW_REQUIRED', message: 'Ca OT đã bắt đầu.' } });
+  });
+  await assert.rejects(api.request('/overtime-requests', 'token', {}, undefined, undefined, {
+    'Idempotency-Key': 'same-attempt-id',
+  }), e => e.status === 409 && e.message === 'Ca OT đã bắt đầu.');
 });

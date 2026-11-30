@@ -1,10 +1,12 @@
 import { CalendarPanel, calendarToday, isoDate } from '@/components/calendar-picker';
 import { AppIcon, AppText as Text } from '@/components/app-icon';
-import { useFocusEffect } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import * as DocumentPicker from 'expo-document-picker';
 import { useCallback, useEffect, useRef, useState, useMemo } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   Animated,
   Modal,
@@ -17,7 +19,8 @@ import { Button, Card, Input, Label, styles, usePalette } from '@/components/att
 import { LoadingBar } from '@/components/loading-bar';
 import { useSession } from '@/contexts/session';
 import { useNotifications } from '@/contexts/notifications';
-import { ApiError } from '@/services/attendance';
+import { ApiError, vietnamDate, vietnamPeriod } from '@/services/attendance';
+import { leaveProofTypes, uploadLeaveProof, validateLeaveProof } from '@/services/leave-proof';
 import type { Profile } from '@/services/staff';
 import { storeLabel } from '@/services/presentation';
 import { OvertimeManagement } from '@/components/overtime-management';
@@ -31,6 +34,8 @@ import {
   hrApproveLeave,
   rejectLeave,
   cancelLeave,
+  isOverdueLeave,
+  isPendingLeave,
   leaveStatusMeta,
   type LeaveType,
   type LeaveBalance,
@@ -138,6 +143,14 @@ export function formatDateTimeDMY(dateTimeStr: string | null | undefined): strin
 export default function RequestsScreen() {
   const p = usePalette();
   const { token, signOut, getProfile } = useSession();
+  const { view } = useLocalSearchParams<{ view?: string }>();
+  const [now, setNow] = useState(Date.now);
+  const todayVietnam = vietnamDate(now);
+  useFocusEffect(useCallback(() => {
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, []));
 
   // 1. Profile & Roles
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -161,8 +174,8 @@ export default function RequestsScreen() {
   const [showCreateOtModal, setShowCreateOtModal] = useState(false);
 
   // Hiệu ứng nút "Đăng ký OT" trượt từ bên phải vào màn hình khi chuyển tab
-  const slideAnim = useRef(new Animated.Value(200)).current;
-  const opacityAnim = useRef(new Animated.Value(0)).current;
+  const [slideAnim] = useState(() => new Animated.Value(200));
+  const [opacityAnim] = useState(() => new Animated.Value(0));
 
   const triggerButtonSlideIn = useCallback(() => {
     slideAnim.setValue(200);
@@ -193,10 +206,7 @@ export default function RequestsScreen() {
   const [searchQuery, setSearchQuery] = useState('');
 
   // Month Filter State (with horizontal scroll pills)
-  const [selectedMonth, setSelectedMonth] = useState<string>(() => {
-    const now = new Date();
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-  });
+  const [selectedMonth, setSelectedMonth] = useState(vietnamPeriod);
 
   // 5. Submit Form Popup Overlay State
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -206,6 +216,8 @@ export default function RequestsScreen() {
   const [totalDays, setTotalDays] = useState('1');
   const [reason, setReason] = useState('');
   const [attachmentUrl, setAttachmentUrl] = useState('');
+  const [proof, setProof] = useState<{ asset: DocumentPicker.DocumentPickerAsset; url?: string } | null>(null);
+  const [formError, setFormError] = useState('');
 
   const [calendarAnchor, setCalendarAnchor] = useState(calendarToday);
   const [calTarget, setCalTarget] = useState<'start' | 'end'>('start');
@@ -245,6 +257,7 @@ export default function RequestsScreen() {
     }
     setCalendarAnchor(isoDate(now));
     setCalTarget('start');
+    setFormError('');
     setShowCreateModal(true);
   };
 
@@ -273,6 +286,15 @@ export default function RequestsScreen() {
   const isManager = isStoreManager || isHrManager || isDirector || isAdmin;
   const isStoreOnly = isStoreManager && !isHrManager && !isDirector && !isAdmin;
   const isViewOnly = isAdmin && !isStoreManager && !isHrManager && !isDirector;
+  useFocusEffect(useCallback(() => {
+    if (view !== 'approvals' || !profile) return;
+    setDomainTab('leaves');
+    setActiveTab(isManager ? 'manager_approvals' : 'my_leaves');
+    setMgrStatusFilter('PENDING_ONLY');
+    setSelectedMonth('ALL');
+    setSearchQuery('');
+    router.setParams({ view: undefined });
+  }, [view, profile, isManager]));
   // CHT duyệt cấp 1 đơn nhân viên; HR duyệt đơn NV/CHT; Giám đốc duyệt đơn HR/Admin (No Self-Approval).
   const canActOnLeave = useCallback((item: LeaveRequestItem) => {
     if (item.employee_id === profile?.employee_id) return false;
@@ -280,6 +302,9 @@ export default function RequestsScreen() {
     if (isHrManager) return item.status === 'PENDING' || item.status === 'STORE_APPROVED';
     return isStoreManager && item.status === 'PENDING' && !item.is_store_manager_request;
   }, [profile?.employee_id, isDirector, isHrManager, isStoreManager]);
+  const getLeaveStatusMeta = (item: LeaveRequestItem) => isOverdueLeave(item, todayVietnam)
+    ? { label: 'Quá hạn', color: p.amberText, bg: p.amberBg }
+    : leaveStatusMeta[item.status] ?? { label: item.status, color: p.text, bg: p.card };
   // Backend: tự đăng ký OT cần vai trò EMPLOYEE (không phải CHT); tạo hộ chỉ CHT.
   const canCreateOt = otScopeTab === 'manager_ot'
     ? isStoreManager
@@ -501,6 +526,19 @@ export default function RequestsScreen() {
     return '';
   }, [startDate, endDate, totalDays, selectedTypeInfo, balance]);
 
+  const handlePickProof = async () => {
+    try {
+      const result = await DocumentPicker.getDocumentAsync({ type: leaveProofTypes, copyToCacheDirectory: true });
+      if (result.canceled) return;
+      const asset = result.assets[0];
+      validateLeaveProof(asset);
+      setProof({ asset });
+      setFormError('');
+    } catch (e) {
+      setFormError(e instanceof Error ? e.message : 'Không mở được tệp minh chứng.');
+    }
+  };
+
   // Submit Leave Request
   const handleSubmitLeave = async () => {
     if (!token || lock.current) return;
@@ -508,40 +546,46 @@ export default function RequestsScreen() {
     const p1 = parseDMY(startDate);
     const p2 = parseDMY(endDate);
     if (!selectedTypeId || !p1 || !p2) {
-      setError('Vui lòng chọn loại đơn và nhập ngày hợp lệ định dạng DD-MM-YYYY.');
+      setFormError('Vui lòng chọn loại đơn và nhập ngày hợp lệ định dạng DD-MM-YYYY.');
       return;
     }
     const d1 = new Date(p1.year, p1.month, p1.day);
     const d2 = new Date(p2.year, p2.month, p2.day);
     if (d1 > d2) {
-      setError('Ngày bắt đầu không được lớn hơn ngày kết thúc.');
+      setFormError('Ngày bắt đầu không được lớn hơn ngày kết thúc.');
       return;
     }
     if (!(Number(totalDays) > 0)) {
-      setError('Số ngày xin nghỉ phải lớn hơn 0.');
+      setFormError('Số ngày xin nghỉ phải lớn hơn 0.');
       return;
     }
     if (!reason.trim()) {
-      setError('Vui lòng nhập lý do xin nghỉ.');
+      setFormError('Vui lòng nhập lý do xin nghỉ.');
       return;
     }
     if (formValidationMsg) {
-      setError(formValidationMsg);
+      setFormError(formValidationMsg);
       return;
     }
-    if (selectedTypeInfo?.requires_attachment && !/^https:\/\//.test(attachmentUrl.trim())) {
-      setError('Loại đơn này yêu cầu đường dẫn HTTPS tài liệu minh chứng hợp lệ.');
+    const proofLink = attachmentUrl.trim();
+    if (!proof && ((selectedTypeInfo?.requires_attachment && !proofLink) || (proofLink && !/^https:\/\//i.test(proofLink)))) {
+      setFormError('Chọn tệp minh chứng hoặc nhập liên kết HTTPS hợp lệ.');
       return;
     }
 
     lock.current = true;
     setActionBusy(true);
-    setError('');
+    setFormError('');
     setNotice('');
 
     try {
       const isoStart = toISODateString(startDate);
       const isoEnd = toISODateString(endDate);
+      let url = proofLink;
+      if (proof) {
+        url = proof.url || await uploadLeaveProof(token, proof.asset);
+        if (!proof.url) setProof({ ...proof, url });
+      }
 
       const res = await submitLeave(token, {
         leave_type_id: selectedTypeId,
@@ -549,13 +593,14 @@ export default function RequestsScreen() {
         end_date: isoEnd,
         total_days: Number(totalDays),
         reason: reason.trim(),
-        attachment_url: attachmentUrl.trim() || null,
+        attachment_url: url || null,
       });
 
       setShowCreateModal(false);
       setNotice(`${res.message || 'Nộp đơn nghỉ phép thành công! Đơn đã vào quy trình chờ duyệt.'}`);
       setReason('');
       setAttachmentUrl('');
+      setProof(null);
       const todayStr = formatDateToDMY(new Date());
       setStartDate(todayStr);
       setEndDate(todayStr);
@@ -571,7 +616,7 @@ export default function RequestsScreen() {
 
       await loadLeaveData();
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Không gửi được đơn nghỉ phép.');
+      setFormError(e instanceof Error ? e.message : 'Không gửi được đơn nghỉ phép.');
       if (e instanceof ApiError && e.status === 401) void signOut();
     } finally {
       lock.current = false;
@@ -647,6 +692,11 @@ export default function RequestsScreen() {
   // Manager Reject Request
   const handleRejectRequest = async () => {
     if (!token || !selectedRequest) return;
+    if (isOverdueLeave(selectedRequest, vietnamDate())) {
+      setModalMode(null);
+      setError('Kỳ nghỉ đã kết thúc. Đơn này không còn có thể bị từ chối.');
+      return;
+    }
     if (!rejectionReasonInput.trim()) {
       setError('Vui lòng nhập lý do từ chối đơn nghỉ phép.');
       return;
@@ -677,7 +727,9 @@ export default function RequestsScreen() {
       list = list.filter(r => r.start_date.startsWith(selectedMonth) || r.end_date.startsWith(selectedMonth));
     }
     if (myStatusFilter === 'PENDING') {
-      list = list.filter(r => r.status === 'PENDING' || r.status === 'STORE_APPROVED');
+      list = list.filter(r => isPendingLeave(r) && !isOverdueLeave(r, todayVietnam));
+    } else if (myStatusFilter === 'OVERDUE') {
+      list = list.filter(r => isOverdueLeave(r, todayVietnam));
     } else if (myStatusFilter === 'APPROVED') {
       list = list.filter(r => r.status === 'HR_APPROVED');
     } else if (myStatusFilter === 'REJECTED') {
@@ -699,7 +751,7 @@ export default function RequestsScreen() {
     }
 
     return list;
-  }, [myLeaves, selectedMonth, myStatusFilter, searchQuery]);
+  }, [myLeaves, selectedMonth, myStatusFilter, searchQuery, todayVietnam]);
 
   const filteredManagerLeaves = useMemo(() => {
     let candidateList = managerLeaves.filter(r => r.employee_id !== profile?.employee_id);
@@ -708,11 +760,9 @@ export default function RequestsScreen() {
     }
 
     if (mgrStatusFilter === 'PENDING_ONLY') {
-      if (isStoreOnly) {
-        candidateList = candidateList.filter(r => r.status === 'PENDING');
-      } else {
-        candidateList = candidateList.filter(r => r.status === 'PENDING' || r.status === 'STORE_APPROVED');
-      }
+      candidateList = candidateList.filter(r => (isStoreOnly ? r.status === 'PENDING' : isPendingLeave(r)) && !isOverdueLeave(r, todayVietnam));
+    } else if (mgrStatusFilter === 'OVERDUE') {
+      candidateList = candidateList.filter(r => isOverdueLeave(r, todayVietnam));
     } else if (mgrStatusFilter === 'APPROVED') {
       candidateList = candidateList.filter(r => r.status === 'HR_APPROVED');
     }
@@ -734,11 +784,11 @@ export default function RequestsScreen() {
     }
 
     return candidateList;
-  }, [managerLeaves, profile?.employee_id, selectedMonth, mgrStatusFilter, isStoreOnly, searchQuery]);
+  }, [managerLeaves, profile?.employee_id, selectedMonth, mgrStatusFilter, isStoreOnly, searchQuery, todayVietnam]);
 
   const pendingApprovalCount = useMemo(() => {
-    return managerLeaves.filter(canActOnLeave).length;
-  }, [managerLeaves, canActOnLeave]);
+    return managerLeaves.filter(item => canActOnLeave(item) && !isOverdueLeave(item, todayVietnam)).length;
+  }, [managerLeaves, canActOnLeave, todayVietnam]);
 
   // Dedicated multi-step approval progress indicator for overview cards
   const renderApprovalProgressBox = (item: LeaveRequestItem) => {
@@ -973,10 +1023,11 @@ export default function RequestsScreen() {
           </View>
 
           {/* Status Filter Tabs */}
-          <View style={{ flexDirection: 'row', gap: 6 }}>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
             {[
               ['ALL', 'Tất cả'],
               ['PENDING', 'Chờ duyệt'],
+              ['OVERDUE', 'Quá hạn'],
               ['APPROVED', 'Đã duyệt'],
               ['REJECTED', 'Từ chối / Hủy'],
             ].map(([val, labelText]) => {
@@ -984,7 +1035,9 @@ export default function RequestsScreen() {
               return (
                 <Pressable
                   key={val}
-                  onPress={() => setMyStatusFilter(val)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                  onPress={() => { setMyStatusFilter(val); if (val === 'OVERDUE') setSelectedMonth('ALL'); }}
                   style={{
                     paddingVertical: 6,
                     paddingHorizontal: 12,
@@ -1010,12 +1063,7 @@ export default function RequestsScreen() {
 
           {/* My leave requests: whole card opens the detail sheet */}
           {filteredMyLeaves.map(item => {
-            const meta = leaveStatusMeta[item.status] || {
-              label: item.status,
-              color: p.text,
-              bg: p.card,
-              step: 'Đang xử lý',
-            };
+            const meta = getLeaveStatusMeta(item);
             const canCancel = item.status === 'PENDING';
 
             return (
@@ -1141,9 +1189,10 @@ export default function RequestsScreen() {
           </View>
 
           {/* Filter Pills */}
-          <View style={{ flexDirection: 'row', gap: 6 }}>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
             {[
               ['PENDING_ONLY', `Cần duyệt (${pendingApprovalCount})`],
+              ['OVERDUE', 'Quá hạn'],
               ['APPROVED', 'Đã duyệt'],
               ['ALL', 'Tất cả'],
             ].map(([val, labelText]) => {
@@ -1151,7 +1200,9 @@ export default function RequestsScreen() {
               return (
                 <Pressable
                   key={val}
-                  onPress={() => setMgrStatusFilter(val)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                  onPress={() => { setMgrStatusFilter(val); if (val === 'OVERDUE') setSelectedMonth('ALL'); }}
                   style={{
                     paddingVertical: 6,
                     paddingHorizontal: 12,
@@ -1177,12 +1228,7 @@ export default function RequestsScreen() {
 
           {/* Requests awaiting this manager: tap the card for details, act with the two buttons */}
           {filteredManagerLeaves.map(item => {
-            const meta = leaveStatusMeta[item.status] || {
-              label: item.status,
-              color: p.text,
-              bg: p.card,
-              step: 'Đang xử lý',
-            };
+            const meta = getLeaveStatusMeta(item);
             const isPendingHr = item.status === 'STORE_APPROVED';
             const canApprove = canActOnLeave(item);
             const initials = (item.employee_name || 'NV').split(' ').slice(-2).map(w => w[0]).join('').toUpperCase();
@@ -1225,18 +1271,20 @@ export default function RequestsScreen() {
 
                 {canApprove && (
                   <View style={{ flexDirection: 'row', gap: 8, marginTop: 2 }}>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`Từ chối đơn của ${item.employee_name || 'nhân viên'}`}
-                      onPress={() => {
-                        setSelectedRequest(item);
-                        setRejectionReasonInput('');
-                        setModalMode('reject');
-                      }}
-                      style={({ pressed }) => ({ flex: 1, height: 42, borderRadius: 6, borderWidth: 1, borderColor: p.line, backgroundColor: pressed ? p.dangerBg : p.card, alignItems: 'center', justifyContent: 'center' })}
-                    >
-                      <Text style={{ fontFamily: 'BeVietnamBold', fontSize: 13, color: p.dangerText }}>Từ chối</Text>
-                    </Pressable>
+                    {!isOverdueLeave(item, todayVietnam) && (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`Từ chối đơn của ${item.employee_name || 'nhân viên'}`}
+                        onPress={() => {
+                          setSelectedRequest(item);
+                          setRejectionReasonInput('');
+                          setModalMode('reject');
+                        }}
+                        style={({ pressed }) => ({ flex: 1, height: 42, borderRadius: 6, borderWidth: 1, borderColor: p.line, backgroundColor: pressed ? p.dangerBg : p.card, alignItems: 'center', justifyContent: 'center' })}
+                      >
+                        <Text style={{ fontFamily: 'BeVietnamBold', fontSize: 13, color: p.dangerText }}>Từ chối</Text>
+                      </Pressable>
+                    )}
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel={`Duyệt đơn của ${item.employee_name || 'nhân viên'}`}
@@ -1275,6 +1323,7 @@ export default function RequestsScreen() {
         <OvertimeManagement
           token={token}
           profile={profile}
+          now={now}
           isManager={isManager}
           isStoreManager={isStoreManager}
           isHrManager={isHrManager}
@@ -1293,7 +1342,7 @@ export default function RequestsScreen() {
 
       {/* 9. POPUP OVERLAY TẠO ĐƠN NGHỈ PHÉP MỚI (CREATE LEAVE MODAL)   */}
       {/* ============================================================== */}
-      <Modal visible={showCreateModal} transparent animationType="slide" onRequestClose={() => setShowCreateModal(false)}>
+      <Modal visible={showCreateModal} transparent animationType="slide" onRequestClose={() => { if (!actionBusy) setShowCreateModal(false); }}>
         <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
         <View
           style={{
@@ -1338,7 +1387,10 @@ export default function RequestsScreen() {
                 <Label muted>Hệ thống tự động kiểm soát số dư phép năm theo quy định TechZone.</Label>
               </View>
               <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Đóng form xin nghỉ phép"
                 onPress={() => setShowCreateModal(false)}
+                disabled={actionBusy}
                 hitSlop={10}
                 style={{
                   width: 32,
@@ -1367,6 +1419,7 @@ export default function RequestsScreen() {
                       accessibilityRole="button"
                       onPress={() => setSelectedTypeId(t.leave_type_id)}
                       style={{
+                        maxWidth: '100%',
                         paddingVertical: 8,
                         paddingHorizontal: 12,
                         borderRadius: 8,
@@ -1377,6 +1430,7 @@ export default function RequestsScreen() {
                     >
                       <Text
                         style={{
+                          flexShrink: 1,
                           fontFamily: isSelected ? 'BeVietnamBold' : 'BeVietnam',
                           fontSize: 13,
                           color: isSelected ? p.onBrand : p.text,
@@ -1413,7 +1467,7 @@ export default function RequestsScreen() {
                   </Text>
                   {selectedTypeInfo.requires_attachment && (
                     <Text style={{ fontFamily: 'BeVietnamBold', fontSize: 12, color: p.dangerText }}>
-                      * Bắt buộc đính kèm link tài liệu minh chứng (Giấy viện, Giấy kết hôn, Đơn thôi việc).
+                      * Cần đính kèm minh chứng phù hợp, ví dụ giấy ra viện hoặc giấy đăng ký kết hôn.
                     </Text>
                   )}
                 </View>
@@ -1590,18 +1644,33 @@ export default function RequestsScreen() {
                 onChangeText={setReason}
               />
 
-              <Label>Tài liệu minh chứng (URL)</Label>
-              <Input
-                placeholder="Link HTTPS ảnh chụp giấy viện / chứng từ (nếu có)"
-                accessibilityLabel="Tài liệu minh chứng"
-                value={attachmentUrl}
-                onChangeText={setAttachmentUrl}
-                autoCapitalize="none"
-              />
+              <Label>Tài liệu minh chứng{selectedTypeInfo?.requires_attachment ? ' (*)' : ''}</Label>
+              <Button title={proof ? 'Đổi tệp minh chứng' : 'Chọn ảnh hoặc PDF'} icon="attach-outline" secondary disabled={actionBusy} onPress={() => void handlePickProof()} />
+              {proof ? (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                  <Text style={{ flex: 1, color: p.text, fontFamily: 'BeVietnam', fontSize: 13 }}>{proof.asset.name}</Text>
+                  <Button title="Bỏ tệp" secondary disabled={actionBusy} onPress={() => { setProof(null); setFormError(''); }} />
+                </View>
+              ) : (
+                <Input
+                  placeholder="Hoặc dán liên kết HTTPS"
+                  accessibilityLabel="Liên kết tài liệu minh chứng"
+                  value={attachmentUrl}
+                  onChangeText={value => { setAttachmentUrl(value); setFormError(''); }}
+                  autoCapitalize="none"
+                  editable={!actionBusy}
+                />
+              )}
+              <Label muted>PDF tối đa 1 MB. Ảnh JPG, PNG hoặc WebP tối đa 10 MB trước khi nén.</Label>
+              {!!formError && (
+                <Text accessibilityRole="alert" style={{ color: p.dangerText, fontFamily: 'BeVietnam', fontSize: 13 }}>
+                  {formError}
+                </Text>
+              )}
 
               <View style={{ marginTop: 8, gap: 10 }}>
                 <Button
-                  title={actionBusy ? 'Đang gửi đơn…' : 'Gửi đơn xin nghỉ'}
+                  title={actionBusy ? (proof && !proof.url ? 'Đang tải minh chứng…' : 'Đang gửi đơn…') : 'Gửi đơn xin nghỉ'}
                   onPress={() => void handleSubmitLeave()}
                   disabled={actionBusy || !!formValidationMsg || !startDate || !endDate || !reason.trim()}
                 />
@@ -1661,6 +1730,8 @@ export default function RequestsScreen() {
                 <Label muted>{detailItem?.employee_name} · {detailItem?.employee_code || `#${detailItem?.employee_id}`}</Label>
               </View>
               <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Đóng chi tiết đơn nghỉ phép"
                 onPress={() => setDetailItem(null)}
                 hitSlop={10}
                 style={{
@@ -1683,11 +1754,7 @@ export default function RequestsScreen() {
                 <>
                   {/* Status Banner */}
                   {(() => {
-                    const meta = leaveStatusMeta[detailItem.status] || {
-                      label: detailItem.status,
-                      color: p.text,
-                      bg: p.bg,
-                    };
+                    const meta = getLeaveStatusMeta(detailItem);
                     return (
                       <View
                         style={{
@@ -1702,7 +1769,9 @@ export default function RequestsScreen() {
                           {meta.label}
                         </Text>
                         <Text style={{ fontFamily: 'BeVietnam', fontSize: 13, color: meta.color, marginTop: 4, lineHeight: 18 }}>
-                          {detailItem.status === 'HR_APPROVED'
+                          {isOverdueLeave(detailItem, todayVietnam)
+                            ? 'Kỳ nghỉ đã kết thúc và đơn vẫn chờ phê duyệt.'
+                            : detailItem.status === 'HR_APPROVED'
                             ? 'Đã hoàn tất phê duyệt chính thức bởi Phòng Nhân sự.'
                             : detailItem.status === 'STORE_APPROVED'
                             ? 'Cửa hàng trưởng đã duyệt Cấp 1 · Đang chờ Trưởng phòng Nhân sự duyệt Cấp 2.'
@@ -1781,16 +1850,16 @@ export default function RequestsScreen() {
                   </View>
 
                   {/* TÀI LIỆU MINH CHỨNG */}
-                  {!!detailItem.attachment_url && (
+                  {detailItem.attachment_url && /^https?:\/\//i.test(detailItem.attachment_url) && (
                     <View style={{ gap: 6 }}>
                       <Text style={{ fontSize: 12, fontFamily: 'BeVietnamBold', color: p.muted, textTransform: 'uppercase', letterSpacing: 0.5 }}>
                         Tài liệu minh chứng
                       </Text>
-                      <View style={{ backgroundColor: p.bg, padding: 12, borderRadius: 6, borderWidth: 1, borderColor: p.line }}>
-                        <Text style={{ fontSize: 13, color: p.indigoText, fontFamily: 'BeVietnamBold' }}>
-                          <AppIcon name="link-outline" size={14} /> {detailItem.attachment_url}
-                        </Text>
-                      </View>
+                      <Button title="Mở tài liệu minh chứng" icon="link-outline" secondary onPress={() => {
+                        if (detailItem.attachment_url) void Linking.openURL(detailItem.attachment_url).catch(() => {
+                          Alert.alert('Không mở được tài liệu minh chứng');
+                        });
+                      }} />
                     </View>
                   )}
 
@@ -1923,7 +1992,7 @@ export default function RequestsScreen() {
                             disabled={actionBusy}
                           />
                         </View>
-                        {!((detailItem.end_date || detailItem.start_date) && (detailItem.end_date || detailItem.start_date) < new Date().toISOString().slice(0, 10)) && (
+                        {!isOverdueLeave(detailItem, todayVietnam) && (
                           <View style={{ flex: 1 }}>
                             <Button
                               title="Từ chối"
@@ -2016,6 +2085,8 @@ export default function RequestsScreen() {
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
               <Label large>Xác nhận phê duyệt đơn</Label>
               <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Đóng xác nhận duyệt đơn"
                 onPress={() => setModalMode(null)}
                 hitSlop={10}
                 style={{
@@ -2095,6 +2166,8 @@ export default function RequestsScreen() {
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
               <Label large>Từ chối đơn xin nghỉ</Label>
               <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Đóng xác nhận từ chối đơn"
                 onPress={() => setModalMode(null)}
                 hitSlop={10}
                 style={{

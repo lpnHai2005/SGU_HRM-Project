@@ -9,10 +9,10 @@ import { LoadingBar } from '@/components/loading-bar';
 import { useResource } from '@/hooks/use-resource';
 import { useSession } from '@/contexts/session';
 import { usePreferences } from '@/contexts/preferences';
-import { shortcuts, statusLabels, type Profile, type Schedule } from '@/services/staff';
-import { assignedShift, shiftProgress, storeLabel } from '@/services/presentation';
-import { clockTime, vietnamPeriod, type Today } from '@/services/attendance';
-import { type EmployeeSummaryData, type ManagerDashboardKpis } from '@/services/dashboard';
+import { canViewWorkforceReports, shortcuts, statusLabels, type Profile, type Schedule } from '@/services/staff';
+import { assignedShift, nearbyScheduleDates, shiftProgress, storeLabel } from '@/services/presentation';
+import { clockTime, vietnamDate, type Today } from '@/services/attendance';
+import { dashboardKpisPath, type EmployeeSummaryData, type ManagerDashboardKpis } from '@/services/dashboard';
 import { useNotifications } from '@/contexts/notifications';
 import { MobileGreetingAlert } from '@/components/greeting-alert';
 
@@ -23,25 +23,31 @@ export default function Home() {
   const insets = useSafeAreaInsets();
   const { signOut } = useSession();
   const { prefs } = usePreferences();
-  const currentPeriod = vietnamPeriod();
+  const [clock, setClock] = useState(Date.now);
+  const date = vietnamDate(clock);
+  const currentPeriod = date.slice(0, 7);
+  const nearbyDates = nearbyScheduleDates(date);
+  const adjacentPeriod = nearbyDates.find(day => !day.startsWith(currentPeriod))?.slice(0, 7);
   const profile = useResource<Profile>('/auth/me', 30000);
   const today = useResource<Today>('/attendances/today-status', 30000);
   const schedules = useResource<Schedule[]>(`/mobile-attendance/my-schedules?period=${currentPeriod}`, 30000);
+  const adjacentSchedules = useResource<Schedule[]>(adjacentPeriod ? `/mobile-attendance/my-schedules?period=${adjacentPeriod}` : null, 30000);
 
   const userRoles = profile.data?.roles || [];
-  const isStoreManager = userRoles.includes('STORE_MANAGER');
-  const isManager = isStoreManager || ['HR_MANAGER', 'DIRECTOR', 'ADMIN'].some(r => userRoles.includes(r));
-  const canSeeReports = ['HR_MANAGER', 'DIRECTOR'].some(r => userRoles.includes(r));
+  const canSeeReports = canViewWorkforceReports(userRoles);
+  const isStoreManager = userRoles.includes('STORE_MANAGER') && !canSeeReports;
+  const canSeeKpis = canSeeReports || isStoreManager;
 
   const summary = useResource<EmployeeSummaryData>(`/attendances/my-summary?period=${currentPeriod}`, 30000);
-  const managerStats = useResource<ManagerDashboardKpis>(canSeeReports ? '/reports/dashboard-kpis' : null, 30000);
+  const managerStats = useResource<ManagerDashboardKpis>(canSeeKpis ? dashboardKpisPath(isStoreManager) : null, 30000);
+  const pendingLeaves = canSeeKpis ? managerStats.data?.pending_leaves ?? 0 : 0;
 
   const { notifications, unreadCount, setCenterOpen, dispatchNotification } = useNotifications();
 
   // Auto-alert manager for pending leave requests requiring approval without re-pushing read/existing alerts
   useEffect(() => {
-    if (isManager && managerStats.data?.pending_leaves && managerStats.data.pending_leaves > 0) {
-      const count = managerStats.data.pending_leaves;
+    if (pendingLeaves > 0) {
+      const count = pendingLeaves;
       const batchKey = `pending-leaves-batch-${count}`;
       const alreadyHandled = notifications.some(
         n => n.data?.batchKey === batchKey || (n.data?.pendingCount === count && n.read)
@@ -51,19 +57,21 @@ export default function Home() {
           type: 'leave_approval',
           title: 'Đơn nghỉ phép chờ duyệt',
           body: `Có ${count} đơn nghỉ phép đang chờ bạn phê duyệt. Chạm để xem và duyệt nhanh.`,
-          actionUrl: '/(staff)/requests',
+          actionUrl: '/(staff)/requests?view=approvals',
           data: { batchKey, pendingCount: count },
         });
       }
     }
-  }, [isManager, managerStats.data?.pending_leaves, notifications, dispatchNotification]);
+  }, [pendingLeaves, notifications, dispatchNotification]);
 
   const [drawer, setDrawer] = useState(false);
   const [error, setError] = useState('');
-  const [clock, setClock] = useState(Date.now);
-  useFocusEffect(useCallback(() => { const tick = setInterval(() => setClock(Date.now()), 30000); return () => clearInterval(tick); }, []));
+  useFocusEffect(useCallback(() => {
+    setClock(Date.now());
+    const tick = setInterval(() => setClock(Date.now()), 30000);
+    return () => clearInterval(tick);
+  }, []));
 
-  const date = new Date().toLocaleDateString('en-CA', { timeZone: TZ });
   const initials = profile.data?.full_name?.split(' ').slice(-2).map(v => v[0]).join('') || 'TZ';
 
   const operations: [AppIconName, string, Href][] = [
@@ -86,20 +94,19 @@ export default function Home() {
 
   const isWorking = !!today.data?.can_check_out;
   const finished = !isWorking && !!today.data?.check_out_time;
-  const assigned = assignedShift(today.data, schedules.data || [], date);
+  const assigned = assignedShift(today.data, [...(schedules.data || []), ...(adjacentPeriod ? adjacentSchedules.data || [] : [])], date, clock);
   const storeDisplay = storeLabel(profile.data?.store_name);
   const progress = isWorking ? shiftProgress(today.data?.check_in_time, today.data?.attendance_context?.actual.work_hours, clock) : null;
   const statusText = today.data?.check_in_time ? statusLabels[today.data.status] || today.data.status : '—';
   const statusTone = today.data?.status === 'NORMAL' ? p.emeraldText : today.data?.check_in_time ? p.amberText : p.muted;
-  const pendingLeaves = isManager ? managerStats.data?.pending_leaves || 0 : 0;
   const enabledShortcuts = shortcuts.filter(item => prefs.shortcuts.includes(item.key));
-  const anyError = profile.error || today.error || schedules.error || (canSeeReports && managerStats.error) || error;
-  const reloadAll = () => { profile.reload(); today.reload(); schedules.reload(); summary.reload(); managerStats.reload(); };
+  const anyError = profile.error || today.error || schedules.error || (adjacentPeriod && adjacentSchedules.error) || (canSeeKpis && managerStats.error) || error;
+  const reloadAll = () => { profile.reload(); today.reload(); schedules.reload(); adjacentSchedules.reload(); summary.reload(); managerStats.reload(); };
 
   return (
     <View style={{ flex: 1, backgroundColor: p.bg }}>
       <ScrollView
-        refreshControl={<RefreshControl refreshing={profile.loading || today.loading || schedules.loading || summary.loading || managerStats.loading} onRefresh={reloadAll} />}
+        refreshControl={<RefreshControl refreshing={profile.loading || today.loading || schedules.loading || adjacentSchedules.loading || summary.loading || managerStats.loading} onRefresh={reloadAll} />}
         contentContainerStyle={[styles.content, { paddingTop: insets.top + 8, gap: 16 }]}
       >
         {/* Top bar: menu · brand · notifications · avatar */}
@@ -205,7 +212,7 @@ export default function Home() {
         {pendingLeaves > 0 && (
           <Pressable
             accessibilityRole="button"
-            onPress={() => router.push('/(staff)/requests')}
+            onPress={() => router.push('/(staff)/requests?view=approvals')}
             style={{ flexDirection: 'row', gap: 10, padding: 14, borderRadius: 8, backgroundColor: p.emeraldBg, borderWidth: 1, borderColor: p.dark ? 'rgba(16,185,129,0.25)' : 'rgba(16,185,129,0.22)' }}
           >
             <Text style={{ color: p.emeraldText, fontSize: 14, lineHeight: 20 }}>✦</Text>
@@ -217,7 +224,7 @@ export default function Home() {
         )}
 
         {/* Month / chain metrics */}
-        {isManager ? (
+        {canSeeKpis ? (
           <View style={{ gap: 8 }}>
             <SectionTitle title={isStoreManager ? storeDisplay : 'Toàn chuỗi TechZone'} action="Dashboard →" onPress={() => router.push('/(staff)/dashboard')} />
             <View style={{ flexDirection: 'row', gap: 10 }}>
@@ -226,7 +233,7 @@ export default function Home() {
             </View>
             <View style={{ flexDirection: 'row', gap: 10 }}>
               <MetricBox label="Đi muộn hôm nay" value={managerStats.data?.attendance_today?.late ?? '—'} subtext="Trong ngày" variant={managerStats.data?.attendance_today?.late ? 'warning' : 'neutral'} />
-              <MetricBox label="Đơn chờ duyệt" value={managerStats.data?.pending_leaves ?? '—'} subtext="Cần xử lý" onPress={() => router.push('/(staff)/requests')} />
+              <MetricBox label="Đơn chờ duyệt" value={managerStats.data?.pending_leaves ?? '—'} subtext="Cần xử lý" onPress={() => router.push('/(staff)/requests?view=approvals')} />
             </View>
           </View>
         ) : (
@@ -245,21 +252,21 @@ export default function Home() {
 
         {/* Week strip */}
         <Card style={{ gap: 12 }}>
-          <SectionTitle title="Lịch biểu tuần này" action="Xem lịch →" onPress={() => router.push('/(staff)/schedules')} />
+          <SectionTitle title="Lịch ca 7 ngày" action="Xem lịch →" onPress={() => router.push(`/(staff)/schedules?period=${currentPeriod}`)} />
           <View style={{ flexDirection: 'row', gap: 4 }}>
-            {Array.from({ length: 7 }, (_, i) => {
-              const d = new Date(`${date}T12:00:00+07:00`);
-              d.setUTCDate(d.getUTCDate() + i - 3);
-              const key = d.toLocaleDateString('en-CA', { timeZone: TZ });
+            {nearbyDates.map(key => {
+              const d = new Date(`${key}T12:00:00Z`);
               const selected = key === date;
-              const shift = schedules.data?.find(s => s.work_date === key);
+              const monthSchedules = key.startsWith(currentPeriod) ? schedules : adjacentSchedules;
+              const shift = monthSchedules.data?.find(s => s.work_date === key);
+              const shiftLabel = shift?.shift_name || (monthSchedules.data && !monthSchedules.error ? 'Nghỉ' : '—');
               const fg = selected ? p.onBrand : shift ? p.text : p.muted;
               return (
                 <Pressable
                   key={key}
                   accessibilityRole="button"
-                  accessibilityLabel={`Xem lịch ${key}`}
-                  onPress={() => router.push('/(staff)/schedules')}
+                  accessibilityLabel={`Xem lịch ${key}: ${shiftLabel}`}
+                  onPress={() => router.push(`/(staff)/schedules?period=${key.slice(0, 7)}`)}
                   style={{ flex: 1, alignItems: 'center', paddingVertical: 8, borderRadius: 6, gap: 2, backgroundColor: selected ? p.brand : 'transparent', borderWidth: 1, borderColor: selected ? p.brand : p.line, borderStyle: shift || selected ? 'solid' : 'dashed' }}
                 >
                   <Text style={{ fontFamily: 'BeVietnam', fontSize: 10, color: selected ? p.onBrand : p.muted }}>
@@ -267,7 +274,7 @@ export default function Home() {
                   </Text>
                   <Text style={{ fontFamily: 'MonoBold', fontSize: 13, color: fg }}>{key.slice(-2)}</Text>
                   <Text numberOfLines={1} style={{ fontFamily: 'BeVietnam', fontSize: 9, color: selected ? p.onBrand : p.muted }}>
-                    {shift ? shift.shift_name.replace(/^Ca\s+/i, '') : 'Nghỉ'}
+                    {shiftLabel.replace(/^Ca\s+/i, '')}
                   </Text>
                 </Pressable>
               );

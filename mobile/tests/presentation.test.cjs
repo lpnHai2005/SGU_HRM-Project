@@ -29,6 +29,12 @@ test('open attendance keeps snapshot across midnight or reassignment', () => {
   assert.equal(api.assignedShift(open,[],'2026-10-10').start_time,'22:00');
 });
 vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/services/presentation.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { exports: api });
+test('nearby shift dates include both months even at a year boundary', () => {
+  assert.deepEqual(Array.from(api.nearbyScheduleDates('2026-12-31')), [
+    '2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02', '2027-01-03',
+  ]);
+});
+
 test('store branding preserves branch suffix and handles missing name', () => {
   assert.equal(api.storeLabel('TechZone Flagship Store - Quận 3'), 'TECHZONE Store - Quận 3');
   assert.equal(api.storeLabel(null), 'TECHZONE Store');

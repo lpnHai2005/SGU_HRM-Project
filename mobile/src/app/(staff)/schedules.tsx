@@ -2,7 +2,8 @@ import { CalendarPanel } from '@/components/calendar-picker';
 import { ManagerSchedules } from '@/components/manager-schedules';
 import { AppIcon, AppText as Text } from '@/components/app-icon';
 import { storeLabel } from '@/services/presentation';
-import { useState } from 'react';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useCallback, useState } from 'react';
 import { Modal, Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Button, Card, styles, usePalette, Badge } from '@/components/attendance-ui';
@@ -139,12 +140,20 @@ function PersonalSchedules({ period }: { period: string }) {
 
 export default function Schedules() {
   const { data } = useResource<Profile>('/auth/me');
+  const { period: requestedPeriod } = useLocalSearchParams<{ period?: string }>();
   const [tab, setTab] = useState<'personal' | 'team'>('personal');
   const [period, setPeriod] = useState(vietnamPeriod);
   const [picking, setPicking] = useState(false);
   const manager = data?.roles?.some(r => ['ADMIN', 'DIRECTOR', 'HR_MANAGER', 'STORE_MANAGER'].includes(r));
   const p = usePalette();
   const team = manager && tab === 'team';
+
+  useFocusEffect(useCallback(() => {
+    if (!requestedPeriod || !/^\d{4}-(0[1-9]|1[0-2])$/.test(requestedPeriod)) return;
+    setPeriod(requestedPeriod);
+    setTab('personal');
+    router.setParams({ period: undefined });
+  }, [requestedPeriod]));
 
   return (
     <View style={{ flex: 1, backgroundColor: p.bg }}>

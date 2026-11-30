@@ -24,6 +24,7 @@ export interface OvertimeRequestItem {
     | 'REVOKED'
     | 'REPLACED';
   request_type?: string;
+  is_overdue?: boolean;
   created_by?: number;
   created_at?: string;
   updated_at?: string;
@@ -41,6 +42,14 @@ export interface OvertimeRequestItem {
   verified_hours?: number | null;
   reconciliation_reason?: string | null;
   reconciliation_reviewed_at?: string | null;
+}
+
+export function isPendingOvertime(item: Pick<OvertimeRequestItem, 'status'>) {
+  return item.status === 'PENDING_EMPLOYEE_CONFIRMATION' || item.status === 'PENDING_HR';
+}
+
+export function isOverdueOvertime(item: Pick<OvertimeRequestItem, 'status' | 'starts_at' | 'is_overdue'>, now: number) {
+  return isPendingOvertime(item) && (item.is_overdue === true || Date.parse(item.starts_at) <= now);
 }
 
 export interface OvertimeMultiplierInfo {
@@ -241,25 +250,21 @@ export async function fetchManagerOvertimeRequests(
 
 export async function createOvertimeRequest(
   token: string,
-  payload: OvertimeRequestPayload
+  payload: OvertimeRequestPayload,
+  idempotencyKey: string
 ): Promise<OvertimeRequestItem> {
-  // 1. Tạo bản ghi ban đầu
-  const created = await request<OvertimeRequestItem>(
+  return request<OvertimeRequestItem>(
     '/overtime-requests',
     token,
-    payload
+    payload,
+    undefined,
+    undefined,
+    { 'Idempotency-Key': idempotencyKey }
   );
-  // 2. Tự động submit để chuyển sang PENDING_HR hoặc PENDING_EMPLOYEE_CONFIRMATION
-  try {
-    const submitted = await request<OvertimeRequestItem>(
-      `/overtime-requests/${created.request_id}/submit`,
-      token,
-      {}
-    );
-    return submitted;
-  } catch {
-    return created;
-  }
+}
+
+export async function submitOvertimeRequest(token: string, requestId: number): Promise<OvertimeRequestItem> {
+  return request<OvertimeRequestItem>(`/overtime-requests/${requestId}/submit`, token, {});
 }
 
 export async function employeeConfirmOvertime(

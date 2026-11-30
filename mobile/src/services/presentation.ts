@@ -1,6 +1,14 @@
 import type { Today } from './attendance';
 import type { Schedule } from './staff';
 
+export function nearbyScheduleDates(date: string) {
+  return Array.from({ length: 7 }, (_, index) => {
+    const day = new Date(`${date}T12:00:00Z`);
+    day.setUTCDate(day.getUTCDate() + index - 3);
+    return day.toISOString().slice(0, 10);
+  });
+}
+
 export function assignedShift(today: Today | null, schedules: Schedule[], date: string, now = Date.now()) {
   if (today?.can_check_out && today.shift_id) return {
     shift_id: today.shift_id, shift_name: today.shift_name || 'Ca đang làm',

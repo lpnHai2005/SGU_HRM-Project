@@ -105,8 +105,12 @@ export async function fetchDashboardStats(period: string, token: string): Promis
   return request<ManagerDashboardStats>(`/reports/dashboard-stats?period=${period}`, token);
 }
 
-export async function fetchDashboardKpis(token: string): Promise<ManagerDashboardKpis> {
-  return request<ManagerDashboardKpis>('/reports/dashboard-kpis', token);
+export function dashboardKpisPath(branchOnly: boolean) {
+  return branchOnly ? '/reports/branch-dashboard-stats' : '/reports/dashboard-kpis';
+}
+
+export async function fetchDashboardKpis(token: string, branchOnly = false): Promise<ManagerDashboardKpis> {
+  return request<ManagerDashboardKpis>(dashboardKpisPath(branchOnly), token);
 }
 
 export async function fetchLeaveSummaryStats(token: string): Promise<LeaveSummaryStats> {

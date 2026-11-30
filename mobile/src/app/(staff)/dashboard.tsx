@@ -20,7 +20,7 @@ import {
 import { LoadingBar } from '@/components/loading-bar';
 import { useSession } from '@/contexts/session';
 import { useResource } from '@/hooks/use-resource';
-import { type Profile } from '@/services/staff';
+import { canViewWorkforceReports, type Profile } from '@/services/staff';
 import { storeLabel } from '@/services/presentation';
 import { vietnamPeriod } from '@/services/attendance';
 import {
@@ -56,13 +56,9 @@ export default function DashboardScreen() {
 
   // Role determination
   const userRoles = useMemo(() => profile.data?.roles || [], [profile.data]);
-  const isStoreManager = userRoles.includes('STORE_MANAGER');
-  const isHrManager = userRoles.includes('HR_MANAGER');
-  const isAdmin = userRoles.includes('ADMIN');
-  const isDirector = userRoles.includes('DIRECTOR');
-  const isManager = isStoreManager || isHrManager || isDirector || isAdmin;
-  // /reports/* chỉ cho HR/Giám đốc (require_strict_roles), giống trang Báo cáo trên web.
-  const canSeeReports = isHrManager || isDirector;
+  const canSeeReports = canViewWorkforceReports(userRoles);
+  const isStoreManager = userRoles.includes('STORE_MANAGER') && !canSeeReports;
+  const isManager = canSeeReports || isStoreManager || userRoles.includes('ADMIN');
 
   // View mode switcher for managers: 'manager' vs 'personal'
   const [viewMode, setViewMode] = useState<'manager' | 'personal'>('manager');
@@ -97,7 +93,9 @@ export default function DashboardScreen() {
       }
       if (isManager && viewMode === 'manager') {
         loads.push({ name: 'Thống kê đơn từ', task: fetchLeaveSummaryStats(token).then(setLeaveStats).catch(error => { setLeaveStats(null); throw error; }) });
-        if (canSeeReports) loads.push({ name: 'Bốn chỉ số Dashboard', task: fetchDashboardKpis(token).then(setManagerStats).catch(error => { setManagerStats(null); throw error; }) });
+        if (canSeeReports || isStoreManager) {
+          loads.push({ name: 'Chỉ số nhân sự', task: fetchDashboardKpis(token, isStoreManager).then(setManagerStats).catch(error => { setManagerStats(null); throw error; }) });
+        }
         if (canSeeReports) loads.push({ name: 'Quỹ lương & doanh số', task: fetchDashboardStats(period, token)
           .then(data => { setFinanceStats(data); setFinanceError(''); })
           .catch(cause => {
@@ -119,7 +117,7 @@ export default function DashboardScreen() {
     } finally {
       setLoading(false);
     }
-  }, [token, profile.data, period, isManager, canSeeReports, viewMode]);
+  }, [token, profile.data, period, isManager, isStoreManager, canSeeReports, viewMode]);
 
   useFocusEffect(
     useCallback(() => {
@@ -150,7 +148,6 @@ export default function DashboardScreen() {
   const pendingLeaves = managerStats?.pending_leaves ?? (isStoreManager
     ? leaveStats?.pending_store_approval
     : leaveStats ? leaveStats.pending_store_approval + leaveStats.pending_hr_approval : undefined) ?? 0;
-
   const storeDisplay = storeLabel(profile.data?.store_name);
 
   return (
@@ -208,7 +205,7 @@ export default function DashboardScreen() {
       )}
 
       {/* ========================================================================= */}
-      {/* CASE 1: MANAGER DASHBOARD (HR, ADMIN, STORE MANAGER)                     */}
+      {/* CASE 1: MANAGER DASHBOARD */}
       {/* ========================================================================= */}
       {isManager && viewMode === 'manager' && (
         <>
@@ -229,7 +226,7 @@ export default function DashboardScreen() {
           {pendingLeaves > 0 && (
             <Pressable
               accessibilityRole="button"
-              onPress={() => router.push('/(staff)/requests')}
+              onPress={() => router.push('/(staff)/requests?view=approvals')}
               style={{ flexDirection: 'row', gap: 10, padding: 12, borderRadius: 8, backgroundColor: p.amberBg, borderWidth: 1, borderColor: p.amberBg }}
             >
               <AppIcon name="alert-circle-outline" size={18} color={p.amberText} />
@@ -271,7 +268,7 @@ export default function DashboardScreen() {
             />
             <MetricBox
               label="Đơn chờ duyệt"
-              onPress={() => router.push('/(staff)/requests')}
+              onPress={() => router.push('/(staff)/requests?view=approvals')}
               value={managerStats || leaveStats ? `${pendingLeaves} đơn` : '—'}
               subtext="Cần xem xét"
               icon="document-text-outline"

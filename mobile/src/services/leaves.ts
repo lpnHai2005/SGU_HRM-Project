@@ -67,6 +67,14 @@ export interface LeaveRequestPayload {
   attachment_url?: string | null;
 }
 
+export function isPendingLeave(item: Pick<LeaveRequestItem, 'status'>) {
+  return item.status === 'PENDING' || item.status === 'STORE_APPROVED';
+}
+
+export function isOverdueLeave(item: Pick<LeaveRequestItem, 'status' | 'end_date'>, today: string) {
+  return isPendingLeave(item) && !!item.end_date && item.end_date.slice(0, 10) < today;
+}
+
 export interface LeaveStatusNotification {
   id: string;
   requestId: number;

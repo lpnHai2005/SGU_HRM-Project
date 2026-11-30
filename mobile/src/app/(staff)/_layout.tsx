@@ -5,7 +5,7 @@ import { usePalette } from '@/components/attendance-ui';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 // Screens reached from menus/rows (no tab button): they get a back arrow instead of a breadcrumb.
-const SUB_SCREENS = new Set(['dashboard', 'activity', 'summary', 'settings', 'password']);
+const SUB_SCREENS = new Set(['dashboard', 'activity', 'summary', 'payroll', 'settings', 'password']);
 
 function ScreenHeader({ title, section, back }: { title: string; section: string; back: boolean }) {
   const p = usePalette();
@@ -88,6 +88,7 @@ export default function StaffTabs() {
       <Tabs.Screen name="dashboard" options={{ title: 'Báo cáo KPI', headerTitle: 'Báo cáo tổng hợp & KPI', tabBarItemStyle: { display: 'none' } }} />
       <Tabs.Screen name="activity" options={{ title: 'Nhật ký làm việc', tabBarItemStyle: { display: 'none' } }} />
       <Tabs.Screen name="summary" options={{ title: 'Bảng công tháng', tabBarItemStyle: { display: 'none' } }} />
+      <Tabs.Screen name="payroll" options={{ title: 'Phiếu lương cá nhân', tabBarItemStyle: { display: 'none' } }} />
       <Tabs.Screen name="settings" options={{ title: 'Cấu hình & Tùy biến', tabBarItemStyle: { display: 'none' } }} />
       <Tabs.Screen name="password" options={{ title: 'Đổi mật khẩu', tabBarItemStyle: { display: 'none' } }} />
     </Tabs>
