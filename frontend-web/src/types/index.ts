@@ -1132,97 +1132,87 @@ export interface PayrollPeriodWorkingDays {
 // ============================================
 
 export interface PayrollImportRecord {
-  row_index: number;
+  row_index?: number | null;
   employee_code: string;
-  employee_name?: string | null;
+  full_name?: string | null;
+  action?: 'CREATE' | 'UPDATE' | 'DELETE' | 'UNCHANGED';
+  override_attendance?: boolean;
   actual_working_days?: number | null;
   paid_leave_days?: number | null;
+  actual_working_days_before?: number | null;
+  paid_leave_days_before?: number | null;
+  actual_working_days_after?: number | null;
+  paid_leave_days_after?: number | null;
+  holiday_paid_days?: number;
   extra_commission: number;
   extra_bonus: number;
   extra_allowance: number;
   extra_penalty: number;
   note?: string | null;
+  net_before?: number | null;
+  net_after?: number | null;
+  gross_before?: number | null;
+  gross_after?: number | null;
 }
 
 export interface PayrollImportError {
-  row: number;
+  row_index?: number;
+  row?: number;
   employee_code?: string;
   field: string;
   reason: string;
 }
 
 export interface PayrollImportWarning {
-  row: number;
   employee_code?: string;
-  field: string;
-  reason: string;
+  type: string;
+  message: string;
 }
 
-export interface PayrollImportChangeItem {
-  row: number;
-  employee_code: string;
-  employee_name?: string | null;
-  action: 'CREATE' | 'UPDATE' | 'DELETE' | 'UNCHANGED';
-  before: {
-    actual_working_days?: number | null;
-    paid_leave_days?: number | null;
-    extra_commission?: number;
-    extra_bonus?: number;
-    extra_allowance?: number;
-    extra_penalty?: number;
-    note?: string | null;
-    gross_income?: number;
-    net_salary?: number;
-  } | null;
-  after: {
-    actual_working_days?: number | null;
-    paid_leave_days?: number | null;
-    extra_commission?: number;
-    extra_bonus?: number;
-    extra_allowance?: number;
-    extra_penalty?: number;
-    note?: string | null;
-    gross_income?: number;
-    net_salary?: number;
-  } | null;
-  net_diff?: number;
+export interface PayrollImportSummaryTotals {
+  employees: number;
+  total_gross: number;
+  total_insurance: number;
+  total_net: number;
 }
 
 export interface PayrollImportPreviewResponse {
-  valid: boolean;
   salary_period: string;
   file_name: string;
+  source_type?: 'PAYROLL_EXPORT' | 'PAYROLL_EXPORT_LEGACY' | 'IMPORT_TEMPLATE' | string;
+  standard_working_days: number;
   template_stamp: string;
-  total_rows: number;
   counts: {
     create: number;
     update: number;
     delete: number;
     unchanged: number;
     invalid: number;
-    warnings: number;
+    warnings?: number;
   };
-  errors: PayrollImportError[];
+  invalid_records: PayrollImportError[];
   warnings: PayrollImportWarning[];
-  changes: PayrollImportChangeItem[];
   records: PayrollImportRecord[];
-  totals_before: {
-    gross: number;
-    net: number;
-    insurance: number;
-  };
-  totals_after: {
-    gross: number;
-    net: number;
-    insurance: number;
-  };
+  import_summary: PayrollImportSummaryTotals;
+  period_summary_before?: PayrollImportSummaryTotals;
+  period_summary: PayrollImportSummaryTotals;
 }
 
 export interface PayrollImportConfirmRequest {
   salary_period: string;
   file_name: string;
   template_stamp: string;
-  records: PayrollImportRecord[];
+  records: Array<{
+    row_index?: number | null;
+    employee_code: string;
+    actual_working_days?: number | null;
+    paid_leave_days?: number | null;
+    extra_commission: number;
+    extra_bonus: number;
+    extra_allowance: number;
+    extra_penalty: number;
+    note?: string | null;
+  }>;
 }
 
 export interface PayrollImportConfirmResponse {

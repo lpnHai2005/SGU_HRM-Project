@@ -840,6 +840,18 @@ export const payrollApi = {
     return api.post('/payrolls/projects', data);
   },
 
+  updateProject: async (projectId: number, data: {
+    project_name?: string;
+    description?: string;
+    start_date?: string;
+    end_date?: string;
+    clear_end_date?: boolean;
+    status?: string;
+    budget?: number;
+  }): Promise<{ message: string; project: Project }> => {
+    return api.put(`/payrolls/projects/${projectId}`, data);
+  },
+
   getProjectRoles: async (): Promise<ProjectRole[]> => {
     return api.get<ProjectRole[]>('/payrolls/projects/roles');
   },
@@ -860,7 +872,14 @@ export const payrollApi = {
     return api.post(`/payrolls/projects/${projectId}/members`, data);
   },
 
-  updateProjectMember: async (memberId: number, data: { project_role?: string; project_allowance?: number; is_active?: boolean }): Promise<any> => {
+  updateProjectMember: async (memberId: number, data: {
+    project_role?: string;
+    project_allowance?: number;
+    joined_date?: string;
+    left_date?: string;
+    clear_left_date?: boolean;
+    is_active?: boolean;
+  }): Promise<any> => {
     return api.put(`/payrolls/projects/members/${memberId}`, data);
   },
 

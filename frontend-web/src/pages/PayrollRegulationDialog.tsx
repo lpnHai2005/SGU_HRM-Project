@@ -1569,7 +1569,9 @@ export function PayrollRegulationDialog({ onClose, initialTab }: PayrollRegulati
                   </div>
                   <div className="prd-rule-item">
                     <span className="dot">•</span>
-                    <span><strong>Phụ cấp Dự án Công nghệ:</strong> Tra cứu theo vai trò thành viên dự án (Project Lead: 2.000.000 đ • Tech Lead: 1.500.000 đ • Nòng cốt: 1.000.000 đ • Hỗ trợ: 500.000 đ).</span>
+                    <span>
+                      <strong>Phụ cấp Dự án Công nghệ:</strong> Định mức theo vai trò thành viên dự án (Project Lead: 2.000.000 đ • Tech Lead: 1.500.000 đ • Nòng cốt: 1.000.000 đ • Hỗ trợ: 500.000 đ). Tính theo <strong>bậc số ngày hoạt động thực tế trong tháng (PA 2a)</strong> giao giữa kỳ lương, thời hạn dự án (<code>start_date</code>–<code>end_date</code>) và thời gian tham gia (<code>joined_date</code>–<code>left_date</code>): <strong>&lt; 50% tháng</strong> hưởng <strong>0%</strong> • <strong>50% đến &lt; 100% tháng</strong> hưởng <strong>50%</strong> • <strong>đủ 100% tháng</strong> hưởng <strong>100%</strong>. Dự án chuyển <em>Hoàn thành</em> vẫn bảo toàn phụ cấp các tháng đã chạy; dự án <em>Kế hoạch</em> hoặc <em>Đã hủy</em> tính 0 đ.
+                    </span>
                   </div>
                 </div>
               </div>

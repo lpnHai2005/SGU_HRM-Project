@@ -786,9 +786,13 @@ class PayrollOut(BaseModel):
     project_allowance: Optional[float] = 0.0
     meal_transport_allowance: Optional[float] = 0.0
     commission_amount: Optional[float] = 0.0
+    extra_commission_amount: Optional[float] = 0.0
     bonus_amount: Optional[float] = 0.0
+    system_bonus_amount: Optional[float] = 0.0
+    extra_bonus_amount: Optional[float] = 0.0
     holiday_bonus: Optional[float] = 0.0
     productivity_bonus: Optional[float] = 0.0
+    extra_allowance_amount: Optional[float] = 0.0
     gross_income: Optional[float] = 0.0
     bhxh_amount: Optional[float] = 0.0
     bhyt_amount: Optional[float] = 0.0
@@ -796,6 +800,7 @@ class PayrollOut(BaseModel):
     total_insurance: Optional[float] = 0.0
     personal_income_tax: Optional[float] = 0.0
     penalty_deduction: Optional[float] = 0.0
+    extra_penalty_amount: Optional[float] = 0.0
     total_deduction: Optional[float] = 0.0
     net_salary: Optional[float] = 0.0
     attendance_actual_days: Optional[int] = 0
@@ -877,6 +882,7 @@ class ProjectUpdate(BaseModel):
     description: Optional[str] = None
     start_date: Optional[date] = None
     end_date: Optional[date] = None
+    clear_end_date: Optional[bool] = False
     status: Optional[str] = None
     budget: Optional[float] = None
 
@@ -893,7 +899,9 @@ class ProjectMemberCreate(BaseModel):
 class ProjectMemberUpdate(BaseModel):
     project_role: Optional[str] = None
     project_allowance: Optional[float] = None
+    joined_date: Optional[date] = None
     left_date: Optional[date] = None
+    clear_left_date: Optional[bool] = False
     is_active: Optional[bool] = None
 
 

@@ -15,7 +15,9 @@ from openpyxl.styles import Font, PatternFill, Alignment, Border, Side, Protecti
 
 from app.core.payroll_import import (
     ImportFileError, MAX_FILE_BYTES, MAX_ROWS, FIRST_DATA_ROW, EXPECTED_HEADERS,
-    sanitize_file_name, parse_import_workbook, classify_import_rows, get_approved_ot_hours,
+    TEMPLATE_HEADERS_V2, EMPLOYEE_CODE_PATTERN, META_SHEET_NAME,
+    sanitize_file_name, parse_import_workbook, parse_import_workbook_detailed,
+    classify_import_rows, get_approved_ot_hours,
 )
 
 from app.core.database import get_db
@@ -285,11 +287,21 @@ def populate_payroll_breakdown_from_details(pr_dict: dict, details_list: list):
     pr_dict["project_allowance"] = det_map.get("PROJECT_ALLOWANCE", 0.0)
     pr_dict["meal_transport_allowance"] = det_map.get("MEAL_ALLOWANCE", 0.0)
     pr_dict["commission_amount"] = det_map.get("COMMISSION", 0.0)
+    pr_dict["extra_commission_amount"] = det_map.get("EXTRA_COMMISSION", 0.0)
+    pr_dict["extra_bonus_amount"] = det_map.get("EXTRA_BONUS", 0.0)
     pr_dict["holiday_bonus"] = det_map.get("HOLIDAY_BONUS", det_map.get("TET_BONUS", 0.0))
     pr_dict["productivity_bonus"] = det_map.get("PRODUCTIVITY_BONUS", 0.0)
-    # Tổng hợp toàn bộ các khoản bonus (kể cả TET_BONUS, HOLIDAY_BONUS, KPI,...)
+    # Tổng hợp toàn bộ các khoản bonus (kể cả TET_BONUS, HOLIDAY_BONUS, KPI, EXTRA_BONUS, COMMISSION...)
     total_bonus_val = sum(float(d.get("amount") or 0) for d in details_list if d.get("item_type") == "BONUS")
     pr_dict["bonus_amount"] = total_bonus_val
+    # Tách riêng Thưởng hệ thống (KPI / Lễ Tết / Sự kiện) không gồm Hoa hồng POS, Hoa hồng ngoài POS, Thưởng bổ sung
+    pr_dict["system_bonus_amount"] = max(
+        0.0,
+        total_bonus_val
+        - pr_dict["commission_amount"]
+        - pr_dict["extra_commission_amount"]
+        - pr_dict["extra_bonus_amount"],
+    )
     pr_dict["penalty_deduction"] = det_map.get("PENALTY", 0.0)
     pr_dict["extra_allowance_amount"] = det_map.get("EXTRA_ALLOWANCE", 0.0)
     pr_dict["extra_penalty_amount"] = det_map.get("EXTRA_PENALTY", 0.0)
@@ -1297,22 +1309,43 @@ async def create_project(
         raise HTTPException(status_code=400, detail=f"Lỗi tạo dự án: {str(e)}")
 
 
-@router.put("/projects/members/{member_id}", summary="Cập nhật phụ cấp hoặc vai trò thành viên dự án")
+@router.put("/projects/members/{member_id}", summary="Cập nhật phụ cấp, vai trò hoặc thời gian tham gia thành viên dự án")
 async def update_project_member(
     member_id: int,
     req: ProjectMemberUpdate,
     current_user: dict = Depends(require_roles(["HR_MANAGER", "DIRECTOR"])),
     db: AsyncSession = Depends(get_db)
 ):
+    cur_res = await db.execute(
+        text("SELECT project_member_id, joined_date, left_date FROM project_members WHERE project_member_id = :mid"),
+        {"mid": member_id},
+    )
+    existing = cur_res.mappings().first()
+    if not existing:
+        raise HTTPException(status_code=404, detail="Không tìm thấy thành viên dự án")
+
+    eff_joined = req.joined_date if req.joined_date is not None else existing["joined_date"]
+    eff_left = None if req.clear_left_date else (req.left_date if req.left_date is not None else existing["left_date"])
+    if eff_left is not None and eff_joined is not None and eff_left < eff_joined:
+        raise HTTPException(status_code=400, detail="Ngày rời dự án không được nhỏ hơn ngày tham gia")
+
+    if req.project_allowance is not None and req.project_allowance < 0:
+        raise HTTPException(status_code=400, detail="Mức phụ cấp dự án không được nhỏ hơn 0")
+
     updates = []
-    params = {"mid": member_id}
+    params: Dict[str, Any] = {"mid": member_id}
     if req.project_role is not None:
         updates.append("project_role = :role")
         params["role"] = req.project_role
     if req.project_allowance is not None:
         updates.append("project_allowance = :allowance")
         params["allowance"] = req.project_allowance
-    if req.left_date is not None:
+    if req.joined_date is not None:
+        updates.append("joined_date = :j_date")
+        params["j_date"] = req.joined_date
+    if req.clear_left_date:
+        updates.append("left_date = NULL")
+    elif req.left_date is not None:
         updates.append("left_date = :l_date")
         params["l_date"] = req.left_date
     if req.is_active is not None:
@@ -1325,8 +1358,6 @@ async def update_project_member(
     query = f"UPDATE project_members SET {', '.join(updates)} WHERE project_member_id = :mid RETURNING *"
     res = await db.execute(text(query), params)
     row = res.mappings().first()
-    if not row:
-        raise HTTPException(status_code=404, detail="Không tìm thấy thành viên dự án")
     await db.commit()
     return {"message": "Cập nhật thành viên dự án thành công!", "member": dict(row)}
 
@@ -1352,24 +1383,45 @@ async def update_project(
     current_user: dict = Depends(require_roles(["HR_MANAGER", "DIRECTOR"])),
     db: AsyncSession = Depends(get_db)
 ):
+    cur_res = await db.execute(
+        text("SELECT project_id, start_date, end_date FROM projects WHERE project_id = :pid"),
+        {"pid": project_id},
+    )
+    existing = cur_res.mappings().first()
+    if not existing:
+        raise HTTPException(status_code=404, detail="Không tìm thấy dự án")
+
+    eff_start = req.start_date if req.start_date is not None else existing["start_date"]
+    eff_end = None if req.clear_end_date else (req.end_date if req.end_date is not None else existing["end_date"])
+    if eff_end is not None and eff_start is not None and eff_end < eff_start:
+        raise HTTPException(status_code=400, detail="Ngày kết thúc dự án không được nhỏ hơn ngày bắt đầu")
+
+    allowed_statuses = {"PLANNING", "IN_PROGRESS", "ACTIVE", "COMPLETED", "CANCELLED"}
+    if req.status is not None and req.status not in allowed_statuses:
+        raise HTTPException(status_code=400, detail=f"Trạng thái dự án không hợp lệ: {req.status}")
+
     updates = []
-    params = {"pid": project_id}
+    params: Dict[str, Any] = {"pid": project_id}
     if req.project_name is not None:
         updates.append("project_name = :p_name")
-        params["p_name"] = req.project_name
+        params["p_name"] = req.project_name.strip()
     if req.description is not None:
         updates.append("description = :p_desc")
         params["p_desc"] = req.description
     if req.start_date is not None:
         updates.append("start_date = :s_date")
         params["s_date"] = req.start_date
-    if req.end_date is not None:
+    if req.clear_end_date:
+        updates.append("end_date = NULL")
+    elif req.end_date is not None:
         updates.append("end_date = :e_date")
         params["e_date"] = req.end_date
     if req.status is not None:
         updates.append("status = :status")
         params["status"] = req.status
     if req.budget is not None:
+        if req.budget < 0:
+            raise HTTPException(status_code=400, detail="Ngân sách dự án không được nhỏ hơn 0")
         updates.append("budget = :budget")
         params["budget"] = req.budget
 
@@ -1379,8 +1431,6 @@ async def update_project(
     query = f"UPDATE projects SET {', '.join(updates)} WHERE project_id = :pid RETURNING *"
     res = await db.execute(text(query), params)
     row = res.mappings().first()
-    if not row:
-        raise HTTPException(status_code=404, detail="Không tìm thấy dự án")
     await db.commit()
     return {"message": "Cập nhật dự án thành công!", "project": dict(row)}
 
@@ -2082,8 +2132,8 @@ Money = Annotated[float, Field(ge=0, le=100_000_000, allow_inf_nan=False)]
 Days = Annotated[float, Field(ge=0, le=31, allow_inf_nan=False)]
 
 class PayrollImportRecord(BaseModel):
-    row_index: Optional[int] = Field(None, ge=4)
-    employee_code: str = Field(pattern=r"^TZ-\d{3,}$")
+    row_index: Optional[int] = Field(None, ge=1)
+    employee_code: str = Field(pattern=EMPLOYEE_CODE_PATTERN)
     actual_working_days: Optional[Days] = None
     paid_leave_days: Optional[Days] = None
     extra_commission: Money = 0
@@ -2128,16 +2178,24 @@ async def download_payroll_import_template(
     await ensure_payroll_procedure_supports_import(db)
 
     emp_res = await db.execute(text("""
+        WITH p_bounds AS (
+            SELECT TO_DATE(:period || '-01', 'YYYY-MM-DD') AS p_start,
+                   (TO_DATE(:period || '-01', 'YYYY-MM-DD') + INTERVAL '1 month - 1 day')::DATE AS p_end
+        )
         SELECT e.employee_id, e.employee_code, e.full_name,
                s.store_name, pos.position_name,
-               COALESCE(c.basic_salary, 8000000) AS contract_salary
+               COALESCE(c.basic_salary, 8000000) AS contract_salary,
+               public.fn_employee_holiday_paid_days(e.employee_id, :period) AS holiday_paid_days
         FROM employees e
+        CROSS JOIN p_bounds pb
         LEFT JOIN stores s ON e.store_id = s.store_id
-        LEFT JOIN positions pos ON e.position_id = pos.position_id
-        LEFT JOIN contracts c ON e.employee_id = c.employee_id AND c.status = 'ACTIVE'
+        LEFT JOIN positions pos ON pos.position_id = public.fn_payroll_position_at(e.employee_id, pb.p_end)
+        LEFT JOIN LATERAL public.fn_payroll_contract(e.employee_id, pb.p_start, pb.p_end) c ON TRUE
         WHERE e.employment_status IN ('ACTIVE', 'PROBATION')
+           OR e.employee_id IN (SELECT employee_id FROM payrolls WHERE salary_period = :period)
+           OR public.fn_payroll_employee_eligible(e.employee_id, pb.p_start, pb.p_end)
         ORDER BY e.employee_code ASC
-    """))
+    """), {"period": period})
     employees = emp_res.mappings().all()
     if len(employees) > 500:
         raise HTTPException(409, "Quá 500 nhân viên, cần tách file theo cửa hàng")
@@ -2164,122 +2222,98 @@ async def download_payroll_import_template(
 
     stamp = await get_import_stamp(db, period)
 
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "TechZone_Import"
+    columns = [
+        {"key": "employee_code", "title": "Mã nhân viên (*)", "width": 14, "align": "center"},
+        {"key": "full_name", "title": "Họ và tên", "width": 24},
+        {"key": "store_name", "title": "Cửa hàng", "width": 22},
+        {"key": "position_name", "title": "Chức danh", "width": 18},
+        {"key": "contract_salary", "title": "Lương hợp đồng", "width": 18, "format": "currency"},
+        {"key": "standard_working_days", "title": "Công chuẩn kỳ", "width": 14, "format": "number"},
+        {"key": "current_actual_days", "title": "Công đang tính", "width": 14, "format": "number"},
+        {"key": "actual_working_days", "title": "Công thực tế", "width": 14, "format": "number"},
+        {"key": "paid_leave_days", "title": "Phép có lương", "width": 14, "format": "number"},
+        {"key": "holiday_paid_days", "title": "Nghỉ Lễ có lương", "width": 16, "format": "number"},
+        {"key": "ot_normal", "title": "OT thường (giờ)", "width": 15, "format": "number"},
+        {"key": "ot_weekend", "title": "OT Chủ nhật (giờ)", "width": 16, "format": "number"},
+        {"key": "ot_holiday", "title": "OT Lễ Tết (giờ)", "width": 15, "format": "number"},
+        {"key": "extra_commission", "title": "Hoa hồng ngoài POS", "width": 18, "format": "currency"},
+        {"key": "extra_bonus", "title": "Thưởng bổ sung", "width": 16, "format": "currency"},
+        {"key": "extra_allowance", "title": "Phụ cấp đặc thù", "width": 16, "format": "currency"},
+        {"key": "extra_penalty", "title": "Khấu trừ vi phạm / bồi hoàn", "width": 22, "format": "currency"},
+        {"key": "note", "title": "Ghi chú", "width": 28},
+    ]
 
-    font_title = Font(name="Segoe UI", size=13, bold=True, color="1A365D")
-    font_bold = Font(name="Segoe UI", size=10, bold=True)
-    font_normal = Font(name="Segoe UI", size=10)
-    font_instruction = Font(name="Segoe UI", size=9, italic=True, color="555555")
+    editable_keys = [
+        "actual_working_days",
+        "paid_leave_days",
+        "extra_commission",
+        "extra_bonus",
+        "extra_allowance",
+        "extra_penalty",
+        "note",
+    ]
 
-    fill_header = PatternFill(start_color="1A365D", end_color="1A365D", fill_type="solid")
-    font_header = Font(name="Segoe UI", size=10, bold=True, color="FFFFFF")
-    fill_gray = PatternFill(start_color="F2F2F2", end_color="F2F2F2", fill_type="solid")
-
-    border_thin = Border(
-        left=Side(style="thin", color="CCCCCC"),
-        right=Side(style="thin", color="CCCCCC"),
-        top=Side(style="thin", color="CCCCCC"),
-        bottom=Side(style="thin", color="CCCCCC")
-    )
-
-    # Row 1
-    c_a1 = ws.cell(row=1, column=1, value="TECHZONE HRM - NHẬP CÔNG & KHOẢN BỔ SUNG")
-    c_a1.font = font_title
-    c_a1.data_type = "s"
-
-    c_b1 = ws.cell(row=1, column=2, value=f"Kỳ lương: {period}")
-    c_b1.font = font_bold
-    c_b1.data_type = "s"
-
-    c_c1 = ws.cell(row=1, column=3, value=f"Mốc dữ liệu: {stamp}")
-    c_c1.font = font_bold
-    c_c1.data_type = "s"
-    c_c1.protection = Protection(locked=True)
-
-    # Row 2
-    c_ins = ws.cell(row=2, column=1, value="Để trống Công thực tế & Phép = tính theo chấm công. Xóa trắng cả dòng = bỏ dữ liệu import của NV. Cột xám chỉ để xem.")
-    c_ins.font = font_instruction
-
-    # Row 3 (Headers)
-    for c_idx, h in enumerate(EXPECTED_HEADERS, start=1):
-        cell = ws.cell(row=3, column=c_idx, value=h)
-        cell.font = font_header
-        cell.fill = fill_header
-        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-        cell.border = border_thin
-        cell.data_type = "s"
-
-    row_num = 4
+    template_rows = []
     for emp in employees:
         eid = emp["employee_id"]
         pr_actual = pr_map.get(eid)
         ov = ov_map.get(eid)
         ot_info = ot_map.get(eid, (0.0, 0.0, 0.0))
 
-        code_val = emp["employee_code"]
-        name_val = emp["full_name"]
-        store_val = emp["store_name"] or "Trụ sở"
-        pos_val = emp["position_name"] or ""
-        sal_val = float(emp["contract_salary"] or 0)
-
-        cong_ov = (std - float(ov["unpaid_leave_days"])) if (ov and ov.get("unpaid_leave_days") is not None) else None
+        hol_val = float(emp["holiday_paid_days"] or 0)
         phep_ov = float(ov["paid_leave_days"]) if (ov and ov.get("paid_leave_days") is not None) else None
+        cong_ov = (
+            max(0.0, round(std - float(ov["unpaid_leave_days"]) - (phep_ov or 0.0) - hol_val, 2))
+            if (ov and ov.get("unpaid_leave_days") is not None)
+            else None
+        )
 
-        extra_comm = float(ov["extra_commission"]) if (ov and float(ov.get("extra_commission") or 0) > 0) else None
-        extra_bon = float(ov["extra_bonus"]) if (ov and float(ov.get("extra_bonus") or 0) > 0) else None
-        extra_all = float(ov["extra_allowance"]) if (ov and float(ov.get("extra_allowance") or 0) > 0) else None
-        extra_pen = float(ov["extra_penalty"]) if (ov and float(ov.get("extra_penalty") or 0) > 0) else None
-        note_val = ov.get("note") if ov else None
+        template_rows.append({
+            "employee_code": emp["employee_code"],
+            "full_name": emp["full_name"],
+            "store_name": emp["store_name"] or "Trụ sở",
+            "position_name": emp["position_name"] or "",
+            "contract_salary": float(emp["contract_salary"] or 0),
+            "standard_working_days": std,
+            "current_actual_days": pr_actual,
+            "actual_working_days": cong_ov,
+            "paid_leave_days": phep_ov,
+            "holiday_paid_days": hol_val,
+            "ot_normal": ot_info[0] if ot_info[0] > 0 else 0.0,
+            "ot_weekend": ot_info[1] if ot_info[1] > 0 else 0.0,
+            "ot_holiday": ot_info[2] if ot_info[2] > 0 else 0.0,
+            "extra_commission": float(ov["extra_commission"]) if (ov and float(ov.get("extra_commission") or 0) > 0) else None,
+            "extra_bonus": float(ov["extra_bonus"]) if (ov and float(ov.get("extra_bonus") or 0) > 0) else None,
+            "extra_allowance": float(ov["extra_allowance"]) if (ov and float(ov.get("extra_allowance") or 0) > 0) else None,
+            "extra_penalty": float(ov["extra_penalty"]) if (ov and float(ov.get("extra_penalty") or 0) > 0) else None,
+            "note": ov.get("note") if (ov and ov.get("note")) else None,
+        })
 
-        row_data = [
-            (code_val, "s", True, None, "center"),
-            (name_val, "s", True, None, "left"),
-            (store_val, "s", True, None, "left"),
-            (pos_val, "s", True, None, "left"),
-            (sal_val, "n", True, "#,##0", "right"),
-            (std, "n", True, "0.0", "center"),
-            (pr_actual, "n", True, "0.0", "center", True),
-            (cong_ov, "n", False, "0.0", "center"),
-            (phep_ov, "n", False, "0.0", "center"),
-            (ot_info[0] if ot_info[0] > 0 else 0, "n", True, "0.0", "center", True),
-            (ot_info[1] if ot_info[1] > 0 else 0, "n", True, "0.0", "center", True),
-            (ot_info[2] if ot_info[2] > 0 else 0, "n", True, "0.0", "center", True),
-            (extra_comm, "n", False, "#,##0", "right"),
-            (extra_bon, "n", False, "#,##0", "right"),
-            (extra_all, "n", False, "#,##0", "right"),
-            (extra_pen, "n", False, "#,##0", "right"),
-            (note_val, "s", False, None, "left"),
-        ]
+    meta_kv = {
+        "schema_version": "2",
+        "source_type": "IMPORT_TEMPLATE",
+        "salary_period": period,
+        "template_stamp": stamp,
+        "standard_working_days": str(std),
+        "exported_at": datetime.now().isoformat(),
+    }
 
-        for col_idx, item in enumerate(row_data, start=1):
-            val, dtype, locked, num_format, align_h = item[0], item[1], item[2], item[3], item[4]
-            is_gray = len(item) > 5 and item[5]
-            cell = ws.cell(row=row_num, column=col_idx, value=val)
-            cell.font = font_normal
-            cell.border = border_thin
-            cell.alignment = Alignment(horizontal=align_h, vertical="center")
-            if dtype == "s":
-                cell.data_type = "s"
-            if num_format and val is not None:
-                cell.number_format = num_format
-            if is_gray:
-                cell.fill = fill_gray
-            cell.protection = Protection(locked=locked)
+    buf = create_styled_excel(
+        company_name=(await get_company_profile(db)).get("name"),
+        title=f"MẪU NHẬP CÔNG & KHOẢN BỔ SUNG BẢNG LƯƠNG - KỲ {period}",
+        subtitle=(
+            f"Thời điểm tạo mẫu: {datetime.now().strftime('%d/%m/%Y %H:%M:%S')} | Công chuẩn: {std:g} ngày | "
+            f"Chỉ chỉnh sửa các cột tô xanh dương (để trống Công & Phép = tính theo chấm công máy; Công + Phép + Lễ ≤ Công chuẩn)"
+        ),
+        columns=columns,
+        data=template_rows,
+        include_totals=False,
+        sheet_name=f"Mau_Nhap_{period}",
+        editable_keys=editable_keys,
+        protect_readonly=True,
+        meta_kv=meta_kv,
+    )
 
-        row_num += 1
-
-    col_widths = [14, 24, 20, 18, 16, 14, 14, 14, 14, 14, 16, 16, 18, 16, 16, 22, 28]
-    for i, w in enumerate(col_widths, start=1):
-        col_letter = openpyxl.utils.get_column_letter(i)
-        ws.column_dimensions[col_letter].width = w
-
-    ws.protection.sheet = True
-
-    buf = io.BytesIO()
-    wb.save(buf)
-    buf.seek(0)
     filename = f"Mau_Nhap_Luong_TechZone_{period}.xlsx"
     return StreamingResponse(
         buf,
@@ -2305,30 +2339,60 @@ async def preview_payroll_import(
         raise HTTPException(413, "Dung lượng file vượt quá giới hạn cho phép (10 MB)")
 
     try:
-        template_stamp, rows, parser_errors = parse_import_workbook(content, period)
+        parsed = parse_import_workbook_detailed(content, period)
     except ImportFileError as e:
         raise HTTPException(400, str(e))
 
-    await ensure_import_stamp_current(db, period, template_stamp)
+    template_stamp = parsed["template_stamp"]
+    source_type = parsed["source_type"]
+    baseline_map = parsed["baseline_map"]
+    rows = parsed["rows"]
+    parser_errors = parsed["errors"]
+    parser_warnings = parsed["warnings"]
 
-    classify_res = await classify_import_rows(db, period, rows)
+    if source_type == "PAYROLL_EXPORT_LEGACY" and not template_stamp:
+        template_stamp = await get_import_stamp(db, period)
+    else:
+        await ensure_import_stamp_current(db, period, template_stamp)
+
+    classify_res = await classify_import_rows(
+        db, period, rows, source_type=source_type, baseline_map=baseline_map
+    )
     all_invalid = parser_errors + classify_res["invalid_records"]
     actions = classify_res["actions"]
-    warnings = classify_res["warnings"]
+    warnings = parser_warnings + classify_res["warnings"]
 
     affected_actions = [a for a in actions if a["action"] in ("CREATE", "UPDATE", "DELETE")]
     affected_emp_ids = [a["employee_id"] for a in affected_actions]
 
-    net_before_map = {}
+    before_map: Dict[int, Dict[str, Optional[float]]] = {}
     if affected_emp_ids:
         cur_pr_res = await db.execute(text("""
-            SELECT employee_id, net_salary
+            SELECT employee_id, net_salary, gross_income, actual_working_days, paid_leave_days
             FROM payrolls
             WHERE salary_period = :period AND employee_id = ANY(:ids)
         """), {"period": period, "ids": affected_emp_ids})
-        net_before_map = {r[0]: float(r[1] or 0) for r in cur_pr_res.fetchall()}
+        for r in cur_pr_res.fetchall():
+            before_map[r[0]] = {
+                "net": float(r[1] or 0),
+                "gross": float(r[2] or 0),
+                "actual_days": float(r[3]) if r[3] is not None else None,
+                "paid_days": float(r[4]) if r[4] is not None else None,
+            }
 
-    net_after_map = {}
+    period_summary_before = {"employees": 0, "total_gross": 0.0, "total_insurance": 0.0, "total_net": 0.0}
+    tot_before_res = await db.execute(text("""
+        SELECT count(*), COALESCE(SUM(gross_income), 0), COALESCE(SUM(total_insurance), 0), COALESCE(SUM(net_salary), 0)
+        FROM payrolls WHERE salary_period = :period
+    """), {"period": period})
+    tot_b_row = tot_before_res.first()
+    if tot_b_row:
+        period_summary_before["employees"] = tot_b_row[0]
+        period_summary_before["total_gross"] = float(tot_b_row[1])
+        period_summary_before["total_insurance"] = float(tot_b_row[2])
+        period_summary_before["total_net"] = float(tot_b_row[3])
+
+    after_map: Dict[int, Dict[str, Optional[float]]] = {}
     import_summary = {"employees": len(affected_emp_ids), "total_gross": 0.0, "total_insurance": 0.0, "total_net": 0.0}
     period_summary = {"employees": 0, "total_gross": 0.0, "total_insurance": 0.0, "total_net": 0.0}
 
@@ -2374,12 +2438,17 @@ async def preview_payroll_import(
             await execute_payroll_calculation(db, period, hr_id)
 
             after_pr_res = await db.execute(text("""
-                SELECT employee_id, net_salary, gross_income, total_insurance
+                SELECT employee_id, net_salary, gross_income, total_insurance, actual_working_days, paid_leave_days
                 FROM payrolls
                 WHERE salary_period = :period AND employee_id = ANY(:ids)
             """), {"period": period, "ids": affected_emp_ids})
             for r in after_pr_res.fetchall():
-                net_after_map[r[0]] = float(r[1] or 0)
+                after_map[r[0]] = {
+                    "net": float(r[1] or 0),
+                    "gross": float(r[2] or 0),
+                    "actual_days": float(r[4]) if r[4] is not None else None,
+                    "paid_days": float(r[5]) if r[5] is not None else None,
+                }
                 import_summary["total_net"] += float(r[1] or 0)
                 import_summary["total_gross"] += float(r[2] or 0)
                 import_summary["total_insurance"] += float(r[3] or 0)
@@ -2398,7 +2467,10 @@ async def preview_payroll_import(
         await db.rollback()
 
     records_output = []
-    counts = {"create": 0, "update": 0, "delete": 0, "unchanged": 0, "invalid": len(all_invalid)}
+    counts = {
+        "create": 0, "update": 0, "delete": 0, "unchanged": 0,
+        "invalid": len(all_invalid), "warnings": len(warnings)
+    }
     for a in actions:
         act = a["action"]
         if act == "CREATE":
@@ -2411,25 +2483,36 @@ async def preview_payroll_import(
             counts["unchanged"] += 1
 
         eid = a["employee_id"]
+        b_info = before_map.get(eid) or {}
+        a_info = after_map.get(eid) or {}
         records_output.append({
             "row_index": a["row_index"],
             "employee_code": a["employee_code"],
             "full_name": a["full_name"],
             "action": act,
+            "override_attendance": bool(a.get("override_attendance")),
             "actual_working_days": a["actual_working_days"],
             "paid_leave_days": a["paid_leave_days"],
+            "actual_working_days_before": b_info.get("actual_days"),
+            "paid_leave_days_before": b_info.get("paid_days"),
+            "actual_working_days_after": a_info.get("actual_days") if act in ("CREATE", "UPDATE", "DELETE") else b_info.get("actual_days"),
+            "paid_leave_days_after": a_info.get("paid_days") if act in ("CREATE", "UPDATE", "DELETE") else b_info.get("paid_days"),
+            "holiday_paid_days": a.get("holiday_paid_days", 0.0),
             "extra_commission": a["extra_commission"],
             "extra_bonus": a["extra_bonus"],
             "extra_allowance": a["extra_allowance"],
             "extra_penalty": a["extra_penalty"],
             "note": a["note"],
-            "net_before": net_before_map.get(eid),
-            "net_after": net_after_map.get(eid) if act in ("CREATE", "UPDATE", "DELETE") else net_before_map.get(eid)
+            "net_before": b_info.get("net"),
+            "net_after": a_info.get("net") if act in ("CREATE", "UPDATE", "DELETE") else b_info.get("net"),
+            "gross_before": b_info.get("gross"),
+            "gross_after": a_info.get("gross") if act in ("CREATE", "UPDATE", "DELETE") else b_info.get("gross"),
         })
 
     return {
         "salary_period": period,
         "file_name": sanitize_file_name(file.filename),
+        "source_type": source_type,
         "standard_working_days": classify_res["standard_working_days"],
         "template_stamp": template_stamp,
         "counts": counts,
@@ -2437,7 +2520,8 @@ async def preview_payroll_import(
         "invalid_records": all_invalid,
         "warnings": warnings,
         "import_summary": import_summary,
-        "period_summary": period_summary
+        "period_summary_before": period_summary_before,
+        "period_summary": period_summary,
     }
 
 
@@ -2708,8 +2792,10 @@ async def export_payroll_excel(
         {"key": "meal_transport_allowance", "title": "PC Cơm xe", "width": 15, "format": "currency"},
         {"key": "project_allowance", "title": "PC Dự án", "width": 15, "format": "currency"},
         {"key": "extra_allowance_amount", "title": "PC đặc thù", "width": 16, "format": "currency"},
-        {"key": "commission_amount", "title": "Hoa hồng", "width": 16, "format": "currency"},
-        {"key": "bonus_amount", "title": "Tổng tiền thưởng", "width": 17, "format": "currency"},
+        {"key": "commission_amount", "title": "Hoa hồng POS", "width": 16, "format": "currency"},
+        {"key": "extra_commission_amount", "title": "Hoa hồng ngoài POS", "width": 18, "format": "currency"},
+        {"key": "system_bonus_amount", "title": "Thưởng KPI & Sự kiện", "width": 18, "format": "currency"},
+        {"key": "extra_bonus_amount", "title": "Thưởng bổ sung", "width": 16, "format": "currency"},
         {"key": "overtime_salary", "title": "Lương tăng ca (OT)", "width": 18, "format": "currency"},
         {"key": "gross_income", "title": "TỔNG GROSS", "width": 20, "format": "currency"},
         {"key": "total_insurance", "title": "Bảo hiểm (10.5%)", "width": 18, "format": "currency"},
@@ -2717,31 +2803,87 @@ async def export_payroll_excel(
         {"key": "extra_penalty_amount", "title": "Khấu trừ vi phạm", "width": 18, "format": "currency"},
         {"key": "total_deduction", "title": "Tổng giảm trừ", "width": 18, "format": "currency"},
         {"key": "net_salary", "title": "THỰC LĨNH (NET)", "width": 22, "format": "currency"},
-        {"key": "payment_status_label", "title": "Trạng thái", "width": 14, "align": "center"}
+        {"key": "payment_status_label", "title": "Trạng thái", "width": 14, "align": "center"},
+        {"key": "import_note", "title": "Ghi chú", "width": 28},
     ]
 
     total_keys = [
         "contract_salary", "time_deduction_amount", "actual_base_salary",
         "position_allowance", "seniority_allowance", "meal_transport_allowance", "project_allowance", "extra_allowance_amount",
-        "commission_amount", "bonus_amount", "overtime_salary",
+        "commission_amount", "extra_commission_amount", "system_bonus_amount", "extra_bonus_amount", "overtime_salary",
         "gross_income", "total_insurance", "penalty_deduction", "extra_penalty_amount", "total_deduction", "net_salary"
     ]
 
+    editable_keys = [
+        "actual_working_days",
+        "paid_leave_days",
+        "extra_allowance_amount",
+        "extra_commission_amount",
+        "extra_bonus_amount",
+        "extra_penalty_amount",
+        "import_note",
+    ]
+
+    # Đọc ghi chú & trạng thái override công từ payroll_import_overrides (nếu bảng tồn tại)
+    ov_note_map: Dict[int, Optional[str]] = {}
+    ov_att_flag_map: Dict[int, bool] = {}
+    has_ov_tbl = (await db.execute(text("SELECT to_regclass('public.payroll_import_overrides')"))).scalar_one_or_none()
+    if has_ov_tbl:
+        ov_rows = await db.execute(text("""
+            SELECT employee_id, unpaid_leave_days, paid_leave_days, note
+            FROM public.payroll_import_overrides
+            WHERE salary_period = :period
+        """), {"period": period})
+        for r_ov in ov_rows.fetchall():
+            ov_note_map[r_ov[0]] = r_ov[3]
+            ov_att_flag_map[r_ov[0]] = (r_ov[1] is not None or r_ov[2] is not None)
+
+    template_stamp = await get_import_stamp(db, period)
+    std_val = (await db.execute(text("SELECT public.fn_payroll_standard_days(:period)"), {"period": period})).scalar_one_or_none()
+
     excel_data = []
+    meta_table_rows = []
     for p in payrolls:
         p_dict = dict(p if isinstance(p, dict) else p.model_dump())
+        eid = p_dict.get("employee_id")
         p_dict["payment_status_label"] = status_map.get(p_dict.get("payment_status"), p_dict.get("payment_status"))
         p_dict["total_deduction"] = p_dict.get("total_deductions") or p_dict.get("total_deduction") or 0.0
+        p_dict["extra_commission_amount"] = float(p_dict.get("extra_commission_amount") or 0.0)
+        p_dict["extra_bonus_amount"] = float(p_dict.get("extra_bonus_amount") or 0.0)
+        p_dict["system_bonus_amount"] = float(p_dict.get("system_bonus_amount") or 0.0)
+        p_dict["import_note"] = ov_note_map.get(eid) or ""
         excel_data.append(p_dict)
+
+        meta_table_rows.append([
+            str(p_dict.get("employee_code") or "").strip().upper(),
+            float(p_dict.get("actual_working_days") or 0.0),
+            float(p_dict.get("paid_leave_days") or 0.0),
+            float(p_dict.get("holiday_paid_days") or 0.0),
+            "true" if ov_att_flag_map.get(eid, False) else "false",
+        ])
+
+    meta_kv = {
+        "schema_version": "2",
+        "source_type": "PAYROLL_EXPORT",
+        "salary_period": period,
+        "template_stamp": template_stamp,
+        "standard_working_days": str(float(std_val or 26.0)),
+        "exported_at": datetime.now().isoformat(),
+    }
 
     file_stream = create_styled_excel(
         company_name=(await get_company_profile(db)).get("name"),
         title=f"BẢNG LƯƠNG NHÂN SỰ TOÀN CHUỖI - KỲ {period}",
-        subtitle=f"Thời điểm xuất báo cáo: {datetime.now().strftime('%d/%m/%Y %H:%M:%S')} - Đơn vị tiền tệ: VNĐ",
+        subtitle=f"Thời điểm xuất: {datetime.now().strftime('%d/%m/%Y %H:%M:%S')} | Đơn vị: VNĐ | Có thể chỉnh sửa trực tiếp các cột tô xanh dương và nạp lại ở chức năng Nhập Excel",
         columns=columns,
         data=excel_data,
         include_totals=True,
-        total_keys=total_keys
+        total_keys=total_keys,
+        sheet_name=f"Bang_Luong_{period}",
+        editable_keys=editable_keys,
+        meta_kv=meta_kv,
+        meta_table_headers=["employee_code", "base_actual_days", "base_paid_leave", "base_holiday_paid", "has_existing_override"],
+        meta_table_rows=meta_table_rows,
     )
 
     filename = f"Bang_Luong_TechZone_{period}.xlsx"

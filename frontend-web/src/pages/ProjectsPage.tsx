@@ -9,7 +9,7 @@ import { EmployeeSearchSelect } from '../components/common/EmployeeSearchSelect'
 import { EmptyState } from '../components/common/EmptyState'
 import { toast } from 'sonner'
 import { useAuth } from '../contexts/AuthContext'
-import type { Project, ProjectRole, ProjectRoleAllowance, Employee } from '../types'
+import type { Project, ProjectMember, ProjectRole, ProjectRoleAllowance, Employee } from '../types'
 
 export function ProjectsPage({ personal = false }: { personal?: boolean }) {
   const { user } = useAuth()
@@ -79,6 +79,26 @@ export function ProjectsPage({ personal = false }: { personal?: boolean }) {
   const [newRoleName, setNewRoleName] = useState('')
   const [newRoleDesc, setNewRoleDesc] = useState('')
   const [savingNewRole, setSavingNewRole] = useState(false)
+
+  // Form: Chỉnh sửa thành viên dự án
+  const [editingMember, setEditingMember] = useState<ProjectMember | null>(null)
+  const [editMemberProject, setEditMemberProject] = useState<Project | null>(null)
+  const [editMemberRole, setEditMemberRole] = useState<string>('MEMBER')
+  const [editMemberAllowance, setEditMemberAllowance] = useState<number>(0)
+  const [editMemberJoinedDate, setEditMemberJoinedDate] = useState<string>('')
+  const [editMemberLeftDate, setEditMemberLeftDate] = useState<string>('')
+  const [editMemberActive, setEditMemberActive] = useState<boolean>(true)
+  const [savingEditMember, setSavingEditMember] = useState(false)
+
+  // Form: Chỉnh sửa dự án
+  const [editingProject, setEditingProject] = useState<Project | null>(null)
+  const [editProjectName, setEditProjectName] = useState('')
+  const [editProjectDesc, setEditProjectDesc] = useState('')
+  const [editProjectStartDate, setEditProjectStartDate] = useState('')
+  const [editProjectEndDate, setEditProjectEndDate] = useState('')
+  const [editProjectStatus, setEditProjectStatus] = useState('IN_PROGRESS')
+  const [editProjectBudget, setEditProjectBudget] = useState<number>(0)
+  const [savingEditProject, setSavingEditProject] = useState(false)
 
   // Tải dữ liệu toàn bộ
   const fetchData = useCallback(async () => {
@@ -299,7 +319,7 @@ export function ProjectsPage({ personal = false }: { personal?: boolean }) {
 
   // Xóa thành viên khỏi dự án
   const handleRemoveMember = async (memberId: number, memberName: string) => {
-    if (!(await confirmAction(`Xác nhận xóa thành viên "${memberName}" khỏi dự án này?`))) {
+    if (!(await confirmAction(`Xác nhận xóa vĩnh viễn thành viên "${memberName}" khỏi dự án? (Nên dùng "Chỉnh sửa" hoặc "Kết thúc tham gia" để giữ lịch sử tính lương các tháng cũ)`))) {
       return
     }
     try {
@@ -308,6 +328,112 @@ export function ProjectsPage({ personal = false }: { personal?: boolean }) {
       await fetchData()
     } catch (err: any) {
       toast.error(err.message || 'Lỗi khi xóa thành viên')
+    }
+  }
+
+  // Mở modal chỉnh sửa thành viên dự án
+  const openEditMemberModal = (project: Project, member: ProjectMember) => {
+    setEditMemberProject(project)
+    setEditingMember(member)
+    setEditMemberRole(member.project_role || 'MEMBER')
+    setEditMemberAllowance(Number(member.project_allowance) || 0)
+    setEditMemberJoinedDate(member.joined_date || new Date().toISOString().slice(0, 10))
+    setEditMemberLeftDate(member.left_date || '')
+    setEditMemberActive(Boolean(member.is_active))
+  }
+
+  // Submit chỉnh sửa thành viên dự án
+  const handleEditMemberSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!editingMember) return
+    if (editMemberLeftDate && editMemberJoinedDate && editMemberLeftDate < editMemberJoinedDate) {
+      toast.error('Ngày kết thúc/rời dự án không được nhỏ hơn ngày tham gia')
+      return
+    }
+    setSavingEditMember(true)
+    try {
+      await payrollApi.updateProjectMember(editingMember.project_member_id, {
+        project_role: editMemberRole,
+        project_allowance: Math.max(0, Number(editMemberAllowance) || 0),
+        joined_date: editMemberJoinedDate || undefined,
+        left_date: editMemberLeftDate ? editMemberLeftDate : undefined,
+        clear_left_date: !editMemberLeftDate,
+        is_active: editMemberActive,
+      })
+      toast.success(`Đã cập nhật thông tin thành viên ${editingMember.employee_name}! Hãy tính lại bảng lương nháp nếu kỳ hiện hành có thay đổi.`)
+      setEditingMember(null)
+      setEditMemberProject(null)
+      await fetchData()
+    } catch (err: any) {
+      toast.error(err.message || 'Lỗi khi cập nhật thành viên dự án')
+    } finally {
+      setSavingEditMember(false)
+    }
+  }
+
+  // Kết thúc tham gia nhanh (gán ngày kết thúc = hôm nay, giữ lịch sử)
+  const handleQuickEndMember = async (member: ProjectMember) => {
+    const today = new Date().toISOString().slice(0, 10)
+    if (member.joined_date && today < member.joined_date) {
+      toast.error('Ngày hôm nay nhỏ hơn ngày tham gia — vui lòng mở "Chỉnh sửa" để chọn ngày kết thúc phù hợp')
+      return
+    }
+    if (!(await confirmAction(`Ghi nhận thành viên "${member.employee_name}" kết thúc tham gia dự án từ ngày ${formatDate(today)}? (Lịch sử phụ cấp các kỳ trước vẫn được bảo toàn)`))) {
+      return
+    }
+    try {
+      await payrollApi.updateProjectMember(member.project_member_id, {
+        left_date: today,
+        is_active: false,
+      })
+      toast.success(`Đã ghi nhận ${member.employee_name} kết thúc tham gia ngày ${formatDate(today)}!`)
+      await fetchData()
+    } catch (err: any) {
+      toast.error(err.message || 'Lỗi khi kết thúc tham gia')
+    }
+  }
+
+  // Mở modal chỉnh sửa dự án
+  const openEditProjectModal = (project: Project) => {
+    setEditingProject(project)
+    setEditProjectName(project.project_name || '')
+    setEditProjectDesc(project.description || '')
+    setEditProjectStartDate(project.start_date || new Date().toISOString().slice(0, 10))
+    setEditProjectEndDate(project.end_date || '')
+    setEditProjectStatus(project.status === 'ACTIVE' ? 'IN_PROGRESS' : (project.status || 'IN_PROGRESS'))
+    setEditProjectBudget(Number(project.budget) || 0)
+  }
+
+  // Submit chỉnh sửa dự án
+  const handleEditProjectSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!editingProject) return
+    if (!editProjectName.trim()) {
+      toast.error('Vui lòng nhập tên dự án')
+      return
+    }
+    if (editProjectEndDate && editProjectStartDate && editProjectEndDate < editProjectStartDate) {
+      toast.error('Ngày kết thúc dự án không được nhỏ hơn ngày bắt đầu')
+      return
+    }
+    setSavingEditProject(true)
+    try {
+      await payrollApi.updateProject(editingProject.project_id, {
+        project_name: editProjectName.trim(),
+        description: editProjectDesc.trim(),
+        start_date: editProjectStartDate || undefined,
+        end_date: editProjectEndDate ? editProjectEndDate : undefined,
+        clear_end_date: !editProjectEndDate,
+        status: editProjectStatus,
+        budget: Math.max(0, Number(editProjectBudget) || 0),
+      })
+      toast.success(`Đã cập nhật dự án ${editingProject.project_code}! Hãy tính lại bảng lương nháp nếu kỳ hiện hành có thay đổi.`)
+      setEditingProject(null)
+      await fetchData()
+    } catch (err: any) {
+      toast.error(err.message || 'Lỗi khi cập nhật dự án')
+    } finally {
+      setSavingEditProject(false)
     }
   }
 
@@ -388,6 +514,13 @@ export function ProjectsPage({ personal = false }: { personal?: boolean }) {
       return (
         <span className="badge" style={{ background: 'var(--status-warning-bg)', color: 'var(--status-warning)', border: '1px solid var(--status-warning-border)' }}>
           Kế hoạch
+        </span>
+      )
+    }
+    if (status === 'CANCELLED') {
+      return (
+        <span className="badge" style={{ background: 'var(--status-error-bg)', color: 'var(--status-error)', border: '1px solid var(--status-error-border)' }}>
+          Đã hủy
         </span>
       )
     }
@@ -770,6 +903,15 @@ export function ProjectsPage({ personal = false }: { personal?: boolean }) {
                           <button
                             type="button"
                             className="btn btn-secondary btn-sm"
+                            onClick={() => openEditProjectModal(currentProject)}
+                            title="Chỉnh sửa tên, thời gian, ngân sách và trạng thái dự án"
+                          >
+                            {Icons.edit}
+                            Chỉnh sửa dự án
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
                             onClick={() => openAllowanceModal(currentProject)}
                             title="Thiết lập định mức phụ cấp vai trò nội bộ"
                           >
@@ -829,10 +971,10 @@ export function ProjectsPage({ personal = false }: { personal?: boolean }) {
                       <table className="data-table">
                         <thead>
                           <tr>
-                            <th style={{ width: '32%' }}>Nhân Viên</th>
-                            <th style={{ width: '24%' }}>Vai Trò Nội Bộ</th>
-                            <th style={{ width: '22%', textAlign: 'right' }}>Phụ Cấp / Tháng</th>
-                            <th style={{ width: '14%' }}>Ngày Tham Gia</th>
+                            <th style={{ width: '28%' }}>Nhân Viên</th>
+                            <th style={{ width: '20%' }}>Vai Trò Nội Bộ</th>
+                            <th style={{ width: '18%', textAlign: 'right' }}>Phụ Cấp / Tháng</th>
+                            <th style={{ width: '26%' }}>Thời Gian Tham Gia</th>
                             {canManage && <th style={{ width: '8%', textAlign: 'center' }}>Thao Tác</th>}
                           </tr>
                         </thead>
@@ -845,9 +987,10 @@ export function ProjectsPage({ personal = false }: { personal?: boolean }) {
                                 .slice(-2)
                                 .join('')
                                 .toUpperCase()
+                              const isEnded = Boolean(m.left_date) || !m.is_active
 
                               return (
-                                <tr key={m.project_member_id}>
+                                <tr key={m.project_member_id} style={{ opacity: isEnded ? 0.78 : 1 }}>
                                   <td>
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                                       <div
@@ -882,7 +1025,20 @@ export function ProjectsPage({ personal = false }: { personal?: boolean }) {
                                     </div>
                                   </td>
                                   <td style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
-                                    {formatDate(m.joined_date)}
+                                    <div>
+                                      {formatDate(m.joined_date)} → {m.left_date ? <strong>{formatDate(m.left_date)}</strong> : 'Hiện tại'}
+                                    </div>
+                                    <div style={{ marginTop: '3px' }}>
+                                      {isEnded ? (
+                                        <span className="badge" style={{ fontSize: '10px', padding: '1px 6px', background: 'var(--surface-subtle)', color: 'var(--text-secondary)', border: '1px solid var(--border-default)' }}>
+                                          Đã kết thúc
+                                        </span>
+                                      ) : (
+                                        <span className="badge" style={{ fontSize: '10px', padding: '1px 6px', background: 'rgba(16, 185, 129, 0.12)', color: 'var(--status-success)' }}>
+                                          Đang tham gia
+                                        </span>
+                                      )}
+                                    </div>
                                   </td>
                                   {canManage && (
                                     <td style={{ textAlign: 'center' }}>
@@ -909,9 +1065,33 @@ export function ProjectsPage({ personal = false }: { personal?: boolean }) {
                                               right: 0,
                                               marginTop: '4px',
                                               zIndex: 90,
-                                              minWidth: '160px',
+                                              minWidth: '185px',
                                             }}
                                           >
+                                            <button
+                                              type="button"
+                                              className="action-dropdown-item"
+                                              onClick={() => {
+                                                setOpenMemberMenuId(null)
+                                                openEditMemberModal(currentProject, m)
+                                              }}
+                                            >
+                                              <span className="action-icon">{Icons.edit}</span>
+                                              <span>Chỉnh sửa thành viên</span>
+                                            </button>
+                                            {!m.left_date && (
+                                              <button
+                                                type="button"
+                                                className="action-dropdown-item"
+                                                onClick={() => {
+                                                  setOpenMemberMenuId(null)
+                                                  handleQuickEndMember(m)
+                                                }}
+                                              >
+                                                <span className="action-icon">{Icons.clock}</span>
+                                                <span>Kết thúc tham gia</span>
+                                              </button>
+                                            )}
                                             <button
                                               type="button"
                                               className="action-dropdown-item danger"
@@ -1430,6 +1610,238 @@ export function ProjectsPage({ personal = false }: { personal?: boolean }) {
                 Đóng
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* MODAL 4: CHỈNH SỬA THÀNH VIÊN DỰ ÁN */}
+      {/* ========================================================================= */}
+      {editingMember && editMemberProject && (
+        <div className="modal-overlay">
+          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: '500px' }}>
+            <div className="modal-header">
+              <div>
+                <h2 className="modal-title">Chỉnh Sửa Thành Viên Dự Án</h2>
+                <p style={{ margin: '2px 0 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
+                  {editingMember.employee_name} ({editingMember.employee_code}) · [{editMemberProject.project_code}]
+                </p>
+              </div>
+              <button className="modal-close" onClick={() => { setEditingMember(null); setEditMemberProject(null) }}>
+                {Icons.close}
+              </button>
+            </div>
+
+            <form onSubmit={handleEditMemberSubmit}>
+              <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                <div>
+                  <label className="form-label">Vai trò nội bộ (*)</label>
+                  <select
+                    className="form-select"
+                    value={editMemberRole}
+                    onChange={e => {
+                      const nextRole = e.target.value
+                      setEditMemberRole(nextRole)
+                      const matched = editMemberProject.role_allowances?.find(a => a.role_code === nextRole)
+                      if (matched !== undefined) {
+                        setEditMemberAllowance(Number(matched.allowance_amount))
+                      }
+                    }}
+                    required
+                  >
+                    {projectRoles.map(r => (
+                      <option key={r.role_code} value={r.role_code}>
+                        {r.role_name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="form-label">Mức phụ cấp / tháng (VNĐ) (*)</label>
+                  <input
+                    type="number"
+                    className="form-input"
+                    value={editMemberAllowance}
+                    onChange={e => setEditMemberAllowance(Number(e.target.value) || 0)}
+                    min={0}
+                    step={50000}
+                    required
+                    style={{ fontFamily: 'var(--font-mono)' }}
+                  />
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                  <div>
+                    <DatePicker
+                      editable
+                      label="Ngày tham gia"
+                      value={editMemberJoinedDate}
+                      onChange={value => setEditMemberJoinedDate(value)}
+                      required
+                    />
+                  </div>
+                  <div>
+                    <DatePicker
+                      editable
+                      label="Ngày kết thúc / rời dự án"
+                      value={editMemberLeftDate}
+                      onChange={value => {
+                        setEditMemberLeftDate(value)
+                        if (value) setEditMemberActive(false)
+                      }}
+                    />
+                  </div>
+                </div>
+
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={editMemberActive}
+                    onChange={e => setEditMemberActive(e.target.checked)}
+                  />
+                  <span>Đang hoạt động trong dự án</span>
+                </label>
+
+                <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)', background: 'var(--surface-subtle)', padding: '10px 12px', borderRadius: '6px', border: '1px solid var(--border-default)', lineHeight: 1.5 }}>
+                  <strong>Quy tắc tính phụ cấp dự án (PA 2a):</strong> Dưới 50% số ngày trong tháng hưởng <strong>0%</strong> • Từ 50% đến dưới 100% tháng hưởng <strong>50%</strong> • Đủ 100% tháng hưởng <strong>100%</strong>. Để trống ngày kết thúc nếu nhân sự vẫn đang tham gia.
+                </div>
+              </div>
+
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => { setEditingMember(null); setEditMemberProject(null) }}
+                  disabled={savingEditMember}
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={savingEditMember}
+                >
+                  {savingEditMember ? 'Đang lưu...' : 'Lưu thay đổi'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* MODAL 5: CHỈNH SỬA THÔNG TIN DỰ ÁN */}
+      {/* ========================================================================= */}
+      {editingProject && (
+        <div className="modal-overlay">
+          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: '540px' }}>
+            <div className="modal-header">
+              <div>
+                <h2 className="modal-title">Chỉnh Sửa Dự Án</h2>
+                <p style={{ margin: '2px 0 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
+                  Mã dự án: <code>{editingProject.project_code}</code>
+                </p>
+              </div>
+              <button className="modal-close" onClick={() => setEditingProject(null)}>
+                {Icons.close}
+              </button>
+            </div>
+
+            <form onSubmit={handleEditProjectSubmit}>
+              <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                <div>
+                  <label className="form-label">Tên dự án (*)</label>
+                  <input
+                    type="text"
+                    className="form-input"
+                    value={editProjectName}
+                    onChange={e => setEditProjectName(e.target.value)}
+                    required
+                  />
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                  <div>
+                    <label className="form-label">Trạng thái dự án</label>
+                    <select
+                      className="form-select"
+                      value={editProjectStatus}
+                      onChange={e => setEditProjectStatus(e.target.value)}
+                    >
+                      <option value="PLANNING">Kế hoạch (chưa tính phụ cấp)</option>
+                      <option value="IN_PROGRESS">Đang triển khai</option>
+                      <option value="COMPLETED">Hoàn thành (giữ lịch sử phụ cấp)</option>
+                      <option value="CANCELLED">Đã hủy (0 đ phụ cấp)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="form-label">Ngân sách dự án (VNĐ)</label>
+                    <input
+                      type="number"
+                      className="form-input"
+                      value={editProjectBudget}
+                      onChange={e => setEditProjectBudget(Number(e.target.value) || 0)}
+                      step={1000000}
+                      min={0}
+                      style={{ fontFamily: 'var(--font-mono)' }}
+                    />
+                  </div>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                  <div>
+                    <DatePicker
+                      editable
+                      label="Ngày bắt đầu"
+                      value={editProjectStartDate}
+                      onChange={value => setEditProjectStartDate(value)}
+                      required
+                    />
+                  </div>
+                  <div>
+                    <DatePicker
+                      editable
+                      label="Ngày kết thúc (thực tế / dự kiến)"
+                      value={editProjectEndDate}
+                      onChange={value => setEditProjectEndDate(value)}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="form-label">Mô tả mục tiêu dự án</label>
+                  <textarea
+                    className="form-input"
+                    rows={3}
+                    value={editProjectDesc}
+                    onChange={e => setEditProjectDesc(e.target.value)}
+                  />
+                </div>
+
+                <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)', background: 'var(--surface-subtle)', padding: '10px 12px', borderRadius: '6px', border: '1px solid var(--border-default)', lineHeight: 1.5 }}>
+                  <strong>Khi dự án kết thúc sớm:</strong> Cập nhật <em>Ngày kết thúc</em> đúng ngày nghiệm thu và đổi trạng thái sang <strong>Hoàn thành</strong>. Tháng kết thúc tự động áp bậc PA 2a (0% / 50% / 100%) theo số ngày hoạt động; từ tháng kế tiếp tự động về 0 đ.
+                </div>
+              </div>
+
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setEditingProject(null)}
+                  disabled={savingEditProject}
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={savingEditProject}
+                >
+                  {savingEditProject ? 'Đang lưu...' : 'Lưu thay đổi'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

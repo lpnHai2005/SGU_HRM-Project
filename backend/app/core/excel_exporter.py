@@ -11,24 +11,34 @@ def create_styled_excel(
     include_totals: bool = False,
     total_keys: Optional[List[str]] = None,
     freeze_cell: Optional[str] = None,
-    company_name: Optional[str] = None
+    company_name: Optional[str] = None,
+    sheet_name: Optional[str] = None,
+    editable_keys: Optional[List[str]] = None,
+    protect_readonly: bool = False,
+    meta_kv: Optional[Dict[str, Any]] = None,
+    meta_table_headers: Optional[List[str]] = None,
+    meta_table_rows: Optional[List[List[Any]]] = None,
 ) -> io.BytesIO:
     """
     Generate professional styled Excel file with TechZone branding.
-    Includes freeze panes, auto-fit column widths, zebra striping, and safe padding.
+    Includes freeze panes, auto-fit column widths, zebra striping, safe padding,
+    optional editable column highlights, optional read-only sheet protection,
+    and optional veryHidden _TZ_META sheet.
     """
     from openpyxl import Workbook
-    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side, Protection
     from openpyxl.utils import get_column_letter
 
     wb = Workbook()
     ws = wb.active
-    ws.title = "Báo cáo"
+    ws.title = (sheet_name or "Báo cáo")[:31]
     ws.views.sheetView[0].showGridLines = True
 
     # Style constants
     HEADER_FILL = PatternFill(start_color="FFE2E8F0", end_color="FFE2E8F0", fill_type="solid")  # Slate Gray Header
     HEADER_FONT = Font(name="Segoe UI", size=10, bold=True, color="FF000000")  # Black Header Text
+    EDITABLE_HEADER_FILL = PatternFill(start_color="FFDBEAFE", end_color="FFDBEAFE", fill_type="solid")  # Soft Blue for editable cols
+    EDITABLE_HEADER_FONT = Font(name="Segoe UI", size=10, bold=True, color="FF1E3A8A")
     TITLE_FONT = Font(name="Segoe UI", size=15, bold=True, color="FF1E3A8A")
     SUBTITLE_FONT = Font(name="Segoe UI", size=10, italic=True, color="FF475569")
     BOLD_FONT = Font(name="Segoe UI", size=10, bold=True, color="FF000000")
@@ -36,6 +46,7 @@ def create_styled_excel(
     TOTAL_FILL = PatternFill(start_color="FFE2E8F0", end_color="FFE2E8F0", fill_type="solid")
     ZEBRA_FILL = PatternFill(start_color="FFF8FAFC", end_color="FFF8FAFC", fill_type="solid")
     WHITE_FILL = PatternFill(start_color="FFFFFFFF", end_color="FFFFFFFF", fill_type="solid")
+    editable_set = set(editable_keys or [])
 
     THIN_BORDER = Border(
         left=Side(style='thin', color='CBD5E1'),
@@ -84,8 +95,12 @@ def create_styled_excel(
     for col_idx, col in enumerate(columns, start=1):
         cell = ws.cell(row=row_idx, column=col_idx)
         cell.value = col.get("title", col.get("key"))
-        cell.fill = HEADER_FILL
-        cell.font = HEADER_FONT
+        if col.get("key") in editable_set:
+            cell.fill = EDITABLE_HEADER_FILL
+            cell.font = EDITABLE_HEADER_FONT
+        else:
+            cell.fill = HEADER_FILL
+            cell.font = HEADER_FONT
         cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
         cell.border = THIN_BORDER
 
@@ -100,9 +115,18 @@ def create_styled_excel(
             cell = ws.cell(row=row_idx, column=col_idx)
             val = item.get(col["key"])
             fmt = col.get("format", "text")
+            is_editable_col = col.get("key") in editable_set
 
             if val is None:
-                cell.value = ""
+                cell.value = None if protect_readonly else ""
+                if fmt == "currency":
+                    cell.number_format = '#,##0 "đ"'
+                    cell.alignment = Alignment(horizontal="right", vertical="center")
+                elif fmt == "number":
+                    cell.number_format = '#,##0.0'
+                    cell.alignment = Alignment(horizontal="right", vertical="center")
+                else:
+                    cell.alignment = Alignment(horizontal="center" if col.get("align") == "center" else "left", vertical="center")
             elif fmt == "currency":
                 cell.value = float(val)
                 cell.number_format = '#,##0 "đ"'
@@ -120,8 +144,10 @@ def create_styled_excel(
                 cell.alignment = Alignment(horizontal="center" if col.get("align") == "center" else "left", vertical="center")
 
             cell.font = REGULAR_FONT
-            cell.fill = row_fill
+            cell.fill = WHITE_FILL if (protect_readonly and is_editable_col) else row_fill
             cell.border = THIN_BORDER
+            if protect_readonly:
+                cell.protection = Protection(locked=not is_editable_col)
         row_idx += 1
 
     # 6. Totals Row
@@ -183,6 +209,26 @@ def create_styled_excel(
         # Generous margin so headers and currency numbers never show ### or get clipped
         optimal_width = max(base_width, max_word_len + 4, max_data_len + 3, len(header_title) if len(header_title) < 18 else 14)
         ws.column_dimensions[col_letter].width = min(max(optimal_width, 13), 48)
+
+    if protect_readonly:
+        ws.protection.sheet = True
+
+    # 9. Optional veryHidden metadata & baseline sheet (_TZ_META)
+    if meta_kv or meta_table_rows:
+        ws_meta = wb.create_sheet(title="_TZ_META")
+        ws_meta.sheet_state = "veryHidden"
+        r_meta = 1
+        for k, v in (meta_kv or {}).items():
+            ws_meta.cell(row=r_meta, column=1, value=str(k))
+            ws_meta.cell(row=r_meta, column=2, value="" if v is None else str(v))
+            r_meta += 1
+        if meta_table_headers:
+            table_start = max(10, r_meta + 1)
+            for c_idx, h in enumerate(meta_table_headers, start=1):
+                ws_meta.cell(row=table_start, column=c_idx, value=str(h))
+            for r_offset, row_vals in enumerate(meta_table_rows or [], start=1):
+                for c_idx, val in enumerate(row_vals, start=1):
+                    ws_meta.cell(row=table_start + r_offset, column=c_idx, value=val)
 
     output = io.BytesIO()
     wb.save(output)

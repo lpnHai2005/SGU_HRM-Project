@@ -12,6 +12,16 @@ interface PayrollImportDialogProps {
   onSuccess: () => Promise<void> | void
 }
 
+function getSourceLabel(sourceType?: string): { text: string; bg: string; color: string } {
+  if (sourceType === 'PAYROLL_EXPORT') {
+    return { text: 'File Xuất bảng lương (đồng bộ 1-1)', bg: 'rgba(37, 99, 235, 0.12)', color: '#1d4ed8' }
+  }
+  if (sourceType === 'PAYROLL_EXPORT_LEGACY') {
+    return { text: 'File Xuất bảng lương (định dạng cũ)', bg: 'rgba(217, 119, 6, 0.14)', color: '#b45309' }
+  }
+  return { text: 'File Mẫu nhập công & bổ sung', bg: 'rgba(15, 118, 110, 0.12)', color: '#0f766e' }
+}
+
 export function PayrollImportDialog({ period, onClose, onSuccess }: PayrollImportDialogProps) {
   const [file, setFile] = useState<File | null>(null)
   const [previewData, setPreviewData] = useState<PayrollImportPreviewResponse | null>(null)
@@ -30,7 +40,7 @@ export function PayrollImportDialog({ period, onClose, onSuccess }: PayrollImpor
       const url = window.URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
-      a.download = `Mau_Cham_Cong_TechZone_${period}.xlsx`
+      a.download = `Mau_Nhap_Luong_TechZone_${period}.xlsx`
       document.body.appendChild(a)
       a.click()
       a.remove()
@@ -69,7 +79,11 @@ export function PayrollImportDialog({ period, onClose, onSuccess }: PayrollImpor
       const data = await payrollApi.previewImport(period, selectedFile)
       setPreviewData(data)
     } catch (err: any) {
-      setErrorMessage(err.message || 'Không thể xem trước dữ liệu import.')
+      const msg = err.message || 'Không thể xem trước dữ liệu import.'
+      setErrorMessage(msg)
+      if (err.status === 409 || msg.includes('mốc dữ liệu') || msg.includes('thay đổi sau khi')) {
+        setIsStaleStamp(true)
+      }
     } finally {
       setLoadingPreview(false)
     }
@@ -97,6 +111,8 @@ export function PayrollImportDialog({ period, onClose, onSuccess }: PayrollImpor
     if (e.target.files && e.target.files.length > 0) {
       void handleFileProcess(e.target.files[0])
     }
+    // Reset input value so selecting the same edited file again still triggers onChange
+    e.target.value = ''
   }
 
   const handleConfirm = async () => {
@@ -106,11 +122,23 @@ export function PayrollImportDialog({ period, onClose, onSuccess }: PayrollImpor
     setErrorMessage(null)
 
     try {
+      const confirmRecords = (previewData.records || []).map(r => ({
+        row_index: r.row_index ?? null,
+        employee_code: r.employee_code,
+        actual_working_days: r.actual_working_days ?? null,
+        paid_leave_days: r.paid_leave_days ?? null,
+        extra_commission: r.extra_commission ?? 0,
+        extra_bonus: r.extra_bonus ?? 0,
+        extra_allowance: r.extra_allowance ?? 0,
+        extra_penalty: r.extra_penalty ?? 0,
+        note: r.note ?? null,
+      }))
+
       const res = await payrollApi.confirmImport({
         salary_period: period,
         file_name: previewData.file_name,
         template_stamp: previewData.template_stamp,
-        records: previewData.records,
+        records: confirmRecords,
       })
       toast.success(res.message || 'Đã nạp dữ liệu bảng lương thành công!')
       await onSuccess()
@@ -127,10 +155,28 @@ export function PayrollImportDialog({ period, onClose, onSuccess }: PayrollImpor
   }
 
   const isBusy = loadingPreview || loadingConfirm || downloadingTemplate
-  const canConfirm = previewData &&
+  const invalidList = previewData?.invalid_records || []
+  const warningsList = previewData?.warnings || []
+  const changedRecords = (previewData?.records || []).filter(r => r.action && r.action !== 'UNCHANGED')
+  const warningCount = previewData?.counts?.warnings ?? warningsList.length
+
+  const canConfirm = Boolean(
+    previewData &&
     previewData.counts.invalid === 0 &&
     (previewData.counts.create + previewData.counts.update + previewData.counts.delete > 0) &&
     !isBusy
+  )
+
+  const periodBefore = previewData?.period_summary_before
+  const periodAfter = previewData?.period_summary
+  const netDelta = periodAfter && periodBefore
+    ? periodAfter.total_net - periodBefore.total_net
+    : changedRecords.reduce((s, r) => s + ((r.net_after ?? 0) - (r.net_before ?? 0)), 0)
+  const grossDelta = periodAfter && periodBefore
+    ? periodAfter.total_gross - periodBefore.total_gross
+    : changedRecords.reduce((s, r) => s + ((r.gross_after ?? 0) - (r.gross_before ?? 0)), 0)
+
+  const sourceBadge = previewData ? getSourceLabel(previewData.source_type) : null
 
   return (
     <div className="modal-overlay no-print" onMouseDown={e => { if (e.target === e.currentTarget && !isBusy) onClose() }}>
@@ -153,9 +199,9 @@ export function PayrollImportDialog({ period, onClose, onSuccess }: PayrollImpor
           <div className="payroll-import-step1">
             <div className="payroll-import-template-row">
               <div>
-                <strong>Bước 1: Tải file mẫu hoặc chuẩn bị file</strong>
+                <strong>Bước 1: Chuẩn bị file Excel (.xlsx)</strong>
                 <p style={{ margin: '4px 0 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
-                  File mẫu chứa danh sách nhân sự hiện tại của kỳ và công thức bảo vệ dữ liệu.
+                  Hỗ trợ nạp trực tiếp <strong>File Xuất bảng lương (.xlsx)</strong> (chỉnh sửa các cột tô xanh dương) hoặc <strong>File mẫu nhập công &amp; bổ sung</strong>.
                 </p>
               </div>
               <button
@@ -189,15 +235,31 @@ export function PayrollImportDialog({ period, onClose, onSuccess }: PayrollImpor
                   <strong>Kéo thả file .xlsx vào đây</strong> hoặc bấm để chọn file từ máy
                 </span>
                 <span style={{ fontSize: '11px', color: 'var(--text-tertiary)' }}>
-                  Dung lượng tối đa 10 MB. Hệ thống sẽ đọc dữ liệu từ dòng 4 trở đi.
+                  Dung lượng tối đa 10 MB • Tự động nhận diện file Xuất bảng lương và File mẫu nhập.
                 </span>
               </div>
             </div>
 
             {file && (
               <div className="payroll-import-file-selected">
-                <div>
-                  <strong>File đã chọn:</strong> {file.name} ({(file.size / 1024).toFixed(1)} KB)
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <span>
+                    <strong>File đã chọn:</strong> {file.name} ({(file.size / 1024).toFixed(1)} KB)
+                  </span>
+                  {sourceBadge && (
+                    <span
+                      style={{
+                        fontSize: '11px',
+                        fontWeight: 600,
+                        padding: '2px 8px',
+                        borderRadius: '999px',
+                        background: sourceBadge.bg,
+                        color: sourceBadge.color,
+                      }}
+                    >
+                      {sourceBadge.text}
+                    </span>
+                  )}
                 </div>
                 {loadingPreview && <span style={{ color: 'var(--status-info)' }}>Đang phân tích và đối soát...</span>}
               </div>
@@ -206,9 +268,9 @@ export function PayrollImportDialog({ period, onClose, onSuccess }: PayrollImpor
 
           {/* Stale Stamp Alert */}
           {isStaleStamp && (
-            <div className="payroll-import-alert-error" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div className="payroll-import-alert-error" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
               <div>
-                <strong>Lệch mốc dữ liệu:</strong> Dữ liệu kỳ lương đã thay đổi sau khi bạn tải file mẫu. Vui lòng tải lại file mẫu mới nhất và cập nhật trước khi nạp.
+                <strong>Lệch mốc dữ liệu:</strong> Dữ liệu import của kỳ lương đã thay đổi sau khi bạn xuất/tải file. Vui lòng xuất lại bảng lương hoặc tải file mẫu mới nhất rồi nhập lại.
               </div>
               <button
                 type="button"
@@ -258,18 +320,18 @@ export function PayrollImportDialog({ period, onClose, onSuccess }: PayrollImpor
                 </div>
                 <div className="payroll-import-count-card count-warnings">
                   <span>Cảnh báo</span>
-                  <strong>{previewData.counts.warnings}</strong>
+                  <strong>{warningCount}</strong>
                 </div>
               </div>
 
               {/* Warnings List */}
-              {previewData.warnings.length > 0 && (
+              {warningsList.length > 0 && (
                 <div className="payroll-import-alert-warning">
-                  <strong>Cảnh báo ({previewData.warnings.length}):</strong>
-                  <ul style={{ margin: 0, paddingLeft: '18px' }}>
-                    {previewData.warnings.map((w, idx) => (
+                  <strong>Cảnh báo ({warningsList.length}):</strong>
+                  <ul style={{ margin: '4px 0 0', paddingLeft: '18px' }}>
+                    {warningsList.map((w, idx) => (
                       <li key={idx}>
-                        Dòng {w.row}{w.employee_code ? ` (${w.employee_code})` : ''} - [{w.field}]: {w.reason}
+                        {w.employee_code ? `[${w.employee_code}] ` : ''}{w.message}
                       </li>
                     ))}
                   </ul>
@@ -277,10 +339,10 @@ export function PayrollImportDialog({ period, onClose, onSuccess }: PayrollImpor
               )}
 
               {/* Errors Table */}
-              {previewData.errors.length > 0 && (
+              {invalidList.length > 0 && (
                 <div>
                   <h4 style={{ margin: '0 0 8px', color: 'var(--status-error)', fontSize: '13px' }}>
-                    Danh sách lỗi cần sửa ({previewData.errors.length}):
+                    Danh sách lỗi cần sửa ({invalidList.length}):
                   </h4>
                   <div className="payroll-import-table-wrapper" style={{ borderColor: 'var(--status-error-border)' }}>
                     <table className="payroll-import-table">
@@ -293,9 +355,9 @@ export function PayrollImportDialog({ period, onClose, onSuccess }: PayrollImpor
                         </tr>
                       </thead>
                       <tbody>
-                        {previewData.errors.map((err, idx) => (
+                        {invalidList.map((err, idx) => (
                           <tr key={idx} style={{ background: 'var(--status-error-bg)' }}>
-                            <td style={{ fontWeight: 600 }}>{err.row}</td>
+                            <td style={{ fontWeight: 600 }}>{err.row_index ?? err.row ?? '—'}</td>
                             <td>{err.employee_code || '—'}</td>
                             <td><code>{err.field}</code></td>
                             <td style={{ color: 'var(--status-error)' }}>{err.reason}</td>
@@ -308,10 +370,10 @@ export function PayrollImportDialog({ period, onClose, onSuccess }: PayrollImpor
               )}
 
               {/* Changes Table */}
-              {previewData.changes.length > 0 && (
+              {changedRecords.length > 0 ? (
                 <div>
                   <h4 style={{ margin: '0 0 8px', fontSize: '13px' }}>
-                    Chi tiết các dòng có thay đổi ({previewData.changes.length}):
+                    Chi tiết các nhân sự có thay đổi ({changedRecords.length}):
                   </h4>
                   <div className="payroll-import-table-wrapper">
                     <table className="payroll-import-table">
@@ -321,50 +383,79 @@ export function PayrollImportDialog({ period, onClose, onSuccess }: PayrollImpor
                           <th>Dòng</th>
                           <th>Mã NV</th>
                           <th>Họ và tên</th>
-                          <th>Công TT</th>
-                          <th>Nghỉ phép</th>
-                          <th>Khoản bổ sung (M/N/O/P)</th>
+                          <th>Chế độ công</th>
+                          <th>Công TT / Phép</th>
+                          <th>Khoản bổ sung &amp; Khấu trừ</th>
                           <th>Thực lĩnh trước → sau</th>
                           <th>Chênh lệch</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {previewData.changes.map((item, idx) => {
-                          const befNet = item.before?.net_salary ?? 0
-                          const aftNet = item.after?.net_salary ?? 0
-                          const diff = item.net_diff ?? (aftNet - befNet)
+                        {changedRecords.map((item, idx) => {
+                          const befNet = item.net_before ?? 0
+                          const aftNet = item.net_after ?? befNet
+                          const diff = aftNet - befNet
 
-                          const befWork = item.before?.actual_working_days != null ? item.before.actual_working_days : '—'
-                          const aftWork = item.after?.actual_working_days != null ? item.after.actual_working_days : '—'
+                          const befWork = item.actual_working_days_before != null ? item.actual_working_days_before : '—'
+                          const aftWork = item.actual_working_days_after != null
+                            ? item.actual_working_days_after
+                            : (item.actual_working_days != null ? item.actual_working_days : befWork)
 
-                          const befLeave = item.before?.paid_leave_days != null ? item.before.paid_leave_days : '—'
-                          const aftLeave = item.after?.paid_leave_days != null ? item.after.paid_leave_days : '—'
+                          const befLeave = item.paid_leave_days_before != null ? item.paid_leave_days_before : '—'
+                          const aftLeave = item.paid_leave_days_after != null
+                            ? item.paid_leave_days_after
+                            : (item.paid_leave_days != null ? item.paid_leave_days : befLeave)
 
-                          const comm = item.after?.extra_commission ?? 0
-                          const bonus = item.after?.extra_bonus ?? 0
-                          const allow = item.after?.extra_allowance ?? 0
-                          const pen = item.after?.extra_penalty ?? 0
-                          const mpParts = []
-                          if (comm > 0) mpParts.push(`HH: +${formatCurrency(comm)}`)
-                          if (bonus > 0) mpParts.push(`Thưởng: +${formatCurrency(bonus)}`)
-                          if (allow > 0) mpParts.push(`PC: +${formatCurrency(allow)}`)
-                          if (pen > 0) mpParts.push(`Phạt: -${formatCurrency(pen)}`)
+                          const mpParts: string[] = []
+                          if ((item.extra_commission ?? 0) > 0) mpParts.push(`HH ngoài: +${formatCurrency(item.extra_commission)}`)
+                          if ((item.extra_bonus ?? 0) > 0) mpParts.push(`Thưởng BS: +${formatCurrency(item.extra_bonus)}`)
+                          if ((item.extra_allowance ?? 0) > 0) mpParts.push(`PC đặc thù: +${formatCurrency(item.extra_allowance)}`)
+                          if ((item.extra_penalty ?? 0) > 0) mpParts.push(`Khấu trừ: -${formatCurrency(item.extra_penalty)}`)
+                          if (item.note) mpParts.push(`Ghi chú: "${item.note}"`)
+
+                          const isAttOverride = Boolean(item.override_attendance)
 
                           return (
                             <tr key={idx}>
                               <td>
                                 <span className={`badge-action badge-${item.action}`}>{item.action}</span>
                               </td>
-                              <td>{item.row}</td>
+                              <td>{item.row_index ?? '—'}</td>
                               <td style={{ fontWeight: 600 }}>{item.employee_code}</td>
-                              <td>{item.employee_name || '—'}</td>
-                              <td>{befWork} → <strong>{aftWork}</strong></td>
-                              <td>{befLeave} → <strong>{aftLeave}</strong></td>
-                              <td style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
-                                {mpParts.length > 0 ? mpParts.join(', ') : '0'}
+                              <td>{item.full_name || '—'}</td>
+                              <td>
+                                <span
+                                  style={{
+                                    display: 'inline-block',
+                                    fontSize: '11px',
+                                    fontWeight: 600,
+                                    padding: '2px 7px',
+                                    borderRadius: '999px',
+                                    background: isAttOverride ? 'rgba(217, 119, 6, 0.14)' : 'rgba(16, 185, 129, 0.12)',
+                                    color: isAttOverride ? '#b45309' : '#047857',
+                                    whiteSpace: 'nowrap',
+                                  }}
+                                >
+                                  {isAttOverride ? 'Ghi đè công' : 'Giữ chấm công máy'}
+                                </span>
                               </td>
-                              <td>{formatCurrency(befNet)} → <strong>{formatCurrency(aftNet)}</strong></td>
-                              <td style={{ fontWeight: 600, color: diff > 0 ? 'var(--status-success)' : diff < 0 ? 'var(--status-error)' : 'var(--text-secondary)' }}>
+                              <td style={{ fontSize: '12px', whiteSpace: 'nowrap' }}>
+                                {isAttOverride ? (
+                                  <>
+                                    <div>Công: {befWork} → <strong>{aftWork}</strong></div>
+                                    <div>Phép: {befLeave} → <strong>{aftLeave}</strong></div>
+                                  </>
+                                ) : (
+                                  <span style={{ color: 'var(--text-tertiary)' }}>Theo máy ({befWork} công)</span>
+                                )}
+                              </td>
+                              <td style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
+                                {mpParts.length > 0 ? mpParts.join(' • ') : 'Không đổi'}
+                              </td>
+                              <td style={{ whiteSpace: 'nowrap' }}>
+                                {formatCurrency(befNet)} → <strong>{formatCurrency(aftNet)}</strong>
+                              </td>
+                              <td style={{ fontWeight: 600, whiteSpace: 'nowrap', color: diff > 0 ? 'var(--status-success)' : diff < 0 ? 'var(--status-error)' : 'var(--text-secondary)' }}>
                                 {diff > 0 ? `+${formatCurrency(diff)}` : formatCurrency(diff)}
                               </td>
                             </tr>
@@ -374,48 +465,56 @@ export function PayrollImportDialog({ period, onClose, onSuccess }: PayrollImpor
                     </table>
                   </div>
                 </div>
+              ) : (
+                invalidList.length === 0 && (
+                  <div className="payroll-import-notice">
+                    <strong>Không phát hiện thay đổi:</strong> Toàn bộ {previewData.counts.unchanged} nhân sự trong file trùng khớp với dữ liệu bảng lương kỳ {period} hiện tại.
+                  </div>
+                )
               )}
 
               {/* Fixed Notice */}
               <div className="payroll-import-notice">
-                <strong>Lưu ý quan trọng:</strong> Nhân viên được nhập Công thực tế sẽ được cố định công theo file, không tự cập nhật khi chấm công máy thay đổi, cho tới khi <em>Khôi phục chấm công gốc</em> hoặc xóa trắng dòng đó và nạp lại.
+                <strong>Lưu ý quan trọng:</strong> Chỉ nhân viên có nhãn <em>Ghi đè công</em> mới bị cố định ngày công theo file Excel. Các nhân viên chỉ bổ sung thưởng / hoa hồng / phụ cấp / khấu trừ vẫn giữ nguyên chế độ tính công tự động từ máy chấm công và bảo toàn ngày nghỉ Lễ có lương.
               </div>
 
               {/* Totals Summary */}
-              <div className="payroll-import-totals-grid">
-                <div className="payroll-import-total-box">
-                  <h4>Các NV có thay đổi ({previewData.changes.length})</h4>
-                  <div className="payroll-import-total-row">
-                    <span>Tổng chênh lệch thực lĩnh:</span>
-                    <strong style={{
-                      color: (previewData.totals_after.net - previewData.totals_before.net) >= 0 ? 'var(--status-success)' : 'var(--status-error)'
-                    }}>
-                      {(previewData.totals_after.net - previewData.totals_before.net) >= 0 ? '+' : ''}
-                      {formatCurrency(previewData.totals_after.net - previewData.totals_before.net)}
-                    </strong>
+              {periodAfter && (
+                <div className="payroll-import-totals-grid">
+                  <div className="payroll-import-total-box">
+                    <h4>Các NV có thay đổi ({changedRecords.length})</h4>
+                    <div className="payroll-import-total-row">
+                      <span>Tổng chênh lệch thực lĩnh:</span>
+                      <strong style={{
+                        color: netDelta >= 0 ? 'var(--status-success)' : 'var(--status-error)'
+                      }}>
+                        {netDelta >= 0 ? '+' : ''}
+                        {formatCurrency(netDelta)}
+                      </strong>
+                    </div>
+                    <div className="payroll-import-total-row">
+                      <span>Tổng chênh lệch thu nhập (Gross):</span>
+                      <strong>{grossDelta >= 0 ? '+' : ''}{formatCurrency(grossDelta)}</strong>
+                    </div>
                   </div>
-                  <div className="payroll-import-total-row">
-                    <span>Tổng chênh lệch thu nhập (Gross):</span>
-                    <strong>{formatCurrency(previewData.totals_after.gross - previewData.totals_before.gross)}</strong>
-                  </div>
-                </div>
 
-                <div className="payroll-import-total-box">
-                  <h4>Toàn kỳ lương {period} (Dự kiến sau nạp)</h4>
-                  <div className="payroll-import-total-row">
-                    <span>Tổng thu nhập (Gross):</span>
-                    <strong>{formatCurrency(previewData.totals_after.gross)}</strong>
-                  </div>
-                  <div className="payroll-import-total-row">
-                    <span>Tổng thực lĩnh (Net):</span>
-                    <strong style={{ color: 'var(--status-info)' }}>{formatCurrency(previewData.totals_after.net)}</strong>
-                  </div>
-                  <div className="payroll-import-total-row">
-                    <span>Tổng bảo hiểm:</span>
-                    <strong>{formatCurrency(previewData.totals_after.insurance)}</strong>
+                  <div className="payroll-import-total-box">
+                    <h4>Toàn kỳ lương {period} (Dự kiến sau nạp)</h4>
+                    <div className="payroll-import-total-row">
+                      <span>Tổng thu nhập (Gross):</span>
+                      <strong>{formatCurrency(periodAfter.total_gross)}</strong>
+                    </div>
+                    <div className="payroll-import-total-row">
+                      <span>Tổng thực lĩnh (Net):</span>
+                      <strong style={{ color: 'var(--status-info)' }}>{formatCurrency(periodAfter.total_net)}</strong>
+                    </div>
+                    <div className="payroll-import-total-row">
+                      <span>Tổng bảo hiểm:</span>
+                      <strong>{formatCurrency(periodAfter.total_insurance)}</strong>
+                    </div>
                   </div>
                 </div>
-              </div>
+              )}
             </>
           )}
         </div>
@@ -443,4 +542,3 @@ export function PayrollImportDialog({ period, onClose, onSuccess }: PayrollImpor
     </div>
   )
 }
-

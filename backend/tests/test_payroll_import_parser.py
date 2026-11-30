@@ -235,13 +235,13 @@ class PayrollImportClassifyUnitTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(res2["invalid_records"]), 1)
         self.assertIn("vượt công chuẩn", res2["invalid_records"][0]["reason"])
 
-        # 3. Phep > cong (10 > 5)
+        # 3. Actual + Paid > std (20 + 10 = 30 > 27)
         res3 = await classify_import_rows(db, "2026-10", [{
-            "row_index": 4, "employee_code": "TZ-001", "actual_working_days": 5.0, "paid_leave_days": 10.0,
+            "row_index": 4, "employee_code": "TZ-001", "actual_working_days": 20.0, "paid_leave_days": 10.0,
             "extra_commission": 0, "extra_bonus": 0, "extra_allowance": 0, "extra_penalty": 0, "note": None
         }])
         self.assertEqual(len(res3["invalid_records"]), 1)
-        self.assertIn("không thể vượt quá công thực tế", res3["invalid_records"][0]["reason"])
+        self.assertIn("vượt công chuẩn", res3["invalid_records"][0]["reason"])
 
         # 4. Decimal precision > 2 digits
         res4 = await classify_import_rows(db, "2026-10", [{
