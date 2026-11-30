@@ -17,6 +17,7 @@ import {
   AlertOctagon,
   UserCheck,
   MoreVertical,
+  PlusCircle,
 } from 'lucide-react'
 import {
   formatDate,
@@ -31,20 +32,87 @@ import { api } from '../services/api'
 export type TabType = 'ALL' | 'LATE' | 'GRACE' | 'EARLY' | 'REVIEW'
 export type DecisionType =
   | 'CONFIRMED_RAW_WORK'
+  | 'CLOSED_AT_SHIFT_END'
+  | 'TIME_ADJUSTED'
   | 'CONFIRMED_LATE'
   | 'SHIFT_REASSIGNED'
   | 'EXCLUDED_INVALID'
   | 'NEEDS_MORE_INFO'
+  | 'MANUAL_SUPPLEMENT'
+
+export interface VerificationSourceOption {
+  code: string
+  label: string
+}
+
+export const DEFAULT_VERIFICATION_SOURCES: VerificationSourceOption[] = [
+  { code: 'STORE_MANAGER_CONFIRM', label: 'Xác nhận của Cửa hàng trưởng / Quản lý trực tiếp' },
+  { code: 'CAMERA_POS_LOG', label: 'Trích xuất Camera an ninh / Nhật ký quầy POS' },
+  { code: 'HANDOVER_LOG', label: 'Sổ giao ca / Biên bản bàn giao ca' },
+  { code: 'WORK_PROOF', label: 'Bằng chứng công việc / Tin nhắn báo cáo ca' },
+  { code: 'EMPLOYEE_EXPLANATION', label: 'Đơn giải trình chấm công được duyệt' },
+  { code: 'OTHER', label: 'Căn cứ hợp lệ khác theo quy định công ty' },
+]
+
+export function addOneDayDateStr(dateStr: string): string {
+  const [y, m, d] = dateStr.slice(0, 10).split('-').map(Number)
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, (d || 1) + 1))
+  return dt.toISOString().slice(0, 10)
+}
+
+export function buildShiftDatetimePair(
+  workDate: string,
+  startTime?: string | null,
+  endTime?: string | null
+): { inLocal: string; outLocal: string } {
+  const cleanDate = (workDate || '').slice(0, 10)
+  const st = (startTime || '08:00').slice(0, 5)
+  const et = (endTime || '17:00').slice(0, 5)
+  const outDate = et <= st ? addOneDayDateStr(cleanDate) : cleanDate
+  return {
+    inLocal: cleanDate ? `${cleanDate}T${st}` : '',
+    outLocal: outDate ? `${outDate}T${et}` : '',
+  }
+}
+
+export function toVietnamDatetimeLocal(
+  isoOrNull?: string | null,
+  fallbackValue = ''
+): string {
+  if (!isoOrNull) return fallbackValue
+  const trimmed = String(isoOrNull).trim()
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(trimmed)) return trimmed
+  const parsed = new Date(trimmed)
+  if (Number.isNaN(parsed.getTime())) return fallbackValue
+  const parts = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(parsed)
+  return parts.replace(' ', 'T').slice(0, 16)
+}
 
 export interface AuditHistoryEntry {
   version?: number
   action?: string
   decision?: string
   reason?: string
+  verification_source?: string | null
+  verification_source_label?: string | null
+  evidence_ref?: string | null
   old_shift_id?: number | null
   new_shift_id?: number | null
+  closed_check_out_time?: string | null
+  previous_check_in_time?: string | null
+  previous_check_out_time?: string | null
+  adjusted_check_in_time?: string | null
+  adjusted_check_out_time?: string | null
   timestamp?: string
-  user_id?: number | null
+  user_id?: number | string | null
   user_name?: string | null
 }
 
@@ -87,21 +155,33 @@ export interface AttendanceSession {
     decision?: string
     review_decision?: string
     reason?: string
+    verification_source?: string | null
+    verification_source_label?: string | null
+    evidence_ref?: string | null
     resolved_at?: string
-    user_id?: number
+    user_id?: number | string
     user_name?: string
     reviewed_by_name?: string
     reviewed_at?: string
+    created_by_name?: string
+    created_at?: string
     new_shift_id?: number
+    original_check_in_time?: string | null
+    original_check_out_time?: string | null
+    adjusted_check_in_time?: string | null
+    adjusted_check_out_time?: string | null
     version?: number
   } | null
   audit_history?: AuditHistoryEntry[]
   attendance_context?: {
+    manual_entry?: boolean
+    schedule_status?: string
     actual?: {
       start_time?: string
       end_time?: string
       shift_name?: string
     }
+    hr_review?: AttendanceSession['hr_review']
     audit_history?: AuditHistoryEntry[]
   } | null
 }
@@ -160,11 +240,20 @@ export function AttendanceResolutionModal({
   decision,
   reason,
   newShiftId,
+  adjustedCheckIn = '',
+  adjustedCheckOut = '',
+  verificationSource = 'STORE_MANAGER_CONFIRM',
+  evidenceRef = '',
+  verificationSources = DEFAULT_VERIFICATION_SOURCES,
   isSubmitting,
   error,
   onDecisionChange,
   onReasonChange,
   onNewShiftIdChange,
+  onAdjustedCheckInChange,
+  onAdjustedCheckOutChange,
+  onVerificationSourceChange,
+  onEvidenceRefChange,
   onCancel,
   onSubmit,
 }: {
@@ -173,14 +262,40 @@ export function AttendanceResolutionModal({
   decision: DecisionType
   reason: string
   newShiftId: number | ''
+  adjustedCheckIn?: string
+  adjustedCheckOut?: string
+  verificationSource?: string
+  evidenceRef?: string
+  verificationSources?: VerificationSourceOption[]
   isSubmitting: boolean
   error?: string
   onDecisionChange: (d: DecisionType) => void
   onReasonChange: (r: string) => void
   onNewShiftIdChange: (id: number) => void
+  onAdjustedCheckInChange?: (v: string) => void
+  onAdjustedCheckOutChange?: (v: string) => void
+  onVerificationSourceChange?: (v: string) => void
+  onEvidenceRefChange?: (v: string) => void
   onCancel: () => void
   onSubmit: () => void
 }) {
+  const canConfirmRawWork = Boolean(
+    session.check_in_time &&
+      session.check_out_time &&
+      Number(session.actual_work_hours ?? 0) > 0
+  )
+  const canCloseAtShiftEnd = Boolean(
+    session.check_in_time &&
+      (!session.check_out_time || session.review_decision === 'CLOSED_AT_SHIFT_END')
+  )
+  const shiftEndPreview = (
+    session.scheduled_end ||
+    session.attendance_context?.actual?.end_time ||
+    ''
+  ).slice(0, 5)
+  const shiftNamePreview =
+    session.shift_name || session.attendance_context?.actual?.shift_name || 'ca được phân'
+
   return (
     <div
       className="att-resolve-modal-overlay"
@@ -305,18 +420,25 @@ export function AttendanceResolutionModal({
               </span>
             </label>
             <div className="att-decision-cards-grid">
-              {/* Quyết định mặc định: xác nhận công thực tế từ dữ liệu thô */}
+              {/* Quyết định A: xác nhận công thực tế từ dữ liệu thô */}
               <div
-                className={`att-decision-card ${decision === 'CONFIRMED_RAW_WORK' ? 'is-selected is-raw-work' : ''}`}
-                onClick={() => onDecisionChange('CONFIRMED_RAW_WORK')}
+                className={`att-decision-card ${
+                  decision === 'CONFIRMED_RAW_WORK' ? 'is-selected is-raw-work' : ''
+                } ${!canConfirmRawWork ? 'is-disabled' : ''}`}
+                onClick={() => {
+                  if (canConfirmRawWork) onDecisionChange('CONFIRMED_RAW_WORK')
+                }}
               >
                 <div className="att-decision-card-top">
                   <label className="att-decision-radio-label">
                     <input
                       type="radio"
                       name="decision"
+                      disabled={!canConfirmRawWork}
                       checked={decision === 'CONFIRMED_RAW_WORK'}
-                      onChange={() => onDecisionChange('CONFIRMED_RAW_WORK')}
+                      onChange={() => {
+                        if (canConfirmRawWork) onDecisionChange('CONFIRMED_RAW_WORK')
+                      }}
                     />
                     <span>A. Xác nhận công loại trừ thô</span>
                   </label>
@@ -326,8 +448,141 @@ export function AttendanceResolutionModal({
                   HR xác nhận phiên có thời gian làm việc thực tế dù dữ liệu kỹ thuật đang bị gắn cờ.
                 </div>
                 <div className="att-decision-impact">
-                  • Giữ giờ công thực tế để tính ngày công; không tự xác nhận đi trễ, về sớm hợp lệ hoặc OT được duyệt.
+                  {canConfirmRawWork
+                    ? '• Giữ giờ công thực tế để tính ngày công; không tự xác nhận đi trễ, về sớm hợp lệ hoặc OT được duyệt.'
+                    : '• Phiên chưa có giờ check-out; vui lòng chọn "Chốt giờ ra cuối ca" bên dưới để đóng phiên.'}
                 </div>
+              </div>
+
+              {/* CLOSED_AT_SHIFT_END */}
+              <div
+                className={`att-decision-card ${
+                  decision === 'CLOSED_AT_SHIFT_END' ? 'is-selected is-closed-shift-end' : ''
+                } ${!canCloseAtShiftEnd ? 'is-disabled' : ''}`}
+                onClick={() => {
+                  if (canCloseAtShiftEnd) onDecisionChange('CLOSED_AT_SHIFT_END')
+                }}
+              >
+                <div className="att-decision-card-top">
+                  <label className="att-decision-radio-label">
+                    <input
+                      type="radio"
+                      name="decision"
+                      disabled={!canCloseAtShiftEnd}
+                      checked={decision === 'CLOSED_AT_SHIFT_END'}
+                      onChange={() => {
+                        if (canCloseAtShiftEnd) onDecisionChange('CLOSED_AT_SHIFT_END')
+                      }}
+                    />
+                    <span>B. Chốt giờ ra cuối ca</span>
+                  </label>
+                  <span className="att-review-badge is-closed-shift-end">Đóng phiên cuối ca</span>
+                </div>
+                <div className="att-decision-desc">
+                  Nhân viên có đi làm đủ ca nhưng quên thao tác check-out (có xác nhận của Cửa hàng trưởng / camera).
+                </div>
+                <div className="att-decision-impact">
+                  {canCloseAtShiftEnd
+                    ? `• Ghi nhận giờ check-out = ${shiftEndPreview || 'giờ cuối ca'} (${shiftNamePreview}), gỡ cờ OPEN_SESSION / HOLD và tính lại giờ công hợp lệ trong khung ca.`
+                    : '• Chỉ áp dụng cho phiên đang mở chưa check-out (OPEN_SESSION).'}
+                </div>
+              </div>
+
+              {/* TIME_ADJUSTED */}
+              <div
+                className={`att-decision-card ${
+                  decision === 'TIME_ADJUSTED' ? 'is-selected is-time-adjusted' : ''
+                }`}
+                onClick={() => onDecisionChange('TIME_ADJUSTED')}
+              >
+                <div className="att-decision-card-top">
+                  <label className="att-decision-radio-label">
+                    <input
+                      type="radio"
+                      name="decision"
+                      checked={decision === 'TIME_ADJUSTED'}
+                      onChange={() => onDecisionChange('TIME_ADJUSTED')}
+                    />
+                    <span>C. Điều chỉnh giờ vào / ra thực tế</span>
+                  </label>
+                  <span className="att-review-badge is-time-adjusted">Điều chỉnh giờ linh hoạt</span>
+                </div>
+                <div className="att-decision-desc">
+                  Áp dụng khi nhân viên quên check-out nhưng về sớm hơn cuối ca, ở lại làm thêm sau ca, hoặc ghi nhận sai mốc giờ vào/ra thực tế.
+                </div>
+                <div className="att-decision-impact">
+                  • Bảo toàn giờ gốc trong lịch sử kiểm toán, cập nhật giờ vào/ra thực tế và tính lại phút trễ/sớm, giờ công hợp lệ.
+                </div>
+
+                {decision === 'TIME_ADJUSTED' && (
+                  <div className="att-time-adjust-box" onClick={e => e.stopPropagation()}>
+                    <div className="att-form-grid-2">
+                      <div className="att-form-field">
+                        <label>
+                          Giờ vào thực tế <span className="att-required-mark">*</span>
+                        </label>
+                        <input
+                          type="datetime-local"
+                          value={adjustedCheckIn}
+                          onChange={e => onAdjustedCheckInChange?.(e.target.value)}
+                        />
+                      </div>
+                      <div className="att-form-field">
+                        <label>
+                          Giờ ra thực tế <span className="att-required-mark">*</span>
+                        </label>
+                        <input
+                          type="datetime-local"
+                          value={adjustedCheckOut}
+                          onChange={e => onAdjustedCheckOutChange?.(e.target.value)}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="att-form-grid-2">
+                      <div className="att-form-field">
+                        <label>
+                          Nguồn xác nhận / Bằng chứng <span className="att-required-mark">*</span>
+                        </label>
+                        <select
+                          value={verificationSource}
+                          onChange={e => onVerificationSourceChange?.(e.target.value)}
+                        >
+                          {verificationSources.map(src => (
+                            <option key={src.code} value={src.code}>
+                              {src.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="att-form-field">
+                        <label>Mã biên bản / Tham chiếu minh chứng</label>
+                        <input
+                          type="text"
+                          value={evidenceRef}
+                          onChange={e => onEvidenceRefChange?.(e.target.value)}
+                          placeholder="VD: BB-202611-05, Camera Quầy 1..."
+                        />
+                      </div>
+                    </div>
+
+                    {availableShifts.length > 0 && (
+                      <div className="att-form-field">
+                        <label>Ca làm việc áp dụng (chọn nếu cần gán/đổi ca đồng thời)</label>
+                        <select
+                          value={newShiftId}
+                          onChange={e => onNewShiftIdChange(Number(e.target.value))}
+                        >
+                          {availableShifts.map(sh => (
+                            <option key={sh.shift_id} value={sh.shift_id}>
+                              {sh.shift_name} ({sh.start_time} - {sh.end_time}) · {sh.work_hours}h
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* CONFIRMED_LATE */}
@@ -343,7 +598,7 @@ export function AttendanceResolutionModal({
                       checked={decision === 'CONFIRMED_LATE'}
                       onChange={() => onDecisionChange('CONFIRMED_LATE')}
                     />
-                    <span>B. HR xác nhận đi trễ</span>
+                    <span>D. HR xác nhận đi trễ</span>
                   </label>
                   <span className="att-review-badge is-confirmed-late">Xác nhận vi phạm</span>
                 </div>
@@ -368,7 +623,7 @@ export function AttendanceResolutionModal({
                       checked={decision === 'SHIFT_REASSIGNED'}
                       onChange={() => onDecisionChange('SHIFT_REASSIGNED')}
                     />
-                    <span>C. HR xác nhận điều chỉnh ca</span>
+                    <span>E. HR xác nhận điều chỉnh ca</span>
                   </label>
                   <span className="att-review-badge is-shift-reassigned">Điều chỉnh phân ca</span>
                 </div>
@@ -418,7 +673,7 @@ export function AttendanceResolutionModal({
                       checked={decision === 'EXCLUDED_INVALID'}
                       onChange={() => onDecisionChange('EXCLUDED_INVALID')}
                     />
-                    <span>D. Loại trừ phiên khỏi ngày công</span>
+                    <span>F. Loại trừ phiên khỏi ngày công</span>
                   </label>
                   <span className="att-review-badge is-excluded">Loại trừ phiên</span>
                 </div>
@@ -443,7 +698,7 @@ export function AttendanceResolutionModal({
                       checked={decision === 'NEEDS_MORE_INFO'}
                       onChange={() => onDecisionChange('NEEDS_MORE_INFO')}
                     />
-                    <span>E. Chưa đủ căn cứ (Cần thêm giải trình)</span>
+                    <span>G. Chưa đủ căn cứ (Cần thêm giải trình)</span>
                   </label>
                   <span className="att-review-badge is-needs-info">Chờ giải trình</span>
                 </div>
@@ -534,10 +789,13 @@ function AttendanceConfirmModal({
 }) {
   const decisionLabels: Record<DecisionType, string> = {
     CONFIRMED_RAW_WORK: 'Xác nhận công loại trừ thô',
+    CLOSED_AT_SHIFT_END: 'Chốt giờ ra cuối ca',
+    TIME_ADJUSTED: 'Điều chỉnh giờ vào / ra thực tế',
     CONFIRMED_LATE: 'HR xác nhận đi trễ',
     SHIFT_REASSIGNED: 'HR xác nhận điều chỉnh ca',
     EXCLUDED_INVALID: 'Loại trừ phiên khỏi ngày công',
     NEEDS_MORE_INFO: 'Chưa đủ căn cứ, cần thêm giải trình',
+    MANUAL_SUPPLEMENT: 'HR bổ sung ca quên chấm công',
   }
 
   return (
@@ -678,9 +936,42 @@ function AttendanceAuditHistoryModal({
                   <div className="att-audit-card-reason">
                     <strong>Lý do:</strong> {entry.reason || 'Không ghi nhận lý do'}
                   </div>
-                  {entry.old_shift_id !== entry.new_shift_id && (
+                  {entry.old_shift_id !== entry.new_shift_id && entry.new_shift_id != null && (
                     <div style={{ marginTop: '4px', fontSize: '11px', color: 'var(--status-info)' }}>
-                      Ca làm việc: Shift #{entry.old_shift_id} → Shift #{entry.new_shift_id}
+                      Ca làm việc: {entry.old_shift_id ? `Shift #${entry.old_shift_id} → ` : ''}Shift #{entry.new_shift_id}
+                    </div>
+                  )}
+                  {entry.verification_source_label && (
+                    <div style={{ marginTop: '4px', fontSize: '11px', color: 'var(--text-secondary)' }}>
+                      Nguồn xác nhận: <strong>{entry.verification_source_label}</strong>
+                      {entry.evidence_ref ? ` · Mã chứng từ: ${entry.evidence_ref}` : ''}
+                    </div>
+                  )}
+                  {entry.closed_check_out_time && (
+                    <div style={{ marginTop: '4px', fontSize: '11px', color: 'var(--status-success)' }}>
+                      Giờ check-out chốt cuối ca: <strong>{formatTime(entry.closed_check_out_time)}</strong> ({formatDate(entry.closed_check_out_time)})
+                    </div>
+                  )}
+                  {(entry.adjusted_check_in_time || entry.adjusted_check_out_time) && (
+                    <div style={{ marginTop: '4px', fontSize: '11px', color: 'var(--status-info)' }}>
+                      {entry.decision === 'MANUAL_SUPPLEMENT' ? (
+                        <span>
+                          Giờ bổ sung: <strong>{formatTime(entry.adjusted_check_in_time)}</strong> →{' '}
+                          <strong>{formatTime(entry.adjusted_check_out_time)}</strong>
+                        </span>
+                      ) : (
+                        <span>
+                          Điều chỉnh giờ:{' '}
+                          <span>
+                            {entry.previous_check_in_time ? formatTime(entry.previous_check_in_time) : 'Chưa vào'} →{' '}
+                            {entry.previous_check_out_time ? formatTime(entry.previous_check_out_time) : 'Chưa ra'}
+                          </span>{' '}
+                          ⇒{' '}
+                          <strong>
+                            {formatTime(entry.adjusted_check_in_time)} → {formatTime(entry.adjusted_check_out_time)}
+                          </strong>
+                        </span>
+                      )}
                     </div>
                   )}
                   <div className="att-audit-card-meta">
@@ -896,6 +1187,27 @@ function AttendanceSessionTableRow({
           variantClass: 'is-raw-work',
           badgeClass: 'is-raw-work',
           description: 'HR đã xác nhận giờ công thực tế từ dữ liệu gốc; không tự xác nhận trễ, sớm hoặc OT.',
+        }
+      case 'CLOSED_AT_SHIFT_END':
+        return {
+          label: 'HR: Chốt giờ ra cuối ca',
+          variantClass: 'is-closed-shift-end',
+          badgeClass: 'is-closed-shift-end',
+          description: 'HR đã xác nhận đóng phiên quên check-out theo giờ kết thúc ca.',
+        }
+      case 'TIME_ADJUSTED':
+        return {
+          label: 'HR: Điều chỉnh giờ vào/ra',
+          variantClass: 'is-time-adjusted',
+          badgeClass: 'is-time-adjusted',
+          description: 'HR đã điều chỉnh giờ vào/ra thực tế dựa trên căn cứ xác minh.',
+        }
+      case 'MANUAL_SUPPLEMENT':
+        return {
+          label: 'HR: Bổ sung chấm công',
+          variantClass: 'is-manual-supplement',
+          badgeClass: 'is-manual-supplement',
+          description: 'HR đã tạo bổ sung ca làm việc quên chấm công kèm nguồn xác minh.',
         }
       case 'CONFIRMED_LATE':
         return {
@@ -1180,6 +1492,503 @@ function AttendanceSessionTableRow({
   )
 }
 
+interface DayContextResponse {
+  employee: {
+    employee_id: number
+    employee_code?: string
+    full_name: string
+    store_id?: number | null
+    store_name?: string | null
+    join_date?: string | null
+    resignation_date?: string | null
+    employment_status?: string | null
+  }
+  work_date: string
+  schedules: Array<{
+    schedule_id: number
+    shift_id: number
+    shift_name: string
+    start_time: string
+    end_time: string
+    work_hours: number
+    break_minutes: number
+    store_id?: number | null
+    store_name?: string | null
+  }>
+  existing_sessions: Array<{
+    attendance_id: number
+    shift_id?: number | null
+    shift_name?: string | null
+    check_in_time?: string | null
+    check_out_time?: string | null
+    status?: string
+    review_decision?: string
+  }>
+  approved_leaves: Array<{
+    request_id: number
+    type_name?: string
+    start_date: string
+    end_date: string
+    reason?: string
+  }>
+  period_locked: boolean
+  stores: Array<{ store_id: number; store_name: string }>
+  verification_sources?: VerificationSourceOption[]
+}
+
+function ManualAttendanceSupplementModal({
+  employee,
+  period,
+  availableShifts,
+  verificationSources,
+  currentUser,
+  onClose,
+  onCreated,
+}: {
+  employee: EmployeeSummary
+  period: string
+  availableShifts: ShiftOption[]
+  verificationSources: VerificationSourceOption[]
+  currentUser?: any
+  onClose: () => void
+  onCreated: (createdSession: AttendanceSession) => void
+}) {
+  const todayVn = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+  }).format(new Date())
+  const initialDate = todayVn.startsWith(period) ? todayVn : `${period}-01`
+
+  const [workDate, setWorkDate] = useState(initialDate)
+  const [dayContext, setDayContext] = useState<DayContextResponse | null>(null)
+  const [loadingContext, setLoadingContext] = useState(false)
+  const [storeId, setStoreId] = useState<number | ''>('')
+  const [shiftId, setShiftId] = useState<number | ''>(availableShifts[0]?.shift_id ?? '')
+  const [checkInLocal, setCheckInLocal] = useState('')
+  const [checkOutLocal, setCheckOutLocal] = useState('')
+  const [verificationSource, setVerificationSource] = useState('STORE_MANAGER_CONFIRM')
+  const [evidenceRef, setEvidenceRef] = useState('')
+  const [reason, setReason] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (!workDate) return
+    let active = true
+    setLoadingContext(true)
+    setError('')
+    api
+      .get<DayContextResponse>('/operations/employee-day-context', {
+        employee_id: employee.employee_id,
+        work_date: workDate,
+      })
+      .then(ctx => {
+        if (!active) return
+        setDayContext(ctx)
+        if (ctx.schedules.length > 0) {
+          const sc = ctx.schedules[0]
+          setShiftId(sc.shift_id)
+          setStoreId(sc.store_id || ctx.employee.store_id || ctx.stores[0]?.store_id || '')
+          const pair = buildShiftDatetimePair(workDate, sc.start_time, sc.end_time)
+          setCheckInLocal(pair.inLocal)
+          setCheckOutLocal(pair.outLocal)
+        } else {
+          setStoreId(ctx.employee.store_id || ctx.stores[0]?.store_id || '')
+          const chosenShift =
+            availableShifts.find(s => s.shift_id === shiftId) || availableShifts[0]
+          if (chosenShift) {
+            setShiftId(chosenShift.shift_id)
+            const pair = buildShiftDatetimePair(
+              workDate,
+              chosenShift.start_time,
+              chosenShift.end_time
+            )
+            setCheckInLocal(pair.inLocal)
+            setCheckOutLocal(pair.outLocal)
+          }
+        }
+      })
+      .catch(err => {
+        if (!active) return
+        setError(err instanceof Error ? err.message : 'Không thể tra cứu thông tin ngày làm việc.')
+      })
+      .finally(() => {
+        if (active) setLoadingContext(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [employee.employee_id, workDate])
+
+  const handleShiftChange = (nextShiftId: number) => {
+    setShiftId(nextShiftId)
+    const sh = availableShifts.find(s => s.shift_id === nextShiftId)
+    if (sh && workDate) {
+      const pair = buildShiftDatetimePair(workDate, sh.start_time, sh.end_time)
+      setCheckInLocal(pair.inLocal)
+      setCheckOutLocal(pair.outLocal)
+    }
+  }
+
+  const openSessionInDay = dayContext?.existing_sessions?.find(
+    s => !s.check_out_time && s.review_decision !== 'EXCLUDED_INVALID'
+  )
+  const hasApprovedLeave = Boolean(dayContext?.approved_leaves?.length)
+  const isPeriodLocked = Boolean(dayContext?.period_locked)
+  const isBlockedByBusinessRule = Boolean(
+    isPeriodLocked || hasApprovedLeave || openSessionInDay || workDate > todayVn
+  )
+
+  const handleSubmit = async () => {
+    if (!workDate) {
+      setError('Vui lòng chọn ngày làm việc cần bổ sung.')
+      return
+    }
+    if (workDate > todayVn) {
+      setError('Không thể bổ sung chấm công cho ngày trong tương lai.')
+      return
+    }
+    if (!shiftId) {
+      setError('Vui lòng chọn ca làm việc.')
+      return
+    }
+    if (!storeId) {
+      setError('Vui lòng chọn cửa hàng làm việc.')
+      return
+    }
+    if (!checkInLocal || !checkOutLocal) {
+      setError('Vui lòng nhập đầy đủ giờ vào thực tế và giờ ra thực tế.')
+      return
+    }
+    if (checkOutLocal <= checkInLocal) {
+      setError('Giờ ra thực tế phải sau giờ vào thực tế.')
+      return
+    }
+    if (!verificationSource) {
+      setError('Vui lòng chọn nguồn xác nhận / bằng chứng hợp lệ.')
+      return
+    }
+    if (reason.trim().length < 5) {
+      setError('Lý do bổ sung chấm công phải có ít nhất 5 ký tự.')
+      return
+    }
+
+    setSubmitting(true)
+    setError('')
+    try {
+      const res = await api.post<{
+        success: boolean
+        message: string
+        created_session: AttendanceSession
+      }>('/operations/attendance-sessions/manual', {
+        employee_id: employee.employee_id,
+        work_date: workDate,
+        shift_id: Number(shiftId),
+        store_id: Number(storeId),
+        check_in_time: checkInLocal,
+        check_out_time: checkOutLocal,
+        verification_source: verificationSource,
+        evidence_ref: evidenceRef.trim() || undefined,
+        reason: reason.trim(),
+      })
+      if (res.success && res.created_session) {
+        toast.success(res.message || 'Đã bổ sung ca chấm công thành công.')
+        onCreated(res.created_session)
+      }
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Không thể lưu phiên bổ sung chấm công.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const creatorLabel =
+    currentUser?.full_name || currentUser?.username || 'Quản lý Nhân sự (HR)'
+
+  return (
+    <div
+      className="att-resolve-modal-overlay"
+      style={{ zIndex: 1150 }}
+      onClick={e => {
+        e.stopPropagation()
+        if (!submitting && e.target === e.currentTarget) onClose()
+      }}
+    >
+      <div
+        className="att-resolve-modal"
+        style={{ maxWidth: '680px' }}
+        role="dialog"
+        aria-modal="true"
+        onClick={e => e.stopPropagation()}
+      >
+        <div className="att-resolve-modal-header">
+          <h3 className="att-resolve-modal-title">
+            <PlusCircle size={18} color="var(--status-info)" />
+            <span>Bổ sung ca quên chấm công (HR đối soát)</span>
+          </h3>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm att-modal-close-btn"
+            onClick={onClose}
+            disabled={submitting}
+            title="Đóng"
+          >
+            <X size={15} />
+          </button>
+        </div>
+
+        <div className="att-resolve-modal-body">
+          {/* Thông tin nhân sự & kiểm toán */}
+          <div className="att-resolve-session-info">
+            <div>
+              <div className="att-info-item-label">Nhân viên</div>
+              <div className="att-info-item-value">
+                [{employee.employee_code || `NV${employee.employee_id}`}] {employee.employee_name}
+              </div>
+            </div>
+            <div>
+              <div className="att-info-item-label">Đơn vị / Phòng ban</div>
+              <div className="att-info-item-value">
+                {employee.store_name || 'Chi nhánh'} · {employee.department_name || 'Phòng ban'}
+              </div>
+            </div>
+            <div>
+              <div className="att-info-item-label">Người tạo &amp; Trạng thái xử lý</div>
+              <div className="att-info-item-value" style={{ color: 'var(--status-success)' }}>
+                {creatorLabel} · Đã đối soát (MANUAL_SUPPLEMENT)
+              </div>
+            </div>
+          </div>
+
+          {/* Cảnh báo / Thông tin đối chiếu lịch phân ca theo ngày */}
+          {loadingContext ? (
+            <div className="att-context-banner is-info">
+              <Clock size={15} style={{ flexShrink: 0, marginTop: 2 }} />
+              <span>Đang kiểm tra lịch phân ca, đơn nghỉ phép và trạng thái kỳ lương...</span>
+            </div>
+          ) : workDate > todayVn ? (
+            <div className="att-context-banner is-error">
+              <AlertOctagon size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+              <span>
+                <strong>Chặn nghiệp vụ:</strong> Không được phép bổ sung chấm công cho ngày tương lai ({formatDate(workDate)}).
+              </span>
+            </div>
+          ) : isPeriodLocked ? (
+            <div className="att-context-banner is-error">
+              <AlertOctagon size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+              <span>
+                <strong>Kỳ lương đã chốt:</strong> Bảng lương kỳ này đã xác nhận / thanh toán (CONFIRMED/PAID), không thể bổ sung công.
+              </span>
+            </div>
+          ) : hasApprovedLeave ? (
+            <div className="att-context-banner is-error">
+              <AlertOctagon size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+              <span>
+                <strong>Trùng ngày nghỉ phép đã duyệt:</strong> Nhân viên đang có đơn nghỉ phép được duyệt (
+                {dayContext?.approved_leaves.map(l => l.type_name || `Đơn #${l.request_id}`).join(', ')}) trong ngày {formatDate(workDate)}.
+              </span>
+            </div>
+          ) : openSessionInDay ? (
+            <div className="att-context-banner is-error">
+              <AlertOctagon size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+              <span>
+                <strong>Đang có phiên mở #{openSessionInDay.attendance_id} chưa check-out:</strong> Nhân viên đã có check-in lúc{' '}
+                {formatTime(openSessionInDay.check_in_time)}. Vui lòng đóng cửa sổ này và nhấn <strong>&ldquo;HR Xử lý&rdquo;</strong> trên phiên #{openSessionInDay.attendance_id} để chốt cuối ca hoặc điều chỉnh giờ ra.
+              </span>
+            </div>
+          ) : dayContext?.schedules?.length ? (
+            <div className="att-context-banner is-info">
+              <Calendar size={15} style={{ flexShrink: 0, marginTop: 2 }} />
+              <div>
+                <strong>Đã khớp lịch phân ca trong ngày:</strong>{' '}
+                {dayContext.schedules
+                  .map(
+                    sc =>
+                      `${sc.shift_name} (${sc.start_time} - ${sc.end_time}${
+                        sc.store_name ? ` · ${sc.store_name}` : ''
+                      })`
+                  )
+                  .join('; ')}
+                . Đã tự động điền gợi ý ca và khung giờ làm việc.
+              </div>
+            </div>
+          ) : (
+            <div className="att-context-banner is-warning">
+              <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 2 }} />
+              <div>
+                <strong>Không có lịch phân ca ngày {formatDate(workDate)}:</strong> Nếu tiếp tục bổ sung, hệ thống sẽ ghi nhận trạng thái <em>Ngoài lịch phân ca (UNSCHEDULED)</em> để kiểm toán minh bạch.
+              </div>
+            </div>
+          )}
+
+          {Boolean(dayContext?.existing_sessions?.length) && !openSessionInDay && (
+            <div className="att-context-banner is-warning">
+              <AlertCircle size={15} style={{ flexShrink: 0, marginTop: 2 }} />
+              <div>
+                <strong>Phiên đã có trong ngày {formatDate(workDate)}:</strong>{' '}
+                {dayContext!.existing_sessions
+                  .map(
+                    s =>
+                      `#${s.attendance_id} (${formatTime(s.check_in_time)} → ${
+                        s.check_out_time ? formatTime(s.check_out_time) : 'Chưa ra'
+                      })`
+                  )
+                  .join(', ')}
+                . Khung giờ bổ sung mới không được chồng lấn với các phiên hợp lệ đã có.
+              </div>
+            </div>
+          )}
+
+          {/* Form nhập liệu */}
+          <div className="att-form-grid-2">
+            <div className="att-form-field">
+              <label>
+                Ngày làm việc <span className="att-required-mark">*</span>
+              </label>
+              <input
+                type="date"
+                value={workDate}
+                max={todayVn}
+                onChange={e => setWorkDate(e.target.value)}
+              />
+            </div>
+            <div className="att-form-field">
+              <label>
+                Cửa hàng làm việc <span className="att-required-mark">*</span>
+              </label>
+              <select
+                value={storeId}
+                onChange={e => setStoreId(e.target.value ? Number(e.target.value) : '')}
+              >
+                <option value="">-- Chọn cửa hàng --</option>
+                {(dayContext?.stores || []).map(st => (
+                  <option key={st.store_id} value={st.store_id}>
+                    {st.store_name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="att-form-field">
+            <label>
+              Ca làm việc áp dụng <span className="att-required-mark">*</span>
+            </label>
+            <select
+              value={shiftId}
+              onChange={e => handleShiftChange(Number(e.target.value))}
+            >
+              {availableShifts.map(sh => (
+                <option key={sh.shift_id} value={sh.shift_id}>
+                  {sh.shift_name} ({sh.start_time} - {sh.end_time}) · {sh.work_hours}h công chuẩn
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="att-form-grid-2">
+            <div className="att-form-field">
+              <label>
+                Giờ vào thực tế <span className="att-required-mark">*</span>
+              </label>
+              <input
+                type="datetime-local"
+                value={checkInLocal}
+                onChange={e => setCheckInLocal(e.target.value)}
+              />
+            </div>
+            <div className="att-form-field">
+              <label>
+                Giờ ra thực tế <span className="att-required-mark">*</span>
+              </label>
+              <input
+                type="datetime-local"
+                value={checkOutLocal}
+                onChange={e => setCheckOutLocal(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="att-form-grid-2">
+            <div className="att-form-field">
+              <label>
+                Nguồn xác nhận / Bằng chứng <span className="att-required-mark">*</span>
+              </label>
+              <select
+                value={verificationSource}
+                onChange={e => setVerificationSource(e.target.value)}
+              >
+                {verificationSources.map(src => (
+                  <option key={src.code} value={src.code}>
+                    {src.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="att-form-field">
+              <label>Mã biên bản / Tham chiếu bằng chứng</label>
+              <input
+                type="text"
+                value={evidenceRef}
+                onChange={e => setEvidenceRef(e.target.value)}
+                placeholder="VD: BB-202611-08, Trích xuất Camera Cổng..."
+              />
+            </div>
+          </div>
+
+          <div className="att-reason-section">
+            <label>
+              Lý do bổ sung chấm công (Bắt buộc, tối thiểu 5 ký tự){' '}
+              <span className="att-required-mark">*</span>
+            </label>
+            <textarea
+              className="att-reason-textarea"
+              value={reason}
+              onChange={e => setReason(e.target.value)}
+              placeholder="Ghi rõ nguyên nhân quên check-in/out và nội dung xác nhận từ Cửa hàng trưởng / Camera..."
+            />
+          </div>
+
+          {error && (
+            <div
+              style={{
+                color: 'var(--status-error)',
+                fontSize: '12px',
+                background: 'var(--status-error-bg)',
+                padding: '8px 12px',
+                borderRadius: '6px',
+                border: '1px solid var(--status-error-border)',
+              }}
+            >
+              {error}
+            </div>
+          )}
+        </div>
+
+        <div className="att-resolve-modal-footer">
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={onClose}
+            disabled={submitting}
+          >
+            Hủy bỏ
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={handleSubmit}
+            disabled={submitting || loadingContext || isBlockedByBusinessRule}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+          >
+            <CheckCircle2 size={14} />
+            <span>{submitting ? 'Đang lưu bổ sung...' : 'Xác nhận bổ sung công'}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 /**
  * Main Component: EmployeeAttendanceDetailModal
  */
@@ -1232,10 +2041,18 @@ export function EmployeeAttendanceDetailModal({
   const [resolutionDecision, setResolutionDecision] = useState<DecisionType>('CONFIRMED_RAW_WORK')
   const [resolutionReason, setResolutionReason] = useState('')
   const [resolutionNewShiftId, setResolutionNewShiftId] = useState<number | ''>('')
+  const [adjustedCheckIn, setAdjustedCheckIn] = useState('')
+  const [adjustedCheckOut, setAdjustedCheckOut] = useState('')
+  const [verificationSource, setVerificationSource] = useState('STORE_MANAGER_CONFIRM')
+  const [evidenceRef, setEvidenceRef] = useState('')
   const [availableShifts, setAvailableShifts] = useState<ShiftOption[]>([])
+  const [verificationSources, setVerificationSources] = useState<VerificationSourceOption[]>(
+    DEFAULT_VERIFICATION_SOURCES
+  )
   const [submittingResolution, setSubmittingResolution] = useState(false)
   const [resolutionError, setResolutionError] = useState('')
   const [showConfirmDialog, setShowConfirmDialog] = useState(false)
+  const [showSupplementModal, setShowSupplementModal] = useState(false)
 
   // Audit Trail History Modal state
   const [auditViewingSession, setAuditViewingSession] = useState<AttendanceSession | null>(null)
@@ -1246,6 +2063,8 @@ export function EmployeeAttendanceDetailModal({
       if (e.key === 'Escape') {
         if (showConfirmDialog) {
           setShowConfirmDialog(false)
+        } else if (showSupplementModal) {
+          setShowSupplementModal(false)
         } else if (resolvingSession) {
           setResolvingSession(null)
         } else if (auditViewingSession) {
@@ -1261,20 +2080,25 @@ export function EmployeeAttendanceDetailModal({
       document.body.style.overflow = 'unset'
       window.removeEventListener('keydown', onKeyDown)
     }
-  }, [onClose, resolvingSession, auditViewingSession, showConfirmDialog])
+  }, [onClose, resolvingSession, auditViewingSession, showConfirmDialog, showSupplementModal])
 
   // Sync internal sessions with prop updates
   useEffect(() => {
     setSessions(employee.sessions || [])
   }, [employee.sessions])
 
-  // Pre-fetch work shifts for reassignment dropdown
+  // Pre-fetch work shifts & verification sources for dropdowns
   useEffect(() => {
     api
-      .get<{ shifts?: ShiftOption[] }>('/operations/work-shifts')
+      .get<{ shifts?: ShiftOption[]; verification_sources?: VerificationSourceOption[] }>(
+        '/operations/work-shifts'
+      )
       .then(res => {
         if (res.shifts) {
           setAvailableShifts(res.shifts)
+        }
+        if (res.verification_sources?.length) {
+          setVerificationSources(res.verification_sources)
         }
       })
       .catch(() => {})
@@ -1286,15 +2110,29 @@ export function EmployeeAttendanceDetailModal({
       return
     }
     setResolvingSession(s)
-    const existingDecision =
-      s.review_decision && s.review_decision !== 'PENDING'
-        ? (s.review_decision as DecisionType)
+    const rawExisting = s.review_decision && s.review_decision !== 'PENDING' ? s.review_decision : ''
+    const existingDecision: DecisionType =
+      rawExisting === 'MANUAL_SUPPLEMENT'
+        ? 'TIME_ADJUSTED'
+        : rawExisting
+        ? (rawExisting as DecisionType)
+        : !s.check_out_time
+        ? 'CLOSED_AT_SHIFT_END'
         : 'CONFIRMED_RAW_WORK'
     setResolutionDecision(existingDecision)
     setResolutionReason(s.hr_review?.reason || '')
     setResolutionNewShiftId(
       s.hr_review?.new_shift_id || s.shift_id || (availableShifts[0]?.shift_id ?? '')
     )
+    const defaultPair = buildShiftDatetimePair(
+      s.work_date,
+      s.scheduled_start || s.attendance_context?.actual?.start_time,
+      s.scheduled_end || s.attendance_context?.actual?.end_time
+    )
+    setAdjustedCheckIn(toVietnamDatetimeLocal(s.check_in_time, defaultPair.inLocal))
+    setAdjustedCheckOut(toVietnamDatetimeLocal(s.check_out_time, defaultPair.outLocal))
+    setVerificationSource(s.hr_review?.verification_source || 'STORE_MANAGER_CONFIRM')
+    setEvidenceRef(s.hr_review?.evidence_ref || '')
     setResolutionError('')
     setShowConfirmDialog(false)
   }
@@ -1315,6 +2153,28 @@ export function EmployeeAttendanceDetailModal({
       setShowConfirmDialog(false)
       return
     }
+    if (resolutionDecision === 'TIME_ADJUSTED') {
+      if (resolutionReason.trim().length < 5) {
+        setResolutionError('Lý do điều chỉnh giờ thực tế phải có ít nhất 5 ký tự.')
+        setShowConfirmDialog(false)
+        return
+      }
+      if (!adjustedCheckIn || !adjustedCheckOut) {
+        setResolutionError('Vui lòng nhập đầy đủ giờ vào thực tế và giờ ra thực tế.')
+        setShowConfirmDialog(false)
+        return
+      }
+      if (adjustedCheckOut <= adjustedCheckIn) {
+        setResolutionError('Giờ ra thực tế phải sau giờ vào thực tế.')
+        setShowConfirmDialog(false)
+        return
+      }
+      if (!verificationSource) {
+        setResolutionError('Vui lòng chọn nguồn xác nhận / bằng chứng.')
+        setShowConfirmDialog(false)
+        return
+      }
+    }
 
     setSubmittingResolution(true)
     setResolutionError('')
@@ -1324,13 +2184,28 @@ export function EmployeeAttendanceDetailModal({
         reason: string
         version: number
         new_shift_id?: number
+        adjusted_check_in_time?: string
+        adjusted_check_out_time?: string
+        verification_source?: string
+        evidence_ref?: string
       } = {
         decision: resolutionDecision,
         reason: resolutionReason.trim(),
         version: resolvingSession.hr_review?.version ?? 0,
       }
-      if (resolutionDecision === 'SHIFT_REASSIGNED') {
+      if (resolutionDecision === 'SHIFT_REASSIGNED' && resolutionNewShiftId) {
         payload.new_shift_id = Number(resolutionNewShiftId)
+      }
+      if (resolutionDecision === 'TIME_ADJUSTED') {
+        payload.adjusted_check_in_time = adjustedCheckIn
+        payload.adjusted_check_out_time = adjustedCheckOut
+        payload.verification_source = verificationSource
+        if (evidenceRef.trim()) {
+          payload.evidence_ref = evidenceRef.trim()
+        }
+        if (resolutionNewShiftId) {
+          payload.new_shift_id = Number(resolutionNewShiftId)
+        }
       }
 
       const res = await api.post<{ success: boolean; updated_session: AttendanceSession }>(
@@ -1459,6 +2334,18 @@ export function EmployeeAttendanceDetailModal({
             </div>
           </div>
           <div className="att-detail-modal-actions">
+            {!cannotResolve && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm att-supplement-open-btn"
+                onClick={() => setShowSupplementModal(true)}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                title="Bổ sung ca làm việc khi nhân viên quên check-in hoặc quên cả vào & ra"
+              >
+                <PlusCircle size={14} />
+                <span>Bổ sung chấm công</span>
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-primary btn-sm"
@@ -1767,18 +2654,67 @@ export function EmployeeAttendanceDetailModal({
           decision={resolutionDecision}
           reason={resolutionReason}
           newShiftId={resolutionNewShiftId}
+          adjustedCheckIn={adjustedCheckIn}
+          adjustedCheckOut={adjustedCheckOut}
+          verificationSource={verificationSource}
+          evidenceRef={evidenceRef}
+          verificationSources={verificationSources}
           isSubmitting={submittingResolution}
           error={resolutionError}
           onDecisionChange={setResolutionDecision}
           onReasonChange={setResolutionReason}
           onNewShiftIdChange={setResolutionNewShiftId}
+          onAdjustedCheckInChange={setAdjustedCheckIn}
+          onAdjustedCheckOutChange={setAdjustedCheckOut}
+          onVerificationSourceChange={setVerificationSource}
+          onEvidenceRefChange={setEvidenceRef}
           onCancel={() => setResolvingSession(null)}
           onSubmit={() => {
             if (!resolutionReason.trim()) {
               setResolutionError('Vui lòng nhập lý do / biên bản giải trình.')
               return
             }
+            if (resolutionDecision === 'TIME_ADJUSTED') {
+              if (resolutionReason.trim().length < 5) {
+                setResolutionError('Lý do điều chỉnh giờ thực tế phải có ít nhất 5 ký tự.')
+                return
+              }
+              if (!adjustedCheckIn || !adjustedCheckOut) {
+                setResolutionError('Vui lòng nhập đầy đủ giờ vào thực tế và giờ ra thực tế.')
+                return
+              }
+              if (adjustedCheckOut <= adjustedCheckIn) {
+                setResolutionError('Giờ ra thực tế phải sau giờ vào thực tế.')
+                return
+              }
+              if (!verificationSource) {
+                setResolutionError('Vui lòng chọn nguồn xác nhận / bằng chứng.')
+                return
+              }
+            }
             setShowConfirmDialog(true)
+          }}
+        />
+      )}
+
+      {/* HR Manual Supplement Modal */}
+      {showSupplementModal && (
+        <ManualAttendanceSupplementModal
+          employee={employee}
+          period={period}
+          availableShifts={availableShifts}
+          verificationSources={verificationSources}
+          currentUser={currentUser}
+          onClose={() => setShowSupplementModal(false)}
+          onCreated={createdSession => {
+            setSessions(prev =>
+              [...prev, createdSession].sort((a, b) =>
+                String(a.work_date).localeCompare(String(b.work_date)) ||
+                a.attendance_id - b.attendance_id
+              )
+            )
+            setShowSupplementModal(false)
+            onSessionResolved?.(createdSession)
           }}
         />
       )}

@@ -1035,15 +1035,29 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
             if (updatedSession) {
               setSelectedEmployeeForDetail((current: any) => {
                 if (!current) return current
+                const prevList = current.sessions || []
+                const exists = prevList.some(
+                  (session: any) => session.attendance_id === updatedSession.attendance_id
+                )
+                const nextSessions = exists
+                  ? prevList.map((session: any) =>
+                      session.attendance_id === updatedSession.attendance_id
+                        ? updatedSession
+                        : session
+                    )
+                  : [...prevList, updatedSession].sort(
+                      (a: any, b: any) =>
+                        String(a.work_date).localeCompare(String(b.work_date)) ||
+                        a.attendance_id - b.attendance_id
+                    )
                 return {
                   ...current,
-                  sessions: (current.sessions || []).map((session: any) =>
-                    session.attendance_id === updatedSession.attendance_id
-                      ? updatedSession
-                      : session
-                  ),
+                  sessions: nextSessions,
                 }
               })
+              setSelectedSession((prev: any) =>
+                prev && prev.attendance_id === updatedSession.attendance_id ? updatedSession : prev
+              )
             }
             setRefreshCount(c => c + 1)
           }}
@@ -1143,13 +1157,13 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
                 </div>
                 <div>
                   <span style={{ color: 'var(--text-secondary)', fontSize: 11 }}>
-                    Thời lượng &amp; Giờ công thực tế:
+                    Giờ công trong ca &amp; Thời lượng có mặt:
                   </span>
                   <div>
                     <strong>
-                      {selectedSession.actual_work_hours !== undefined && selectedSession.actual_work_hours !== null
-                        ? `${Number(selectedSession.actual_work_hours).toFixed(1)} giờ công`
-                        : `${formatDurationMinutes(selectedSession.raw_duration_minutes)}`}
+                      {selectedSession.payable_hours !== undefined && selectedSession.payable_hours !== null
+                        ? `${Number(selectedSession.payable_hours).toFixed(2)} giờ công`
+                        : 'Chưa tính'}
                     </strong>{' '}
                     <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
                       (Có mặt {formatDurationMinutes(selectedSession.raw_duration_minutes)})
@@ -1173,13 +1187,17 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
                   </span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}>
                     <strong>{selectedSession.late_minutes ?? 0} phút</strong>
-                    {selectedSession.is_valid_late ? (
-                      <span className="badge badge-error" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                        <AlertCircle size={11} /> Hợp lệ (&gt;15p)
-                      </span>
-                    ) : (selectedSession.late_minutes ?? 0) > 0 && (selectedSession.late_minutes ?? 0) <= 15 ? (
+                    {(selectedSession.late_minutes ?? 0) === 0 ? (
                       <span className="badge badge-success" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                        <Clock size={11} /> Trong hạn ân hạn (≤15p · Miễn phạt)
+                        <Check size={11} /> Đúng giờ
+                      </span>
+                    ) : selectedSession.is_valid_late ? (
+                      <span className="badge badge-error" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                        <AlertCircle size={11} /> Hợp lệ (&gt;{policySettings.tolerance}p)
+                      </span>
+                    ) : (selectedSession.late_minutes ?? 0) <= policySettings.tolerance && !selectedSession.needs_hr_review ? (
+                      <span className="badge badge-success" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                        <Clock size={11} /> Trong hạn ân hạn (≤{policySettings.tolerance}p · Miễn phạt)
                       </span>
                     ) : (
                       <span className="badge badge-warning" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
@@ -1194,7 +1212,11 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
                   </span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}>
                     <strong>{selectedSession.early_minutes ?? 0} phút</strong>
-                    {selectedSession.is_valid_early ? (
+                    {(selectedSession.early_minutes ?? 0) === 0 ? (
+                      <span className="badge badge-success" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                        <Check size={11} /> Đủ giờ ra
+                      </span>
+                    ) : selectedSession.is_valid_early ? (
                       <span className="badge badge-warning" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
                         <Clock size={11} /> Hợp lệ
                       </span>
@@ -1299,6 +1321,79 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
                         <span className="att-shift-info-label">Trạng thái khớp lịch:</span>
                         <strong className="att-shift-info-val">
                           {statusLabel}
+                        </strong>
+                      </div>
+                    </div>
+                  </div>
+                )
+              })()}
+
+              {/* Khối Kết quả đối soát của HR (nếu phiên đã được HR xử lý) */}
+              {(() => {
+                const hrRev = selectedSession.hr_review || selectedSession.attendance_context?.hr_review
+                const dec = String(selectedSession.review_decision || hrRev?.review_decision || '').toUpperCase()
+                if (!hrRev && (!dec || dec === 'PENDING')) return null
+                const decLabels: Record<string, string> = {
+                  CLOSED_AT_SHIFT_END: 'Chốt giờ ra cuối ca',
+                  TIME_ADJUSTED: 'Điều chỉnh giờ vào/ra thực tế',
+                  MANUAL_SUPPLEMENT: 'HR bổ sung ca quên chấm công',
+                  CONFIRMED_RAW_WORK: 'Xác nhận công thực tế',
+                  CONFIRMED_LATE: 'Xác nhận đi trễ',
+                  SHIFT_REASSIGNED: 'Điều chỉnh phân ca',
+                  EXCLUDED_INVALID: 'Loại trừ khỏi ngày công',
+                  NEEDS_MORE_INFO: 'Chờ thêm giải trình',
+                }
+                return (
+                  <div className="att-shift-info-card" style={{ marginTop: 12 }}>
+                    <div className="att-shift-info-header">
+                      <span className="att-shift-info-title">
+                        <Check size={15} color="var(--status-success)" />
+                        Kết quả đối soát HR
+                      </span>
+                      <span className="badge badge-success">
+                        {decLabels[dec] || dec}
+                      </span>
+                    </div>
+                    <div className="att-shift-info-grid">
+                      <div className="att-shift-info-item">
+                        <span className="att-shift-info-label">Người xử lý:</span>
+                        <strong className="att-shift-info-val">
+                          {hrRev?.reviewed_by_name || hrRev?.created_by_name || hrRev?.user_name || 'HR Manager'}
+                        </strong>
+                      </div>
+                      <div className="att-shift-info-item">
+                        <span className="att-shift-info-label">Thời điểm xử lý:</span>
+                        <strong className="att-shift-info-val">
+                          {hrRev?.reviewed_at ? new Date(hrRev.reviewed_at).toLocaleString('vi-VN') : '—'}
+                        </strong>
+                      </div>
+                      {hrRev?.verification_source_label && (
+                        <div className="att-shift-info-item" style={{ gridColumn: '1 / -1' }}>
+                          <span className="att-shift-info-label">Nguồn xác nhận &amp; Bằng chứng:</span>
+                          <strong className="att-shift-info-val">
+                            {hrRev.verification_source_label}
+                            {hrRev.evidence_ref ? ` · Mã tham chiếu: ${hrRev.evidence_ref}` : ''}
+                          </strong>
+                        </div>
+                      )}
+                      {dec === 'TIME_ADJUSTED' && (
+                        <div className="att-shift-info-item" style={{ gridColumn: '1 / -1' }}>
+                          <span className="att-shift-info-label">Giờ gốc trước điều chỉnh:</span>
+                          <strong className="att-shift-info-val">
+                            {hrRev?.original_check_in_time
+                              ? new Date(hrRev.original_check_in_time).toLocaleString('vi-VN')
+                              : 'Chưa có check-in'}{' '}
+                            →{' '}
+                            {hrRev?.original_check_out_time
+                              ? new Date(hrRev.original_check_out_time).toLocaleString('vi-VN')
+                              : 'Chưa check-out'}
+                          </strong>
+                        </div>
+                      )}
+                      <div className="att-shift-info-item" style={{ gridColumn: '1 / -1' }}>
+                        <span className="att-shift-info-label">Căn cứ xác minh:</span>
+                        <strong className="att-shift-info-val">
+                          {hrRev?.reason || '—'}
                         </strong>
                       </div>
                     </div>

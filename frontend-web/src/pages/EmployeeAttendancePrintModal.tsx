@@ -87,7 +87,41 @@ export function EmployeeAttendancePrintModal({
   const isConfirmedAsRawWork = (session: any) =>
     getReviewDecision(session) === 'CONFIRMED_RAW_WORK'
 
+  const HR_RESOLVED_DECISIONS = new Set([
+    'CLOSED_AT_SHIFT_END',
+    'TIME_ADJUSTED',
+    'MANUAL_SUPPLEMENT',
+    'CONFIRMED_RAW_WORK',
+    'CONFIRMED_LATE',
+    'SHIFT_REASSIGNED',
+    'EXCLUDED_INVALID',
+  ])
+  const isResolvedByHrSession = (session: any) =>
+    isExcludedSession(session) || HR_RESOLVED_DECISIONS.has(getReviewDecision(session))
+
+  const getHrDecisionLabel = (session: any): string => {
+    switch (getReviewDecision(session)) {
+      case 'CLOSED_AT_SHIFT_END':
+        return 'Chốt giờ ra cuối ca'
+      case 'TIME_ADJUSTED':
+        return 'Điều chỉnh giờ vào/ra'
+      case 'MANUAL_SUPPLEMENT':
+        return 'HR bổ sung chấm công'
+      case 'CONFIRMED_RAW_WORK':
+        return 'Xác nhận công thực tế'
+      case 'CONFIRMED_LATE':
+        return 'Xác nhận đi trễ'
+      case 'SHIFT_REASSIGNED':
+        return 'Điều chỉnh phân ca'
+      case 'EXCLUDED_INVALID':
+        return 'Loại trừ phiên'
+      default:
+        return isExcludedSession(session) ? 'Loại trừ phiên' : 'HR đã xử lý'
+    }
+  }
+
   const excludedSessions = sessions.filter(isExcludedSession)
+  const resolvedHrSessions = sessions.filter(isResolvedByHrSession)
   const leaveSessions = sessions.filter(isLeaveSession)
 
   // Phiên bất thường: phiên bị tạm giữ (hold/chờ giải trình) hoặc phiên mở chưa checkout
@@ -165,7 +199,10 @@ export function EmployeeAttendancePrintModal({
       (employee.verified_ot_hours ?? 0).toFixed(2),
       employee.needs_review_session_count ?? 0,
       actualWorkingDays,
-      excludedSessions.map((session: any) => session.attendance_id).sort().join(','),
+      resolvedHrSessions
+        .map((session: any) => `${session.attendance_id}:${getReviewDecision(session)}`)
+        .sort()
+        .join(','),
     ].join('|')
 
     if (window.crypto && window.crypto.subtle) {
@@ -614,41 +651,84 @@ export function EmployeeAttendancePrintModal({
           </tbody>
         </table>
 
-        {/* 7. Phụ lục riêng các phiên HR đã loại khỏi ngày công */}
+        {/* 7. Phụ lục các phiên đã được HR đối soát & xử lý */}
         <div className="print-section-title">
-          <span>IV. PHỤ LỤC CÁC PHIÊN ĐÃ XỬ LÝ — LOẠI TRỪ KHỎI NGÀY CÔNG ({excludedSessions.length} phiên)</span>
+          <span>
+            IV. PHỤ LỤC CÁC PHIÊN ĐÃ XỬ LÝ — NHẬT KÝ ĐỐI SOÁT HR ({resolvedHrSessions.length} phiên
+            {excludedSessions.length > 0 ? ` · ${excludedSessions.length} loại trừ` : ''})
+          </span>
         </div>
         <table className="print-table print-table-anomaly">
           <thead>
             <tr>
-              <th style={{ width: '70px' }}>Ngày</th>
-              <th>Ca / phiên</th>
-              <th style={{ width: '65px' }}>Check-in</th>
-              <th style={{ width: '65px' }}>Check-out</th>
-              <th style={{ width: '80px' }}>Thời lượng thô</th>
-              <th style={{ width: '105px' }}>Quyết định</th>
-              <th style={{ width: '110px' }}>HR xử lý</th>
-              <th>Căn cứ</th>
+              <th style={{ width: '68px' }}>Ngày</th>
+              <th>Ca / Phiên</th>
+              <th style={{ width: '58px' }}>Check-in</th>
+              <th style={{ width: '58px' }}>Check-out</th>
+              <th style={{ width: '92px' }}>Giờ công ghi nhận</th>
+              <th style={{ width: '115px' }}>Quyết định HR</th>
+              <th style={{ width: '105px' }}>HR xử lý</th>
+              <th>Căn cứ xác minh</th>
             </tr>
           </thead>
           <tbody>
-            {excludedSessions.length > 0 ? (
-              excludedSessions.map((session: any) => (
-                <tr key={session.attendance_id}>
-                  <td className="text-center">{formatDate(session.work_date)}</td>
-                  <td className="text-left">{session.shift_name || session.attendance_context?.actual?.shift_name || 'Phiên chấm công'}</td>
-                  <td className="text-center">{formatTime(session.check_in_time)}</td>
-                  <td className="text-center">{session.check_out_time ? formatTime(session.check_out_time) : 'Chưa ra'}</td>
-                  <td className="text-center">{formatDurationMinutes(session.raw_duration_minutes)}</td>
-                  <td className="text-center"><strong>Loại trừ phiên</strong></td>
-                  <td className="text-left">{session.hr_review?.reviewed_by_name || session.hr_review?.user_name || 'HR'}</td>
-                  <td className="text-left">{session.hr_review?.reason || 'Không ghi nhận căn cứ'}</td>
-                </tr>
-              ))
+            {resolvedHrSessions.length > 0 ? (
+              resolvedHrSessions.map((session: any) => {
+                const excluded = isExcludedSession(session)
+                const payable = getPayableHours(session)
+                const hrReview = session.hr_review || session.attendance_context?.hr_review
+                const shiftLabel =
+                  getReviewDecision(session) === 'SHIFT_REASSIGNED'
+                    ? session.shift_name || session.attendance_context?.actual?.shift_name || 'Phiên chấm công'
+                    : session.attendance_context?.actual?.shift_name || session.shift_name || 'Phiên chấm công'
+                return (
+                  <tr key={session.attendance_id}>
+                    <td className="text-center">{formatDate(session.work_date)}</td>
+                    <td className="text-left">
+                      {shiftLabel} <span style={{ color: '#64748b', fontSize: '9.5px' }}>(#{session.attendance_id})</span>
+                    </td>
+                    <td className="text-center">{formatTime(session.check_in_time)}</td>
+                    <td className="text-center">{session.check_out_time ? formatTime(session.check_out_time) : 'Chưa ra'}</td>
+                    <td className="text-center">
+                      {excluded ? (
+                        <div>
+                          <strong style={{ color: '#dc2626' }}>0.00h (Loại trừ)</strong>
+                          {session.raw_duration_minutes ? (
+                            <div style={{ fontSize: '9px', color: '#64748b' }}>
+                              Thô: {formatDurationMinutes(session.raw_duration_minutes)}
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : (
+                        <strong style={{ color: '#059669' }}>
+                          {payable !== null ? `${payable.toFixed(2)}h (Mục II)` : '—'}
+                        </strong>
+                      )}
+                    </td>
+                    <td className="text-center">
+                      <strong style={{ color: excluded ? '#b91c1c' : '#0f172a' }}>
+                        {getHrDecisionLabel(session)}
+                      </strong>
+                    </td>
+                    <td className="text-left">
+                      {hrReview?.reviewed_by_name || hrReview?.created_by_name || hrReview?.user_name || 'HR'}
+                    </td>
+                    <td className="text-left">
+                      {hrReview?.verification_source_label ? (
+                        <div style={{ fontSize: '9.5px', color: '#334155', marginBottom: '2px' }}>
+                          <strong>[{hrReview.verification_source_label}]</strong>
+                          {hrReview.evidence_ref ? ` (${hrReview.evidence_ref})` : ''}
+                        </div>
+                      ) : null}
+                      <div>{hrReview?.reason || 'Không ghi nhận căn cứ'}</div>
+                    </td>
+                  </tr>
+                )
+              })
             ) : (
               <tr>
                 <td colSpan={8} className="text-center" style={{ padding: '8px', color: '#64748b' }}>
-                  Không có phiên nào được HR loại trừ khỏi ngày công trong kỳ.
+                  Không có phiên nào phát sinh can thiệp đối soát của HR trong kỳ.
                 </td>
               </tr>
             )}
@@ -714,7 +794,7 @@ export function EmployeeAttendancePrintModal({
           - <strong>Xác nhận công loại trừ thô:</strong> HR xác nhận giờ công thực tế trong khung ca, không đồng nghĩa xác nhận trễ/sớm hợp lệ hoặc đơn OT được duyệt.
           Số phút có dấu (*) ở phiên này là số đo thô, không phải kết luận vi phạm.
           <br />
-          - <strong>Phiên đã loại trừ:</strong> Không được tính vào nhật ký phiên hợp lệ và ngày công thực tế; được lưu dấu vết tại Phụ lục IV.
+          - <strong>Phụ lục IV (Nhật ký đối soát HR):</strong> Lưu dấu vết kiểm toán toàn bộ các phiên đã được HR xử lý hoặc tạo bổ sung (Bổ sung chấm công, Điều chỉnh giờ vào/ra, Chốt giờ ra cuối ca, Điều chỉnh phân ca, Xác nhận công thực tế, Xác nhận đi trễ, Loại trừ phiên) kèm nguồn xác nhận minh bạch. Các phiên hợp lệ sau xử lý đã được cộng vào ngày công và giờ công tại Mục II; riêng phiên bị &quot;Loại trừ phiên&quot; không tính công.
           <br />
           - <strong>Chính sách ân hạn &amp; Xử lý vi phạm:</strong> Thời gian trễ cho phép tối đa {toleranceMinutes} phút đầu ca (không trừ tiền).
           Mỗi lần trễ vượt quá {toleranceMinutes} phút bị phạt {formatCurrency(penaltyPerViolation)}/lần theo quy chế công ty TechZone.

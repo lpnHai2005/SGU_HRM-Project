@@ -5,7 +5,7 @@ import unittest
 import asyncio
 from datetime import date, datetime, timedelta, timezone
 from app.core.database import AsyncSessionLocal, engine
-from app.api.v1.endpoints.operations import activity, enrich_session_record
+from app.api.v1.endpoints.operations import activity, enrich_session_record, is_pending_activity_hr_review
 from fastapi import HTTPException
 from sqlalchemy import text
 
@@ -77,12 +77,14 @@ class TestAttUi05(unittest.TestCase):
                  scheduled_start="13:00:00", scheduled_end="21:00:00",
                  check_in_time=datetime(2026, 11, 1, 14, 0, tzinfo=VIETNAM_TZ),
                  check_out_time=datetime(2026, 11, 1, 22, 0, tzinfo=VIETNAM_TZ),
-                 late_minutes=60, early_minutes=0, overtime_hours=1.0)
+                 actual_work_hours=8.0, late_minutes=60, early_minutes=0, overtime_hours=1.0)
         enrich_session_record(s)
         self.assertEqual(s["session_quality_status"], "NORMAL")
         self.assertTrue(s["is_valid_late"])
         self.assertEqual(s["raw_duration_minutes"], 480)
-        self.assertEqual(s["net_duration_minutes"], 420)
+        self.assertEqual(s["net_duration_minutes"], 480)
+        self.assertEqual(s["payable_hours"], 6.0)
+        self.assertEqual(s["outside_schedule_hours"], 1.0)
 
     def test_06_short_session(self):
         """6. Phiên ngắn <= 15m -> SHORT_SESSION."""
@@ -99,6 +101,60 @@ class TestAttUi05(unittest.TestCase):
         enrich_session_record(s)
         self.assertEqual(s["session_quality_status"], "OPEN_SESSION")
         self.assertIn("OPEN_SESSION", s["quality_flags"])
+
+
+    def test_08_pending_hr_review_is_excluded(self):
+        s = dict(self.base_session, attendance_context={"hr_review": {
+            "review_status": "PENDING", "review_decision": "PENDING"
+        }})
+        enrich_session_record(s)
+        self.assertTrue(is_pending_activity_hr_review(s))
+
+    def test_09_needs_more_info_is_excluded(self):
+        s = dict(self.base_session, attendance_context={"hr_review": {
+            "review_status": "NEEDS_MORE_INFO", "review_decision": "NEEDS_MORE_INFO"
+        }})
+        enrich_session_record(s)
+        self.assertTrue(is_pending_activity_hr_review(s))
+
+    def test_10_current_open_shift_marked_pending_is_excluded(self):
+        now = datetime.now(VIETNAM_TZ)
+        s = dict(self.base_session, work_date=now.date(), check_in_time=now, check_out_time=None)
+        enrich_session_record(s)
+        self.assertEqual(s["session_quality_status"], "OPEN_SESSION")
+        self.assertFalse(s["is_overdue_open_session"])
+        self.assertTrue(is_pending_activity_hr_review(s))
+
+    def test_11_overdue_open_shift_is_excluded(self):
+        old_day = date.today() - timedelta(days=8)
+        s = dict(
+            self.base_session,
+            work_date=old_day,
+            check_in_time=datetime.combine(old_day, datetime.min.time(), tzinfo=VIETNAM_TZ),
+            check_out_time=None,
+        )
+        enrich_session_record(s)
+        self.assertTrue(s["payroll_hold"])
+        self.assertTrue(is_pending_activity_hr_review(s))
+
+    def test_12_resolved_hr_decision_remains_visible(self):
+        s = dict(self.base_session, attendance_context={"hr_review": {
+            "review_status": "RESOLVED", "review_decision": "CONFIRMED_RAW_WORK",
+            "credited_work_hours": 7.0,
+        }})
+        enrich_session_record(s)
+        self.assertFalse(s["needs_hr_review"])
+        self.assertFalse(is_pending_activity_hr_review(s))
+
+    def test_13_derived_anomaly_without_hr_decision_is_excluded(self):
+        s = dict(
+            self.base_session,
+            late_minutes=300,
+            check_in_time=datetime(2026, 11, 1, 13, 0, tzinfo=VIETNAM_TZ),
+        )
+        enrich_session_record(s)
+        self.assertEqual(s["review_status"], "PENDING")
+        self.assertTrue(is_pending_activity_hr_review(s))
 
 
 async def run_live_db_tests():

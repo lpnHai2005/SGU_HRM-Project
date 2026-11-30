@@ -1,6 +1,7 @@
 import { toast } from 'sonner'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
+import { AlertTriangle, Calendar, Clock, ShieldCheck } from 'lucide-react'
 import { api } from '../services/api'
 import { DatePicker } from '../components/common/DatePicker'
 import { Icons } from '../components/common/Icons'
@@ -8,8 +9,12 @@ import { formatQualityFlag } from '../utils/formatters'
 import { operationToday, scheduleLabels } from '../utils/operations'
 import {
   AttendanceResolutionModal,
+  DEFAULT_VERIFICATION_SOURCES,
+  buildShiftDatetimePair,
+  toVietnamDatetimeLocal,
   type DecisionType,
   type ShiftOption,
+  type VerificationSourceOption,
 } from './EmployeeAttendanceDetailModal'
 import './MonthlyAttendancePage.css'
 import './ActivityPage.css'
@@ -64,6 +69,7 @@ export type ActivitySession = {
   check_in_time?: string | null
   check_out_time?: string | null
   actual_work_hours?: number | null
+  payable_hours?: number | null
   raw_duration_minutes?: number | null
   net_duration_minutes?: number | null
   break_minutes?: number | null
@@ -75,10 +81,14 @@ export type ActivitySession = {
   is_valid_late?: boolean
   is_grace_late?: boolean
   is_valid_early?: boolean
+  verified_late_minutes?: number | null
+  grace_late_minutes?: number | null
+  verified_early_minutes?: number | null
   outside_schedule_hours?: number | null
   overtime_hours?: number | null
   has_verified_ot?: boolean
   verified_ot_hours?: number | null
+  verified_ot_source_available?: boolean
   ot_request_id?: number | null
   ot_reconciliation_status?: string | null
   ot_request_status?: string | null
@@ -89,14 +99,36 @@ export type ActivitySession = {
   session_quality_status?: 'NORMAL' | 'SHORT_SESSION' | 'NEEDS_REVIEW' | 'OUTSIDE_SHIFT' | 'OPEN_SESSION'
   quality_flags?: string[]
   review_status?: string
+  payroll_hold?: boolean
+  is_overdue_open_session?: boolean
   shift_name?: string | null
   shift_id?: number | null
   attendance_store_name?: string | null
   proofs?: ActivityProof[]
   review_decision?: string | null
-  hr_review?: { reason?: string; version?: number; new_shift_id?: number } | null
+  hr_review?: { reason?: string; version?: number; new_shift_id?: number; review_decision?: string } | null
   needs_hr_review?: boolean
   missing_proof?: boolean
+}
+
+const PENDING_ACTIVITY_REVIEW_STATES = new Set([
+  'PENDING',
+  'NEEDS_REVIEW',
+  'NEEDS_MORE_INFO',
+  'PENDING_REVIEW',
+  'UNDER_REVIEW',
+])
+const FINAL_ACTIVITY_REVIEW_STATES = new Set(['RESOLVED', 'CLOSED', 'COMPLETED', 'VERIFIED', 'APPROVED'])
+const PENDING_ACTIVITY_REVIEW_DECISIONS = new Set(['PENDING', 'NEEDS_MORE_INFO', 'NEEDS_REVIEW'])
+
+function isPendingActivityReview(session: ActivitySession): boolean {
+  const state = String(session.review_status || '').trim().toUpperCase()
+  const decision = String(session.review_decision || session.hr_review?.review_decision || '').trim().toUpperCase()
+  const hasStoredReview = Boolean(session.hr_review)
+  if (PENDING_ACTIVITY_REVIEW_STATES.has(state)) return true
+  if (hasStoredReview && state && !FINAL_ACTIVITY_REVIEW_STATES.has(state)) return true
+  if (hasStoredReview && PENDING_ACTIVITY_REVIEW_DECISIONS.has(decision)) return true
+  return Boolean(session.needs_hr_review || session.payroll_hold)
 }
 
 export type Person = {
@@ -125,6 +157,36 @@ type ProofViewerData = {
   proof: ActivityProof
   employee: Person
   session: ActivitySession
+}
+
+type StatusTone = 'success' | 'warning' | 'error' | 'info' | 'neutral'
+
+/** Icon gọn trong ô bảng; nhãn đầy đủ hiện khi hover/focus (giống bảng công đối soát đi trễ). */
+function StatusIconPill({
+  tone,
+  icon,
+  title,
+  label,
+  detail,
+}: {
+  tone: StatusTone
+  icon: ReactNode
+  title: string
+  label: string
+  detail?: string
+}) {
+  return (
+    <span className="act-status-wrap">
+      <button type="button" className={`act-status-trigger is-${tone}`} aria-label={`${title}: ${label}`}>
+        {icon}
+      </button>
+      <span className="act-status-popover" role="tooltip">
+        <span className="act-status-popover-title">{title}</span>
+        <span className={`act-status-pill is-${tone}`}>{label}</span>
+        {detail && <span className="act-status-popover-detail">{detail}</span>}
+      </span>
+    </span>
+  )
 }
 
 function ProtectedProofImage({
@@ -264,9 +326,16 @@ export function ActivityPage({
   // HR Resolution State (ATT-UI-05B Mục 5)
   const [resolvingSession, setResolvingSession] = useState<any | null>(null)
   const [availableShifts, setAvailableShifts] = useState<ShiftOption[]>([])
+  const [verificationSources, setVerificationSources] = useState<VerificationSourceOption[]>(
+    DEFAULT_VERIFICATION_SOURCES
+  )
   const [resolutionDecision, setResolutionDecision] = useState<DecisionType>('CONFIRMED_RAW_WORK')
   const [resolutionReason, setResolutionReason] = useState('')
   const [resolutionNewShiftId, setResolutionNewShiftId] = useState<number | ''>('')
+  const [adjustedCheckIn, setAdjustedCheckIn] = useState('')
+  const [adjustedCheckOut, setAdjustedCheckOut] = useState('')
+  const [verificationSource, setVerificationSource] = useState('STORE_MANAGER_CONFIRM')
+  const [evidenceRef, setEvidenceRef] = useState('')
   const [submittingResolution, setSubmittingResolution] = useState(false)
   const [resolutionError, setResolutionError] = useState('')
   const [refreshTrigger, setRefreshTrigger] = useState(0)
@@ -274,10 +343,15 @@ export function ActivityPage({
   // Pre-fetch work shifts for resolution reassignment
   useEffect(() => {
     api
-      .get<{ shifts?: ShiftOption[] }>('/operations/work-shifts')
+      .get<{ shifts?: ShiftOption[]; verification_sources?: VerificationSourceOption[] }>(
+        '/operations/work-shifts'
+      )
       .then(res => {
         if (res.shifts) {
           setAvailableShifts(res.shifts)
+        }
+        if (res.verification_sources?.length) {
+          setVerificationSources(res.verification_sources)
         }
       })
       .catch(() => {})
@@ -299,15 +373,32 @@ export function ActivityPage({
       return
     }
     setResolvingSession(session)
-    const existingDecision =
+    const rawExisting =
       session.review_decision && session.review_decision !== 'PENDING'
-        ? (session.review_decision as DecisionType)
+        ? session.review_decision
+        : ''
+    const existingDecision: DecisionType =
+      rawExisting === 'MANUAL_SUPPLEMENT'
+        ? 'TIME_ADJUSTED'
+        : rawExisting
+        ? (rawExisting as DecisionType)
+        : !session.check_out_time
+        ? 'CLOSED_AT_SHIFT_END'
         : 'CONFIRMED_RAW_WORK'
     setResolutionDecision(existingDecision)
     setResolutionReason(session.hr_review?.reason || '')
     setResolutionNewShiftId(
       session.hr_review?.new_shift_id || session.shift_id || (availableShifts[0]?.shift_id ?? '')
     )
+    const defaultPair = buildShiftDatetimePair(
+      session.work_date,
+      session.scheduled_start,
+      session.scheduled_end
+    )
+    setAdjustedCheckIn(toVietnamDatetimeLocal(session.check_in_time, defaultPair.inLocal))
+    setAdjustedCheckOut(toVietnamDatetimeLocal(session.check_out_time, defaultPair.outLocal))
+    setVerificationSource((session.hr_review as any)?.verification_source || 'STORE_MANAGER_CONFIRM')
+    setEvidenceRef((session.hr_review as any)?.evidence_ref || '')
     setResolutionError('')
   }
 
@@ -325,6 +416,24 @@ export function ActivityPage({
       setResolutionError('Vui lòng chọn ca làm việc thay thế.')
       return
     }
+    if (resolutionDecision === 'TIME_ADJUSTED') {
+      if (resolutionReason.trim().length < 5) {
+        setResolutionError('Lý do điều chỉnh giờ thực tế phải có ít nhất 5 ký tự.')
+        return
+      }
+      if (!adjustedCheckIn || !adjustedCheckOut) {
+        setResolutionError('Vui lòng nhập đầy đủ giờ vào thực tế và giờ ra thực tế.')
+        return
+      }
+      if (adjustedCheckOut <= adjustedCheckIn) {
+        setResolutionError('Giờ ra thực tế phải sau giờ vào thực tế.')
+        return
+      }
+      if (!verificationSource) {
+        setResolutionError('Vui lòng chọn nguồn xác nhận / bằng chứng.')
+        return
+      }
+    }
 
     setSubmittingResolution(true)
     setResolutionError('')
@@ -334,13 +443,28 @@ export function ActivityPage({
         reason: string
         version: number
         new_shift_id?: number
+        adjusted_check_in_time?: string
+        adjusted_check_out_time?: string
+        verification_source?: string
+        evidence_ref?: string
       } = {
         decision: resolutionDecision,
         reason: resolutionReason.trim(),
         version: resolvingSession.hr_review?.version ?? 0,
       }
-      if (resolutionDecision === 'SHIFT_REASSIGNED') {
+      if (resolutionDecision === 'SHIFT_REASSIGNED' && resolutionNewShiftId) {
         payload.new_shift_id = Number(resolutionNewShiftId)
+      }
+      if (resolutionDecision === 'TIME_ADJUSTED') {
+        payload.adjusted_check_in_time = adjustedCheckIn
+        payload.adjusted_check_out_time = adjustedCheckOut
+        payload.verification_source = verificationSource
+        if (evidenceRef.trim()) {
+          payload.evidence_ref = evidenceRef.trim()
+        }
+        if (resolutionNewShiftId) {
+          payload.new_shift_id = Number(resolutionNewShiftId)
+        }
       }
 
       const res = await api.post<{ success: boolean; updated_session: any }>(
@@ -475,7 +599,7 @@ export function ActivityPage({
     let sessions: ActivitySession[] | 'error'
     try {
       const result = await api.getShared<ActivityData>('/operations/activity', { ...activityParams, employee_id: employeeId })
-      sessions = result.employees[0]?.sessions || []
+      sessions = (result.employees[0]?.sessions || []).filter(session => !isPendingActivityReview(session))
     } catch {
       sessions = 'error'
     }
@@ -503,6 +627,11 @@ export function ActivityPage({
         : group
 
     for (const person of data?.employees || []) {
+      const visiblePerson: Person = {
+        ...person,
+        sessions: (person.sessions || []).filter(session => !isPendingActivityReview(session)),
+      }
+
       // Search filter
       if (searchTerm.trim()) {
         const q = searchTerm.toLowerCase()
@@ -514,22 +643,22 @@ export function ActivityPage({
       // Status filter
       if (
         kind === 'working' &&
-        !person.sessions.some(s => s.check_in_time && !s.check_out_time)
+        !visiblePerson.sessions.some(s => s.check_in_time && !s.check_out_time)
       )
         continue
       if (
         kind === 'late' &&
-        !person.sessions.some(s => s.is_valid_late || (s.late_minutes ?? 0) > 15)
+        !visiblePerson.sessions.some(s => s.is_valid_late)
       )
         continue
       if (
         kind === 'early' &&
-        !person.sessions.some(s => s.is_valid_early || (s.early_minutes ?? 0) > 0)
+        !visiblePerson.sessions.some(s => s.is_valid_early)
       )
         continue
       if (
         kind === 'flagged' &&
-        !person.sessions.some(
+        !visiblePerson.sessions.some(
           s =>
             (s.session_quality_status && s.session_quality_status !== 'NORMAL') ||
             (s.quality_flags && s.quality_flags.length > 0)
@@ -538,40 +667,40 @@ export function ActivityPage({
         continue
       if (
         kind === 'short' &&
-        !person.sessions.some(s => s.session_quality_status === 'SHORT_SESSION')
+        !visiblePerson.sessions.some(s => s.session_quality_status === 'SHORT_SESSION')
       )
         continue
       if (
         !['all', 'working', 'late', 'early', 'flagged', 'short'].includes(kind) &&
-        !person.sessions.some(s => s.status === kind)
+        !visiblePerson.sessions.some(s => s.status === kind)
       )
         continue
 
       // Grouping keys
       if (mode === 'none') {
-        ;(result['Danh sách tổng hợp'] ??= []).push(person)
+        ;(result['Danh sách tổng hợp'] ??= []).push(visiblePerson)
       } else if (mode === 'employee') {
         const key = person.employee_code
           ? `[${person.employee_code}] ${person.employee_name}`
           : person.employee_name
-        ;(result[key] ??= []).push(person)
+        ;(result[key] ??= []).push(visiblePerson)
       } else if (mode === 'department') {
         const key = person.department_name || 'Chưa có phòng ban'
-        ;(result[key] ??= []).push(person)
+        ;(result[key] ??= []).push(visiblePerson)
       } else if (mode === 'date') {
         // Multi-day grouping: split person sessions by work_date
         const datesMap: Record<string, ActivitySession[]> = {}
-        for (const s of person.sessions) {
+        for (const s of visiblePerson.sessions) {
           const dStr = s.work_date ? String(s.work_date).slice(0, 10) : 'Chưa có ngày'
           ;(datesMap[dStr] ??= []).push(s)
         }
-        if (person.sessions.length === 0) {
+        if (visiblePerson.sessions.length === 0) {
           const emptyKey = applied.day || applied.fromDate
-          ;(result[emptyKey] ??= []).push(person)
+          ;(result[emptyKey] ??= []).push(visiblePerson)
         } else {
           for (const [dStr, dSessions] of Object.entries(datesMap)) {
             const datePerson: Person = {
-              ...person,
+              ...visiblePerson,
               sessions: dSessions,
             }
             ;(result[dStr] ??= []).push(datePerson)
@@ -585,7 +714,7 @@ export function ActivityPage({
               ? ' / ' + (person.department_name || 'Chưa có phòng ban')
               : ''
           }`
-        ;(result[key] ??= []).push(person)
+        ;(result[key] ??= []).push(visiblePerson)
       }
     }
     return result
@@ -639,9 +768,9 @@ export function ActivityPage({
       'Thời lượng thô',
       'Giờ tính công',
       'Nghỉ giữa ca',
-      'Trễ (phút)',
-      'Sớm (phút)',
-      'Ngoài ca (giờ)',
+      'Trễ ghi nhận / xác nhận (phút)',
+      'Sớm ghi nhận / xác nhận (phút)',
+      'Ngoài ca ghi nhận chưa duyệt (giờ)',
       'OT VERIFIED (giờ)',
       'Đối chiếu ca',
       'Đánh giá vào/ra',
@@ -652,6 +781,7 @@ export function ActivityPage({
     const rows: string[][] = []
 
     for (const person of exportData.employees) {
+      const exportSessions = (person.sessions || []).filter(session => !isPendingActivityReview(session))
       if (!person.sessions.length) {
         rows.push([
           applied.dateMode === 'range' ? `${applied.fromDate} đến ${applied.toDate}` : applied.day,
@@ -675,14 +805,28 @@ export function ActivityPage({
           'Chưa chấm công',
           '',
         ])
-      } else {
-        for (const s of person.sessions) {
+      } else if (exportSessions.length) {
+        for (const s of exportSessions) {
           const rawDuration = s.raw_duration_minutes
             ? formatDurationDetailed(s.raw_duration_minutes)
             : '—'
-          const workHours = s.actual_work_hours !== null && s.actual_work_hours !== undefined
-            ? `${Number(s.actual_work_hours).toFixed(1)}h`
-            : '0h'
+          const workHours = !s.check_out_time
+            ? 'Chưa chốt'
+            : s.payable_hours !== null && s.payable_hours !== undefined
+              ? `${Number(s.payable_hours).toFixed(2)}h`
+              : 'Chưa đủ dữ liệu'
+          const lateText = Number(s.late_minutes || 0) <= 0
+            ? '0'
+            : s.is_valid_late
+              ? `${Number(s.verified_late_minutes ?? s.late_minutes)} (vi phạm đã xác nhận)`
+              : s.is_grace_late
+                ? `${Number(s.grace_late_minutes ?? s.late_minutes)} (ân hạn)`
+                : `${Number(s.late_minutes)} (ghi nhận, không tính vi phạm)`
+          const earlyText = Number(s.early_minutes || 0) <= 0
+            ? '0'
+            : s.is_valid_early
+              ? `${Number(s.verified_early_minutes ?? s.early_minutes)} (đã xác nhận)`
+              : `${Number(s.early_minutes)} (ghi nhận, không tính vi phạm)`
           const breakM = s.break_minutes != null ? `${s.break_minutes}p` : '—'
           const schedTime = s.scheduled_start && s.scheduled_end
             ? `${s.scheduled_start.slice(0, 5)} - ${s.scheduled_end.slice(0, 5)}`
@@ -701,10 +845,12 @@ export function ActivityPage({
             rawDuration,
             workHours,
             breakM,
-            String(s.late_minutes ?? 0),
-            String(s.early_minutes ?? 0),
-            String(s.outside_schedule_hours ?? s.overtime_hours ?? 0),
-            String(s.verified_ot_hours ?? 0),
+            lateText,
+            earlyText,
+            String(s.outside_schedule_hours ?? 0),
+            s.verified_ot_source_available === false
+              ? 'Nguồn chưa khả dụng'
+              : String(s.verified_ot_hours ?? 0),
             s.shift_reconciliation || scheduleLabels[s.schedule_status] || s.schedule_status,
             s.entry_evaluation || 'Đúng giờ',
             qualityLabels[s.session_quality_status || 'NORMAL']?.label || 'Bình thường',
@@ -974,14 +1120,14 @@ export function ActivityPage({
 
         <div className="card kpi-hover-card kpi-card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span className="kpi-card-title">PHIÊN CẦN RÀ SOÁT</span>
-            <span className="status-pill rejected" style={{ fontSize: '9.5px', padding: '0 4px', lineHeight: '14px', textTransform: 'none' }}>Cần duyệt</span>
+          <span className="kpi-card-title">PHIÊN CHỜ HR · ĐÃ ẨN</span>
+            <span className="status-pill" style={{ fontSize: '9.5px', padding: '0 4px', lineHeight: '14px', textTransform: 'none' }}>Đã lọc</span>
           </div>
           <div className="kpi-card-value">
-            {summary.flagged_sessions ?? '—'}
+            {summary.excluded_hr_review_sessions ?? 0}
             <span className="kpi-card-unit">phiên</span>
           </div>
-          <span className="kpi-card-subtext">Bất thường &amp; chờ HR xác minh</span>
+          <span className="kpi-card-subtext">Theo dõi và xử lý tại Quản lý công</span>
         </div>
 
         <div className="card kpi-hover-card kpi-card">
@@ -1064,8 +1210,8 @@ export function ActivityPage({
       {Object.entries(grouped).map(([groupTitle, people]) => (
         <section className="card activity-group-card" key={groupTitle}>
           <div className="activity-date-group-title">
-            <span>{groupTitle}</span>
-            <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-tertiary)' }}>
+            <span className="activity-date-group-name">{groupTitle}</span>
+            <span className="activity-date-group-meta">
               {people.length} nhân viên · {people.reduce((acc, p) => acc + p.sessions.length, 0)} phiên
             </span>
           </div>
@@ -1083,34 +1229,33 @@ export function ActivityPage({
             ).length
 
             return (
-              <details key={`${groupTitle}-${person.employee_id}`} onToggle={event => {
+              <details className="activity-person-details" key={`${groupTitle}-${person.employee_id}`} onToggle={event => {
                 if (event.currentTarget.open && person.sessions.length) void loadSessionDetails(person.employee_id)
               }}>
                 <summary>
                   <span className="activity-expand-indicator" aria-hidden="true">
                     {Icons.chevronRight}
                   </span>
-                  <strong>
-                    {person.employee_code ? `[${person.employee_code}] ` : ''}
-                    {person.employee_name}
-                  </strong>
-                  {' · '}
-                  <span style={{ color: 'var(--text-secondary)' }}>
-                    {person.store_name || 'Chưa gán CH'} · {person.department_name || 'Chưa gán PB'}
+                  <span className="activity-person-main">
+                    <strong className="activity-person-name">
+                      {person.employee_code ? `[${person.employee_code}] ` : ''}
+                      {person.employee_name}
+                    </strong>
+                    <span className="activity-person-meta">
+                      {person.store_name || 'Chưa gán CH'} · {person.department_name || 'Chưa gán PB'}
+                    </span>
                   </span>
-                  {' · '}
-                  <span style={{ fontWeight: 600 }}>
+                  <span className="activity-person-count">
                     {person.sessions.length} phiên
-                    {person.sessions.length === 0 ? ' (Chưa phát sinh check-in)' : ''}
+                    {person.sessions.length === 0 ? ' · Chưa check-in' : ''}
                   </span>
 
                   {flaggedCount > 0 && (
                     <span
                       className="person-flag-badge"
                       title={`${flaggedCount} phiên bất thường cần kiểm tra`}
-                      style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}
                     >
-                      <span className="status-pill rejected" style={{ fontSize: '10px', padding: '1px 5px', textTransform: 'none' }}>Rà soát</span>
+                      <AlertTriangle size={11} aria-hidden="true" />
                       <span>{flaggedCount} phiên cần rà soát</span>
                     </span>
                   )}
@@ -1128,275 +1273,266 @@ export function ActivityPage({
                 ) : person.sessions.length > 0 && !employeeDetails ? (
                   <p role="status">Đang tải chi tiết chấm công…</p>
                 ) : (
-                <div className="table-container">
-                  <table className="data-table">
+                <div className="activity-session-table-wrap">
+                  <table className="data-table activity-session-table">
+                    <colgroup>
+                      <col className="col-shift" />
+                      <col className="col-inout" />
+                      <col className="col-duration" />
+                      <col className="col-deviation" />
+                      <col className="col-outside" />
+                      <col className="col-assess" />
+                      <col className="col-proof" />
+                    </colgroup>
                     <thead>
                       <tr>
-                        <th style={{ width: 140 }}>Ca làm &amp; Khung giờ</th>
-                        <th style={{ width: 65, textAlign: 'center' }}>Vào</th>
-                        <th style={{ width: 65, textAlign: 'center' }}>Ra</th>
-                        <th style={{ width: 130 }}>Thời lượng</th>
-                        <th style={{ width: 75, textAlign: 'right' }}>Trễ</th>
-                        <th style={{ width: 65, textAlign: 'right' }}>Sớm</th>
-                        <th style={{ width: 85, textAlign: 'center' }}>Ngoài ca (ghi nhận)</th>
-                        <th style={{ width: 115, textAlign: 'center' }}>OT đã VERIFIED</th>
-                        <th style={{ width: 110, textAlign: 'center' }}>Đối chiếu ca</th>
-                        <th style={{ width: 135, textAlign: 'center' }}>Đánh giá vào/ra</th>
-                        <th style={{ width: 120, textAlign: 'center' }}>Chất lượng phiên</th>
-                        <th style={{ width: 95, textAlign: 'center' }}>Minh chứng</th>
+                        <th>Ca làm việc</th>
+                        <th className="is-center">Vào → Ra</th>
+                        <th>Thời lượng</th>
+                        <th className="is-center">Trễ / Sớm</th>
+                        <th className="is-center">Ngoài ca · OT</th>
+                        <th className="is-center" title="Đối chiếu ca · Đánh giá vào/ra · Chất lượng phiên">Đánh giá</th>
+                        <th className="is-center">Minh chứng</th>
                       </tr>
                     </thead>
                     <tbody>
                       {visibleSessions.map(session => {
-                        const isLateViolation = Boolean(session.is_valid_late || (session.late_minutes && session.late_minutes > 15))
-                        const isGraceLate = Boolean(session.is_grace_late || (session.late_minutes && session.late_minutes > 0 && session.late_minutes <= 15))
-                        const isEarlyViolation = Boolean(session.is_valid_early || (session.early_minutes && session.early_minutes > 0))
+                        const isLateViolation = Boolean(session.is_valid_late)
+                        const isGraceLate = Boolean(session.is_grace_late)
+                        const isEarlyViolation = Boolean(session.is_valid_early)
 
                         let qualityLabel = 'Bình thường'
-                        let qualityClass = 'badge-quality-normal'
-
-                        if (session.session_quality_status && session.session_quality_status !== 'NORMAL') {
+                        let qualityTone: StatusTone = 'success'
+                        if (session.review_status === 'RESOLVED' && session.hr_review) {
+                          qualityLabel = 'HR đã xử lý'
+                          qualityTone = 'info'
+                        } else if (session.session_quality_status && session.session_quality_status !== 'NORMAL') {
                           const qObj = qualityLabels[session.session_quality_status]
                           qualityLabel = qObj?.label || session.session_quality_status
-                          qualityClass = qObj?.className || 'badge-quality-review'
+                          qualityTone =
+                            session.session_quality_status === 'SHORT_SESSION'
+                              ? 'warning'
+                              : session.session_quality_status === 'OPEN_SESSION' || session.session_quality_status === 'OUTSIDE_SHIFT'
+                              ? 'info'
+                              : 'error'
                         } else if (isLateViolation) {
                           qualityLabel = `Đi trễ (${session.late_minutes}p)`
-                          qualityClass = 'badge-quality-late'
+                          qualityTone = 'error'
                         } else if (isEarlyViolation) {
                           qualityLabel = `Về sớm (${session.early_minutes}p)`
-                          qualityClass = 'badge-quality-early'
+                          qualityTone = 'warning'
                         } else if (isGraceLate) {
                           qualityLabel = `Trễ ${session.late_minutes}p (Ân hạn)`
-                          qualityClass = 'badge-quality-grace'
+                          qualityTone = 'success'
                         }
+                        const qualityFlagsText = (session.quality_flags || []).map(f => formatQualityFlag(f)).join(' · ')
 
                         const rawDurationFmt = formatDurationDetailed(session.raw_duration_minutes)
-                        const outsideHours = session.outside_schedule_hours ?? session.overtime_hours ?? 0
+                        const outsideHours = Number(session.outside_schedule_hours ?? 0)
                         const breakMinutes = session.break_minutes
+                        const workHoursText = !session.check_out_time
+                          ? 'Chưa chốt'
+                          : session.payable_hours !== null && session.payable_hours !== undefined
+                            ? `${Number(session.payable_hours).toFixed(2)}h công`
+                            : 'Chưa đủ dữ liệu'
 
-                        // Attendance hours follow the recorded check-in/check-out duration.
-                        const workHoursText =
-                          session.actual_work_hours !== null && session.actual_work_hours !== undefined
-                            ? `${Number(session.actual_work_hours).toFixed(1)}h công`
-                            : session.raw_duration_minutes
-                            ? formatDurationDetailed(session.raw_duration_minutes)
-                            : '0h'
+                        const reconcText =
+                          session.shift_reconciliation ||
+                          scheduleLabels[session.schedule_status] ||
+                          session.schedule_status ||
+                          'Chưa đối chiếu'
+                        const reconcTone: StatusTone =
+                          reconcText === 'Khớp ca'
+                            ? 'success'
+                            : reconcText === 'Sai ca phân công'
+                            ? 'error'
+                            : reconcText === 'Ngoài lịch ca'
+                            ? 'warning'
+                            : reconcText === 'Đã xác nhận đổi ca'
+                            ? 'info'
+                            : 'neutral'
 
-                        // Shift reconciliation badge class
-                        const reconcClass =
-                          session.shift_reconciliation === 'Khớp ca'
-                            ? 'badge-reconc-matched'
-                            : session.shift_reconciliation === 'Sai ca phân công'
-                            ? 'badge-reconc-mismatch'
-                            : session.shift_reconciliation === 'Ngoài lịch ca'
-                            ? 'badge-reconc-unscheduled'
-                            : session.shift_reconciliation === 'Đã xác nhận đổi ca'
-                            ? 'badge-reconc-reassigned'
-                            : 'badge-reconc-unknown'
-
-                        // Entry evaluation badge class
                         const evalText = session.entry_evaluation || 'Đúng giờ'
-                        const evalClass = evalText.startsWith('Đi trễ')
-                          ? 'badge-eval-late'
-                          : evalText.includes('Ân hạn')
-                          ? 'badge-eval-grace'
-                          : evalText.startsWith('Về sớm')
-                          ? 'badge-eval-early'
-                          : evalText.includes('·')
-                          ? 'badge-eval-mixed'
-                          : evalText.includes('Chưa')
-                          ? 'badge-eval-open'
-                          : 'badge-eval-ontime'
+                        const evalTone: StatusTone = session.is_valid_late
+                          ? 'error'
+                          : session.is_valid_early
+                            ? 'warning'
+                            : evalText.includes('Chưa')
+                              ? 'info'
+                              : 'success'
+
+                        const needsHrAction =
+                          manager &&
+                          (session.session_quality_status === 'NEEDS_REVIEW' ||
+                            session.needs_hr_review ||
+                            (session.quality_flags && session.quality_flags.length > 0) ||
+                            session.session_quality_status === 'SHORT_SESSION' ||
+                            session.session_quality_status === 'OPEN_SESSION' ||
+                            isLateViolation)
 
                         return (
                           <tr key={session.attendance_id}>
-                            {/* 1. Ca làm & Khung giờ */}
-                            <td>
+                            {/* 1. Ca làm việc & khung giờ */}
+                            <td data-label="Ca làm việc">
                               <div className="scheduled-shift-box">
-                                <span className="scheduled-shift-title">
-                                  {session.shift_name || 'Chưa gán ca'}
-                                </span>
+                                <span className="scheduled-shift-title">{session.shift_name || 'Chưa gán ca'}</span>
                                 {session.scheduled_start && session.scheduled_end && (
                                   <span className="scheduled-shift-time">
-                                    ({session.scheduled_start.slice(0, 5)} -{' '}
-                                    {session.scheduled_end.slice(0, 5)})
+                                    {session.scheduled_start.slice(0, 5)} – {session.scheduled_end.slice(0, 5)}
                                   </span>
                                 )}
-                                <span style={{ fontSize: '11px', color: 'var(--text-tertiary)' }}>
+                                <span className="scheduled-shift-store">
                                   {session.attendance_store_name || person.store_name}
                                 </span>
                               </div>
                             </td>
 
-                            {/* 2. Giờ vào */}
-                            <td style={{ textAlign: 'center', fontWeight: 600 }}>
-                              {time(session.check_in_time)}
+                            {/* 2. Vào → Ra */}
+                            <td data-label="Vào → Ra" className="is-center">
+                              <span className="activity-inout">
+                                <strong>{time(session.check_in_time)}</strong>
+                                <span className="activity-inout-arrow" aria-hidden="true">→</span>
+                                {session.check_out_time ? (
+                                  <strong>{time(session.check_out_time)}</strong>
+                                ) : (
+                                  <span className="activity-inout-open">Chưa ra</span>
+                                )}
+                              </span>
                             </td>
 
-                            {/* 3. Giờ ra */}
-                            <td style={{ textAlign: 'center', fontWeight: 600 }}>
-                              {session.check_out_time ? time(session.check_out_time) : (
-                                <span style={{ color: 'var(--status-info)', fontSize: 11.5 }}>Chưa ra</span>
-                              )}
-                            </td>
-
-                            {/* 4. Thời lượng: Thô + Tính công + Nghỉ */}
-                            <td>
+                            {/* 3. Thời lượng */}
+                            <td data-label="Thời lượng">
                               <div className="duration-box">
                                 <span className="duration-raw">{rawDurationFmt}</span>
                                 <span className="duration-work">
                                   Tính công: <strong>{workHoursText}</strong>
                                 </span>
                                 {breakMinutes != null && breakMinutes > 0 && (
-                                  <span className="duration-break">
-                                    Nghỉ theo ca (tham khảo): {formatDurationDetailed(breakMinutes)}
+                                  <span className="duration-break" title="Nghỉ theo ca (tham khảo)">
+                                    Nghỉ ca: {formatDurationDetailed(breakMinutes)}
                                   </span>
                                 )}
                               </div>
                             </td>
 
-                            {/* 5. Trễ */}
-                            <td style={{ textAlign: 'right' }}>
-                              {session.is_valid_late ? (
-                                <span style={{ color: 'var(--status-error)', fontWeight: 700 }}>
-                                  Trễ {session.late_minutes}p
-                                </span>
-                              ) : (session.late_minutes ?? 0) > 0 && (session.late_minutes ?? 0) <= 15 ? (
-                                <span style={{ color: 'var(--status-success)', fontWeight: 600 }}>
-                                  Trễ {session.late_minutes}p (Ân hạn)
-                                </span>
-                              ) : (session.late_minutes ?? 0) > 15 ? (
-                                <span style={{ color: 'var(--status-error)' }}>
-                                  Trễ {session.late_minutes}p
-                                </span>
-                              ) : (
-                                <span style={{ color: 'var(--text-tertiary)' }}>0p</span>
-                              )}
-                            </td>
-
-                            {/* 6. Sớm */}
-                            <td style={{ textAlign: 'right' }}>
-                              {session.is_valid_early || (session.early_minutes ?? 0) > 0 ? (
-                                <span style={{ color: 'var(--status-warning)', fontWeight: 600 }}>
-                                  Sớm {session.early_minutes}p
-                                </span>
-                              ) : (
-                                <span style={{ color: 'var(--text-tertiary)' }}>0p</span>
-                              )}
-                            </td>
-
-                            {/* 7. Ngoài ca ghi nhận (thực tế) */}
-                            <td style={{ textAlign: 'center' }}>
-                              {outsideHours > 0 ? (
-                                <span className="outside-schedule-val">
-                                  {outsideHours}h
-                                </span>
-                              ) : (
-                                <span style={{ color: 'var(--text-tertiary)' }}>0h</span>
-                              )}
-                            </td>
-
-                            {/* 8. OT đã VERIFIED */}
-                            <td style={{ textAlign: 'center' }}>
-                              {session.has_verified_ot && (session.verified_ot_hours ?? 0) > 0 ? (
-                                <span
-                                  className="badge-ot-verified"
-                                  title={`Đơn OT #${session.ot_request_id} đã duyệt & đối soát VERIFIED`}
-                                >
-                                  ✓ {session.verified_ot_hours}h (VERIFIED)
-                                </span>
-                              ) : session.ot_request_id && session.ot_request_status === 'APPROVED' ? (
-                                <span className="badge-ot-pending" title={`Đơn OT #${session.ot_request_id} đang chờ đối soát`}>
-                                  Chờ đối soát
-                                </span>
-                              ) : (
-                                <span style={{ color: 'var(--text-tertiary)' }}>—</span>
-                              )}
-                            </td>
-
-                            {/* 9. Đối chiếu ca (Nhóm A) */}
-                            <td style={{ textAlign: 'center' }}>
-                              <span className={`badge-reconc ${reconcClass}`}>
-                                {session.shift_reconciliation ||
-                                  scheduleLabels[session.schedule_status] ||
-                                  session.schedule_status}
-                              </span>
-                            </td>
-
-                            {/* 10. Đánh giá giờ vào/ra (Nhóm B) */}
-                            <td style={{ textAlign: 'center' }}>
-                              <span className={`badge-eval ${evalClass}`}>
-                                {evalText}
-                              </span>
-                            </td>
-
-                            {/* 11. Chất lượng phiên (Nhóm C) */}
-                            <td style={{ textAlign: 'center' }}>
-                              <div>
-                                <span
-                                  className={qualityClass}
-                                  title={session.quality_flags?.map(f => formatQualityFlag(f)).join(', ') || ''}
-                                >
-                                  {qualityLabel}
-                                </span>
-                              </div>
-                              {session.quality_flags && session.quality_flags.length > 0 && (
-                                <div style={{ fontSize: '10px', color: 'var(--status-warning)', marginTop: 2 }}>
-                                  {session.quality_flags.map(f => formatQualityFlag(f)).join(' · ')}
-                                </div>
-                              )}
-                              {/* ATT-UI-05B Mục 5: Nút HR Xử lý cho các phiên bất thường */}
-                              {manager &&
-                                (session.session_quality_status === 'NEEDS_REVIEW' ||
-                                  session.needs_hr_review ||
-                                  (session.quality_flags && session.quality_flags.length > 0) ||
-                                  session.session_quality_status === 'SHORT_SESSION' ||
-                                  session.session_quality_status === 'OPEN_SESSION' ||
-                                  isLateViolation) && (
-                                  <div style={{ marginTop: 4 }}>
-                                    <button
-                                      type="button"
-                                      className="hr-resolve-action-btn"
-                                      onClick={() => {
-                                        if (!canResolveSession) {
-                                          toast.error('Bạn không có quyền thao tác chức năng này')
-                                          return
-                                        }
-                                        handleOpenResolveSession(session)
-                                      }}
-                                      title={
-                                        !canResolveSession
-                                          ? 'Bạn không có quyền thao tác chức năng này'
-                                          : 'HR Ra quyết định xử lý cho phiên chấm công này'
-                                      }
-                                      style={!canResolveSession ? { opacity: 0.65, cursor: 'not-allowed' } : undefined}
-                                    >
-                                      {Icons.shield}
-                                      <span>HR Xử lý</span>
-                                    </button>
-                                  </div>
+                            {/* 4. Trễ / Sớm */}
+                            <td data-label="Trễ / Sớm" className="is-center">
+                              <div className="activity-deviation">
+                                {(session.late_minutes ?? 0) > 0 ? (
+                                  <span className={isLateViolation ? 'is-late' : isGraceLate ? 'is-grace' : 'is-muted'}>
+                                    {isLateViolation
+                                      ? `Trễ ${session.verified_late_minutes ?? session.late_minutes}p (đã xác nhận)`
+                                      : isGraceLate
+                                        ? `Trễ ${session.grace_late_minutes ?? session.late_minutes}p (ân hạn)`
+                                        : `Trễ ghi nhận ${session.late_minutes}p (không tính vi phạm)`}
+                                  </span>
+                                ) : null}
+                                {(session.early_minutes ?? 0) > 0 ? (
+                                  <span className={isEarlyViolation ? 'is-early' : 'is-muted'}>
+                                    {isEarlyViolation
+                                      ? `Sớm ${session.verified_early_minutes ?? session.early_minutes}p (đã xác nhận)`
+                                      : `Sớm ghi nhận ${session.early_minutes}p (không tính vi phạm)`}
+                                  </span>
+                                ) : null}
+                                {(session.late_minutes ?? 0) <= 0 && (session.early_minutes ?? 0) <= 0 && (
+                                  <span className="is-muted">Đúng giờ</span>
                                 )}
+                              </div>
                             </td>
 
-                            {/* 12. Minh chứng (ATT-UI-05B Mục 2) */}
-                            <td style={{ textAlign: 'center' }}>
-                              <div className="activity-proof-list" style={{ justifyContent: 'center' }}>
+                            {/* 5. Ngoài ca · OT */}
+                            <td data-label="Ngoài ca · OT" className="is-center">
+                              <div className="activity-deviation">
+                                {outsideHours > 0 ? (
+                                  <span className="outside-schedule-val" title="Giờ ghi nhận ngoài khung ca (chưa phải OT được duyệt)">
+                                    Ngoài ca {outsideHours}h
+                                  </span>
+                                ) : (
+                                  <span className="is-muted">0h ngoài ca</span>
+                                )}
+                                {session.verified_ot_source_available === false ? (
+                                  <span className="is-muted" title="Không đọc được nguồn OT đã đối soát; không thay bằng giờ OT legacy.">
+                                    Nguồn OT VERIFIED chưa khả dụng
+                                  </span>
+                                ) : session.has_verified_ot && (session.verified_ot_hours ?? 0) > 0 ? (
+                                  <span
+                                    className="badge-ot-verified"
+                                    title={`Đơn OT #${session.ot_request_id} đã duyệt & đối soát VERIFIED`}
+                                  >
+                                    ✓ OT {session.verified_ot_hours}h
+                                  </span>
+                                ) : session.ot_request_id && session.ot_request_status === 'APPROVED' ? (
+                                  <span className="badge-ot-pending" title={`Đơn OT #${session.ot_request_id} đang chờ đối soát`}>
+                                    OT chờ đối soát
+                                  </span>
+                                ) : null}
+                              </div>
+                            </td>
+
+                            {/* 6. Đánh giá: đối chiếu ca · vào/ra · chất lượng (icon + popover) */}
+                            <td data-label="Đánh giá" className="is-center td-activity-assess">
+                              <div className="act-status-group">
+                                <StatusIconPill
+                                  tone={reconcTone}
+                                  icon={<Calendar size={14} aria-hidden="true" />}
+                                  title="Đối chiếu ca"
+                                  label={reconcText}
+                                />
+                                <StatusIconPill
+                                  tone={evalTone}
+                                  icon={<Clock size={14} aria-hidden="true" />}
+                                  title="Đánh giá vào/ra"
+                                  label={evalText}
+                                />
+                                <StatusIconPill
+                                  tone={qualityTone}
+                                  icon={
+                                    qualityTone === 'success'
+                                      ? <ShieldCheck size={14} aria-hidden="true" />
+                                      : <AlertTriangle size={14} aria-hidden="true" />
+                                  }
+                                  title="Chất lượng phiên"
+                                  label={qualityLabel}
+                                  detail={qualityFlagsText || undefined}
+                                />
+                              </div>
+                              {needsHrAction && (
+                                <button
+                                  type="button"
+                                  className="hr-resolve-action-btn"
+                                  onClick={() => {
+                                    if (!canResolveSession) {
+                                      toast.error('Bạn không có quyền thao tác chức năng này')
+                                      return
+                                    }
+                                    handleOpenResolveSession(session)
+                                  }}
+                                  title={
+                                    !canResolveSession
+                                      ? 'Bạn không có quyền thao tác chức năng này'
+                                      : 'HR Ra quyết định xử lý cho phiên chấm công này'
+                                  }
+                                  style={!canResolveSession ? { opacity: 0.65, cursor: 'not-allowed' } : undefined}
+                                >
+                                  {Icons.shield}
+                                  <span>HR Xử lý</span>
+                                </button>
+                              )}
+                            </td>
+
+                            {/* 7. Minh chứng */}
+                            <td data-label="Minh chứng" className="is-center">
+                              <div className="activity-proof-list">
                                 {(session.proofs || []).length ? (
                                   session.proofs?.map(proof => (
                                     <button
                                       type="button"
                                       className={`activity-proof-view ${
-                                        proof.check_type === 'CHECK_IN'
-                                          ? 'is-check-in'
-                                          : 'is-check-out'
+                                        proof.check_type === 'CHECK_IN' ? 'is-check-in' : 'is-check-out'
                                       }`}
                                       key={proof.proof_id}
                                       onClick={() => openProof(proof, person, session)}
-                                      aria-label={
-                                        proof.check_type === 'CHECK_IN'
-                                          ? 'Xem ảnh check-in'
-                                          : 'Xem ảnh check-out'
-                                      }
+                                      aria-label={proof.check_type === 'CHECK_IN' ? 'Xem ảnh check-in' : 'Xem ảnh check-out'}
                                       title={proof.check_type === 'CHECK_IN' ? 'Ảnh minh chứng Check-in' : 'Ảnh minh chứng Check-out'}
                                     >
                                       {Icons.eye}
@@ -1404,19 +1540,12 @@ export function ActivityPage({
                                     </button>
                                   ))
                                 ) : session.missing_proof ? (
-                                  <span
-                                    className="activity-missing-proof-badge"
-                                    title="Phiên chấm công thiếu minh chứng ảnh bắt buộc"
-                                  >
+                                  <span className="activity-missing-proof-badge" title="Phiên chấm công thiếu minh chứng ảnh bắt buộc">
                                     Thiếu minh chứng
                                   </span>
                                 ) : (
-                                  <span
-                                    className="activity-card-proof-badge"
-                                    title="Chấm công qua thiết bị thẻ từ / vân tay tại cửa hàng"
-                                  >
-                                    <span style={{ display: 'inline-block', width: '6px', height: '6px', borderRadius: '50%', background: 'currentColor', marginRight: '4px' }}></span>
-                                    <span>Chấm qua thẻ</span>
+                                  <span className="activity-card-proof-badge" title="Chấm công qua thiết bị thẻ từ / vân tay tại cửa hàng">
+                                    Chấm qua thẻ
                                   </span>
                                 )}
                               </div>
@@ -1504,10 +1633,24 @@ export function ActivityPage({
                   <dd>
                     Có mặt: {formatDurationDetailed(viewer.session.raw_duration_minutes)} · Tính công:{' '}
                     <strong>
-                      {viewer.session.actual_work_hours !== null && viewer.session.actual_work_hours !== undefined
-                        ? `${viewer.session.actual_work_hours} giờ`
-                        : '0 giờ'}
+                      {!viewer.session.check_out_time
+                        ? 'Chưa chốt'
+                        : viewer.session.payable_hours !== null && viewer.session.payable_hours !== undefined
+                          ? `${Number(viewer.session.payable_hours).toFixed(2)} giờ`
+                          : 'Chưa đủ dữ liệu'}
                     </strong>
+                  </dd>
+
+                  <dt>Ngoài ca ghi nhận</dt>
+                  <dd>{Number(viewer.session.outside_schedule_hours ?? 0).toFixed(2)} giờ · chưa phải OT được duyệt</dd>
+
+                  <dt>OT đối soát VERIFIED</dt>
+                  <dd>
+                    {viewer.session.verified_ot_source_available === false
+                      ? 'Nguồn OT VERIFIED chưa khả dụng'
+                      : viewer.session.has_verified_ot
+                        ? `${Number(viewer.session.verified_ot_hours ?? 0).toFixed(2)} giờ`
+                        : '0.00 giờ'}
                   </dd>
 
                   <dt>A. Đối chiếu ca</dt>
@@ -1532,8 +1675,9 @@ export function ActivityPage({
                         'badge-quality-normal'
                       }
                     >
-                      {qualityLabels[viewer.session.session_quality_status || 'NORMAL']?.label ||
-                        'Bình thường'}
+                      {viewer.session.review_status === 'RESOLVED' && viewer.session.hr_review
+                        ? 'HR đã xử lý'
+                        : qualityLabels[viewer.session.session_quality_status || 'NORMAL']?.label || 'Bình thường'}
                     </span>
                     {viewer.session.quality_flags && viewer.session.quality_flags.length > 0 && (
                       <div style={{ fontSize: '11px', color: 'var(--status-warning)', marginTop: 4 }}>
@@ -1593,11 +1737,20 @@ export function ActivityPage({
           decision={resolutionDecision}
           reason={resolutionReason}
           newShiftId={resolutionNewShiftId}
+          adjustedCheckIn={adjustedCheckIn}
+          adjustedCheckOut={adjustedCheckOut}
+          verificationSource={verificationSource}
+          evidenceRef={evidenceRef}
+          verificationSources={verificationSources}
           isSubmitting={submittingResolution}
           error={resolutionError}
           onDecisionChange={setResolutionDecision}
           onReasonChange={setResolutionReason}
           onNewShiftIdChange={setResolutionNewShiftId}
+          onAdjustedCheckInChange={setAdjustedCheckIn}
+          onAdjustedCheckOutChange={setAdjustedCheckOut}
+          onVerificationSourceChange={setVerificationSource}
+          onEvidenceRefChange={setEvidenceRef}
           onCancel={() => setResolvingSession(null)}
           onSubmit={handleExecuteResolution}
         />

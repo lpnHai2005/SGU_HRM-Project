@@ -15,6 +15,7 @@ import logging
 import os
 import re
 from app.api.deps import get_current_user, client_ip_var
+from app.core.attendance import MAX_SESSION_HOURS, local_now
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.work_schedule import scope
@@ -297,6 +298,15 @@ def is_valid_early_session(row: dict) -> bool:
         decision = hr_rev.get("review_decision")
         if decision in ("CONFIRMED_RAW_WORK", "EXCLUDED_INVALID", "NEEDS_MORE_INFO"):
             return False
+        if decision in ("TIME_ADJUSTED", "MANUAL_SUPPLEMENT"):
+            early_m = int(row.get("early_minutes") or 0)
+            sched_status = row.get("schedule_status")
+            return bool(
+                early_m > 0
+                and row.get("check_in_time")
+                and row.get("check_out_time")
+                and sched_status not in ("SHIFT_MISMATCH", "UNSCHEDULED", "OUTSIDE_SHIFT", "INVALID_TIME")
+            )
 
     early_m = int(row.get("early_minutes") or 0)
     if early_m <= 0:
@@ -348,7 +358,14 @@ def _effective_shift_values(row: dict) -> tuple[time | None, time | None, float 
 
     actual = ctx.get("actual") or {}
     review = ctx.get("hr_review") or {}
-    reassigned = review.get("review_decision") == "SHIFT_REASSIGNED"
+    reassigned = (
+        review.get("review_decision") == "SHIFT_REASSIGNED"
+        or (
+            review.get("old_shift_id") is not None
+            and review.get("new_shift_id") is not None
+            and review.get("old_shift_id") != review.get("new_shift_id")
+        )
+    )
 
     def first_time(*values):
         for value in values:
@@ -638,6 +655,12 @@ def enrich_session_record(row: dict, tolerance_minutes: int = 15) -> dict:
         is_valid_late = is_valid_late_session(row, tolerance_minutes)
         is_grace_late = is_grace_late_session(row, tolerance_minutes)
         is_valid_early = is_valid_early_session(row)
+    elif review_decision in ("CLOSED_AT_SHIFT_END", "TIME_ADJUSTED", "MANUAL_SUPPLEMENT"):
+        is_excluded = False
+        needs_hr_review = not bool(check_in and check_out)
+        is_valid_late = is_valid_late_session(row, tolerance_minutes)
+        is_grace_late = is_grace_late_session(row, tolerance_minutes)
+        is_valid_early = is_valid_early_session(row)
     elif review_decision == "NEEDS_MORE_INFO":
         is_excluded = False
         needs_hr_review = True
@@ -713,6 +736,25 @@ def enrich_session_record(row: dict, tolerance_minutes: int = 15) -> dict:
     row["raw_early_minutes"] = early_m
     row["verified_early_minutes"] = early_m if is_valid_early else 0
     return row
+
+
+def is_pending_activity_hr_review(row: dict) -> bool:
+    """Whether a session is still awaiting HR review and should stay out of the activity log."""
+    hr_review = row.get("hr_review")
+    review_status = str(row.get("review_status") or "").strip().upper()
+    review_decision = str(row.get("review_decision") or "").strip().upper()
+
+    pending_statuses = {"PENDING", "NEEDS_REVIEW", "NEEDS_MORE_INFO", "PENDING_REVIEW", "UNDER_REVIEW"}
+    final_statuses = {"RESOLVED", "CLOSED", "COMPLETED", "VERIFIED", "APPROVED"}
+    pending_decisions = {"PENDING", "NEEDS_MORE_INFO", "NEEDS_REVIEW"}
+
+    if review_status in pending_statuses:
+        return True
+    if hr_review and review_status and review_status not in final_statuses:
+        return True
+    if hr_review and review_decision in pending_decisions:
+        return True
+    return bool(row.get("needs_hr_review") or row.get("payroll_hold"))
 
 
 def summarize_work_sessions(rows: list[dict]) -> dict:
@@ -1181,6 +1223,7 @@ async def activity(day:date|None=None,from_date:date|None=None,to_date:date|None
     ids = [p['employee_id'] for p in people]
 
     sessions = []
+    excluded_hr_review_sessions = 0
     scheduled_emp_ids = set()
     leaves_by_emp_date = set()
 
@@ -1240,6 +1283,18 @@ async def activity(day:date|None=None,from_date:date|None=None,to_date:date|None
           WHERE a.employee_id=ANY(:ids) AND a.work_date BETWEEN :start AND :end
           ORDER BY a.work_date DESC, a.check_in_time DESC, a.attendance_id DESC'''),
           {'ids': ids, 'start': start_date, 'end': end_date})).mappings().all()]
+
+        # Apply the same attendance/HR assessment used by Monthly Attendance
+        # before building Activity results, counters, proofs, or OT attribution.
+        for session in sessions:
+            enrich_session_record(session, tolerance_minutes)
+        excluded_hr_review_sessions = sum(
+            1 for session in sessions if is_pending_activity_hr_review(session)
+        )
+        sessions = [
+            session for session in sessions
+            if not is_pending_activity_hr_review(session)
+        ]
 
         attendance_ids = [row['attendance_id'] for row in sessions]
         proofs_by_attendance = {}
@@ -1335,8 +1390,8 @@ async def activity(day:date|None=None,from_date:date|None=None,to_date:date|None
             late_m = int(s.get('late_minutes') or 0)
             early_m = int(s.get('early_minutes') or 0)
             is_valid_l = bool(s.get('is_valid_late'))
-            is_grace_l = bool(s.get('is_grace_late')) or (late_m > 0 and late_m <= tolerance_minutes)
-            is_valid_e = bool(s.get('is_valid_early')) or (early_m > 0)
+            is_grace_l = bool(s.get('is_grace_late'))
+            is_valid_e = bool(s.get('is_valid_early'))
 
             if not cin and not cout:
                 s['entry_evaluation'] = 'Chưa chấm công'
@@ -1345,20 +1400,25 @@ async def activity(day:date|None=None,from_date:date|None=None,to_date:date|None
                     s['entry_evaluation'] = f'Đi trễ {late_m}p (Chưa ra)'
                 elif is_grace_l:
                     s['entry_evaluation'] = f'Trễ {late_m}p (Ân hạn, Chưa ra)'
+                elif late_m > 0:
+                    s['entry_evaluation'] = f'Trễ ghi nhận {late_m}p (Chưa ra)'
                 else:
                     s['entry_evaluation'] = 'Đúng giờ (Chưa ra)'
             else:
-                if (is_valid_l or is_grace_l) and is_valid_e:
-                    late_lbl = f'Đi trễ {late_m}p' if is_valid_l else f'Trễ {late_m}p (Ân hạn)'
-                    s['entry_evaluation'] = f'{late_lbl} · Về sớm {early_m}p'
-                elif is_valid_l:
-                    s['entry_evaluation'] = f'Đi trễ {late_m}p'
+                evaluations = []
+                if is_valid_l:
+                    evaluations.append(f'Đi trễ {int(s.get("verified_late_minutes") or late_m)}p')
                 elif is_grace_l:
-                    s['entry_evaluation'] = f'Trễ {late_m}p (Ân hạn)'
-                elif is_valid_e:
-                    s['entry_evaluation'] = f'Về sớm {early_m}p'
-                else:
-                    s['entry_evaluation'] = 'Đúng giờ'
+                    evaluations.append(f'Trễ {int(s.get("grace_late_minutes") or late_m)}p (Ân hạn)')
+                elif late_m > 0:
+                    evaluations.append(f'Trễ ghi nhận {late_m}p (không tính vi phạm)')
+
+                if is_valid_e:
+                    evaluations.append(f'Về sớm {int(s.get("verified_early_minutes") or early_m)}p')
+                elif early_m > 0:
+                    evaluations.append(f'Sớm ghi nhận {early_m}p (không tính vi phạm)')
+
+                s['entry_evaluation'] = ' · '.join(evaluations) if evaluations else 'Đúng giờ'
 
     by_employee = {}
     for row in sessions:
@@ -1382,7 +1442,7 @@ async def activity(day:date|None=None,from_date:date|None=None,to_date:date|None
         is_working = any(r.get('check_in_time') and not r.get('check_out_time') for r in rows)
         is_finished = has_checked and not is_working
 
-        p_flagged = sum(1 for r in rows if r.get('session_quality_status') in ('SHORT_SESSION', 'NEEDS_REVIEW', 'OPEN_SESSION', 'OUTSIDE_SHIFT') or bool(r.get('quality_flags')) or r.get('needs_hr_review'))
+        p_flagged = sum(1 for r in rows if r.get('session_quality_status') in ('SHORT_SESSION', 'NEEDS_REVIEW', 'OUTSIDE_SHIFT') or bool(r.get('quality_flags')) or r.get('needs_hr_review'))
         p_short = sum(1 for r in rows if r.get('session_quality_status') == 'SHORT_SESSION')
         person['flagged_sessions_count'] = p_flagged
         person['short_sessions_count'] = p_short
@@ -1396,8 +1456,8 @@ async def activity(day:date|None=None,from_date:date|None=None,to_date:date|None
         if is_finished:
             finished_emp_ids.add(person['employee_id'])
 
-        p_late_sess = sum(1 for r in rows if r.get('is_valid_late') or (int(r.get('late_minutes') or 0) > tolerance_minutes))
-        p_early_sess = sum(1 for r in rows if r.get('is_valid_early') or (int(r.get('early_minutes') or 0) > 0))
+        p_late_sess = sum(1 for r in rows if r.get('is_valid_late'))
+        p_early_sess = sum(1 for r in rows if r.get('is_valid_early'))
         total_late_sessions += p_late_sess
         total_early_sessions += p_early_sess
 
@@ -1405,7 +1465,7 @@ async def activity(day:date|None=None,from_date:date|None=None,to_date:date|None
             late_emp_ids.add(person['employee_id'])
         if p_early_sess > 0:
             early_emp_ids.add(person['employee_id'])
-        if any((r.get('overtime_hours') or 0) > 0 or r.get('has_verified_ot') for r in rows):
+        if any(r.get('has_verified_ot') for r in rows):
             overtime_emp_ids.add(person['employee_id'])
 
     # Chỉ tính nhân viên có lịch làm việc hợp lệ trong khoảng lọc vào nhóm chưa chấm công (Mục 7)
@@ -1426,6 +1486,7 @@ async def activity(day:date|None=None,from_date:date|None=None,to_date:date|None
         'early': len(early_emp_ids),
         'overtime': len(overtime_emp_ids),
         'flagged_sessions': flagged_sessions_count,
+        'excluded_hr_review_sessions': excluded_hr_review_sessions,
         'short_sessions': short_sessions_count,
         'total_sessions': len(sessions)
     }
@@ -1434,7 +1495,8 @@ async def activity(day:date|None=None,from_date:date|None=None,to_date:date|None
         filter_fields = (
             'attendance_id', 'work_date', 'check_in_time', 'check_out_time', 'status',
             'late_minutes', 'early_minutes', 'is_valid_late', 'is_valid_early',
-            'session_quality_status', 'quality_flags',
+            'review_status', 'review_decision', 'needs_hr_review', 'payroll_hold',
+            'is_overdue_open_session', 'session_quality_status', 'quality_flags',
         )
         for person in people:
             person['sessions'] = [{key: row.get(key) for key in filter_fields} for row in person['sessions']]
@@ -1528,11 +1590,231 @@ async def options(user=Depends(get_current_user),db:AsyncSession=Depends(get_db)
        'positions':list({r['position_id']:{'id':r['position_id'],'name':r['position_name']} for r in rows if r['position_id']}.values())}
 
 
+VERIFICATION_SOURCE_LABELS: dict[str, str] = {
+    "STORE_MANAGER_CONFIRM": "Xác nhận của Cửa hàng trưởng / Quản lý trực tiếp",
+    "CAMERA_POS_LOG": "Đối chiếu Camera an ninh / Nhật ký POS quầy",
+    "HANDOVER_LOG": "Sổ bàn giao ca / Bảng chấm công giấy tại quầy",
+    "WORK_PROOF": "Chứng từ giao dịch / Kết quả công việc thực tế",
+    "EMPLOYEE_EXPLANATION": "Biên bản giải trình có xác nhận hai bên",
+    "OTHER": "Nguồn xác minh hợp lệ khác theo quy chế",
+}
+
+
 class ResolveSessionRequest(BaseModel):
-    decision: str  # CONFIRMED_RAW_WORK, CONFIRMED_LATE, SHIFT_REASSIGNED, EXCLUDED_INVALID, NEEDS_MORE_INFO
+    decision: str  # CONFIRMED_RAW_WORK, CLOSED_AT_SHIFT_END, TIME_ADJUSTED, CONFIRMED_LATE, SHIFT_REASSIGNED, EXCLUDED_INVALID, NEEDS_MORE_INFO
     reason: str
     new_shift_id: int | None = None
+    adjusted_check_in_time: str | None = None
+    adjusted_check_out_time: str | None = None
+    verification_source: str | None = None
+    evidence_ref: str | None = None
     version: int | None = None
+
+
+class ManualAttendanceCreateRequest(BaseModel):
+    employee_id: int
+    work_date: date
+    shift_id: int
+    store_id: int | None = None
+    check_in_time: str
+    check_out_time: str
+    verification_source: str
+    evidence_ref: str | None = None
+    reason: str
+
+
+def _parse_wall_datetime_input(raw_val: str, base_date: date, field_label: str) -> datetime:
+    val = (raw_val or "").strip()
+    if not val:
+        raise HTTPException(400, f"Thiếu {field_label}.")
+    # Nếu chỉ truyền HH:MM hoặc HH:MM:SS thì ghép với base_date theo giờ Việt Nam
+    if re.fullmatch(r"\d{2}:\d{2}(:\d{2})?", val):
+        t_parsed = time.fromisoformat(val)
+        return datetime.combine(base_date, t_parsed, tzinfo=VIETNAM_TZ)
+    try:
+        dt = datetime.fromisoformat(val.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise HTTPException(400, f"Định dạng {field_label} không hợp lệ: {val}") from exc
+    return _as_vietnam_datetime(dt)
+
+
+def _validate_and_resolve_in_out_datetimes(
+    work_date_val: date,
+    check_in_raw: str | datetime,
+    check_out_raw: str | datetime,
+) -> tuple[datetime, datetime]:
+    if isinstance(check_in_raw, datetime):
+        in_dt = _as_vietnam_datetime(check_in_raw)
+    else:
+        in_dt = _parse_wall_datetime_input(check_in_raw, work_date_val, "giờ vào thực tế")
+
+    if isinstance(check_out_raw, datetime):
+        out_dt = _as_vietnam_datetime(check_out_raw)
+    else:
+        raw_out_str = (check_out_raw or "").strip()
+        is_time_only = bool(re.fullmatch(r"\d{2}:\d{2}(:\d{2})?", raw_out_str))
+        out_dt = _parse_wall_datetime_input(raw_out_str, in_dt.date(), "giờ ra thực tế")
+        # Hỗ trợ ca qua đêm khi truyền dạng HH:MM (giờ ra sang ngày kế tiếp)
+        if is_time_only and out_dt <= in_dt:
+            out_dt += timedelta(days=1)
+
+    if out_dt <= in_dt:
+        raise HTTPException(400, "Giờ ra thực tế phải sau giờ vào thực tế.")
+
+    duration_hours = (out_dt - in_dt).total_seconds() / 3600.0
+    if duration_hours > MAX_SESSION_HOURS:
+        raise HTTPException(
+            400,
+            f"Thời lượng một phiên chấm công không được vượt quá {MAX_SESSION_HOURS:g} giờ.",
+        )
+
+    # Kiểm tra mốc check-in thuộc phạm vi hợp lý của ngày công (cho phép đến sớm tối đa 6h trước 00:00 hoặc trong ngày công)
+    day_start = datetime.combine(work_date_val, time.min, tzinfo=VIETNAM_TZ)
+    if in_dt < (day_start - timedelta(hours=6)) or in_dt >= (day_start + timedelta(days=1, hours=6)):
+        raise HTTPException(
+            400,
+            "Thời gian vào thực tế lệch quá xa so với ngày làm việc đã chọn. Vui lòng kiểm tra lại ngày/giờ.",
+        )
+
+    now_vn = local_now()
+    if in_dt > now_vn or out_dt > now_vn:
+        raise HTTPException(409, "Không thể ghi nhận thời gian chấm công ở tương lai.")
+
+    return in_dt, out_dt
+
+
+async def _ensure_period_editable_and_flag_draft_payroll(
+    db: AsyncSession,
+    employee_id: int,
+    work_date_val: date,
+) -> str:
+    period_str = work_date_val.strftime("%Y-%m")
+    locked = (
+        await db.execute(
+            text(
+                """
+                SELECT payment_status
+                FROM payrolls
+                WHERE salary_period = :period
+                  AND payment_status IN ('CONFIRMED', 'PAID')
+                LIMIT 1
+                """
+            ),
+            {"period": period_str},
+        )
+    ).scalar_one_or_none()
+    if locked:
+        raise HTTPException(
+            409,
+            f"Kỳ lương {period_str} đã chốt ({locked}), không thể bổ sung hoặc điều chỉnh dữ liệu chấm công.",
+        )
+
+    await db.execute(
+        text(
+            """
+            UPDATE payrolls
+            SET payment_status = 'NEEDS_RECALCULATION',
+                updated_at = NOW()
+            WHERE salary_period = :period
+              AND employee_id = :emp_id
+              AND payment_status = 'DRAFT'
+            """
+        ),
+        {"period": period_str, "emp_id": employee_id},
+    )
+    return period_str
+
+
+async def _check_no_session_overlap(
+    db: AsyncSession,
+    employee_id: int,
+    work_date_val: date,
+    check_in_dt: datetime,
+    check_out_dt: datetime,
+    exclude_attendance_id: int | None = None,
+) -> None:
+    nearby = (
+        await db.execute(
+            text(
+                """
+                SELECT attendance_id, work_date, check_in_time, check_out_time, attendance_context
+                FROM attendances
+                WHERE employee_id = :emp
+                  AND check_in_time IS NOT NULL
+                  AND work_date BETWEEN :d_start AND :d_end
+                """
+            ),
+            {
+                "emp": employee_id,
+                "d_start": work_date_val - timedelta(days=1),
+                "d_end": work_date_val + timedelta(days=1),
+            },
+        )
+    ).mappings().all()
+
+    for r in nearby:
+        aid = int(r["attendance_id"])
+        if exclude_attendance_id is not None and aid == exclude_attendance_id:
+            continue
+        r_ctx = r.get("attendance_context") or {}
+        if isinstance(r_ctx, str):
+            try:
+                r_ctx = json.loads(r_ctx)
+            except Exception:
+                r_ctx = {}
+        rev_dec = (r_ctx.get("hr_review") or {}).get("review_decision")
+        if rev_dec == "EXCLUDED_INVALID":
+            continue
+
+        ex_in = _as_vietnam_datetime(r["check_in_time"])
+        ex_out = _as_vietnam_datetime(r["check_out_time"]) if r.get("check_out_time") else None
+        if ex_out is None:
+            if r["work_date"] == work_date_val and exclude_attendance_id is None:
+                raise HTTPException(
+                    409,
+                    f"Nhân viên đang có phiên mở #{aid} chưa check-out trong ngày {work_date_val}. Vui lòng xử lý phiên đang mở thay vì tạo phiên mới.",
+                )
+            continue
+
+        if ex_in < check_out_dt and ex_out > check_in_dt:
+            raise HTTPException(
+                409,
+                f"Khoảng thời gian vào/ra bị chồng lấn với phiên chấm công #{aid} ({ex_in.strftime('%H:%M')} - {ex_out.strftime('%H:%M')}).",
+            )
+
+
+def _compute_technical_session_fields(
+    check_in_dt: datetime,
+    check_out_dt: datetime,
+    work_date_val: date,
+    sh_start: time,
+    sh_end: time,
+    sh_work_hours: float | None,
+    tolerance_minutes: int,
+) -> tuple[float, int, int, float, str]:
+    late_m, early_m = _shift_deviation_minutes(
+        check_in_dt, check_out_dt, work_date_val, sh_start, sh_end
+    )
+    elapsed_hours = max(0.0, (check_out_dt - check_in_dt).total_seconds()) / 3600.0
+    actual_h = round(min(elapsed_hours, MAX_SESSION_HOURS), 2)
+    ot_h = (
+        round(max(0.0, actual_h - float(sh_work_hours)), 2)
+        if sh_work_hours is not None and float(sh_work_hours) > 0
+        else 0.0
+    )
+    is_late = int(late_m or 0) > tolerance_minutes
+    tech_status = (
+        "LATE_AND_EARLY"
+        if is_late and early_m > 0
+        else "LATE"
+        if is_late
+        else "EARLY"
+        if early_m > 0
+        else "OVERTIME"
+        if ot_h > 0
+        else "NORMAL"
+    )
+    return actual_h, int(late_m or 0), int(early_m or 0), ot_h, tech_status
 
 
 @router.get('/work-shifts')
@@ -1542,19 +1824,475 @@ async def list_work_shifts(
 ):
     """
     ATT-UI-04: Returns active work shifts with times and hours
-    for shift re-assignment selection dropdown.
+    for shift re-assignment & manual attendance supplement dropdowns.
     """
     shifts = [dict(r) for r in (await db.execute(text('''
         SELECT shift_id, shift_code, shift_name,
                to_char(start_time, 'HH24:MI') AS start_time,
                to_char(end_time, 'HH24:MI') AS end_time,
-               work_hours
+               work_hours,
+               COALESCE(break_minutes, 0) AS break_minutes
         FROM work_shifts
         ORDER BY shift_id
     '''))).mappings().all()]
     for s in shifts:
         s["work_hours"] = float(s["work_hours"]) if s.get("work_hours") is not None else 0.0
-    return {"shifts": shifts}
+    return {
+        "shifts": shifts,
+        "verification_sources": [
+            {"code": code, "label": label}
+            for code, label in VERIFICATION_SOURCE_LABELS.items()
+        ],
+    }
+
+
+@router.get('/employee-day-context')
+async def get_employee_day_context(
+    employee_id: int = Query(...),
+    work_date: date = Query(...),
+    user=Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Tra cứu lịch phân ca, phiên hiện có, đơn nghỉ phép và trạng thái khóa kỳ lương của 1 ngày."""
+    user_roles = user.get("roles") or []
+    if not any(r in user_roles for r in ("HR_MANAGER", "DIRECTOR", "ADMIN", "STORE_MANAGER")):
+        raise HTTPException(403, "Bạn không có quyền tra cứu dữ liệu này.")
+
+    emp = (
+        await db.execute(
+            text(
+                """
+                SELECT e.employee_id, e.employee_code, e.full_name, e.store_id,
+                       s.store_name, e.join_date, e.resignation_date, e.employment_status
+                FROM employees e
+                LEFT JOIN stores s ON s.store_id = e.store_id
+                WHERE e.employee_id = :eid
+                """
+            ),
+            {"eid": employee_id},
+        )
+    ).mappings().one_or_none()
+    if not emp:
+        raise HTTPException(404, "Không tìm thấy nhân viên.")
+
+    schedules = [
+        dict(r)
+        for r in (
+            await db.execute(
+                text(
+                    """
+                    SELECT ws.schedule_id, ws.shift_id, sh.shift_name,
+                           to_char(sh.start_time, 'HH24:MI') AS start_time,
+                           to_char(sh.end_time, 'HH24:MI') AS end_time,
+                           sh.work_hours, COALESCE(sh.break_minutes, 0) AS break_minutes,
+                           ws.store_id, s.store_name
+                    FROM work_schedules ws
+                    JOIN work_shifts sh ON sh.shift_id = ws.shift_id
+                    LEFT JOIN stores s ON s.store_id = ws.store_id
+                    WHERE ws.employee_id = :eid
+                      AND ws.work_date = :d
+                      AND ws.cancelled_at IS NULL
+                    ORDER BY sh.start_time, ws.schedule_id
+                    """
+                ),
+                {"eid": employee_id, "d": work_date},
+            )
+        ).mappings().all()
+    ]
+    for sc in schedules:
+        sc["work_hours"] = float(sc["work_hours"]) if sc.get("work_hours") is not None else 0.0
+
+    existing_sessions = [
+        dict(r)
+        for r in (
+            await db.execute(
+                text(
+                    """
+                    SELECT a.attendance_id, a.shift_id, sh.shift_name,
+                           a.check_in_time, a.check_out_time, a.status,
+                           COALESCE(a.attendance_context->'hr_review'->>'review_decision', 'PENDING') AS review_decision
+                    FROM attendances a
+                    LEFT JOIN work_shifts sh ON sh.shift_id = a.shift_id
+                    WHERE a.employee_id = :eid AND a.work_date = :d
+                    ORDER BY a.check_in_time NULLS LAST, a.attendance_id
+                    """
+                ),
+                {"eid": employee_id, "d": work_date},
+            )
+        ).mappings().all()
+    ]
+
+    approved_leaves = [
+        dict(r)
+        for r in (
+            await db.execute(
+                text(
+                    """
+                    SELECT lr.request_id, lt.type_name, lr.start_date, lr.end_date, lr.reason
+                    FROM leave_requests lr
+                    LEFT JOIN leave_types lt ON lt.leave_type_id = lr.leave_type_id
+                    WHERE lr.employee_id = :eid
+                      AND lr.status = 'HR_APPROVED'
+                      AND :d BETWEEN lr.start_date AND lr.end_date
+                    """
+                ),
+                {"eid": employee_id, "d": work_date},
+            )
+        ).mappings().all()
+    ]
+
+    period_str = work_date.strftime("%Y-%m")
+    period_locked = bool(
+        (
+            await db.execute(
+                text(
+                    """
+                    SELECT 1 FROM payrolls
+                    WHERE salary_period = :period
+                      AND payment_status IN ('CONFIRMED', 'PAID')
+                    LIMIT 1
+                    """
+                ),
+                {"period": period_str},
+            )
+        ).scalar_one_or_none()
+    )
+
+    stores = [
+        dict(r)
+        for r in (
+            await db.execute(
+                text(
+                    """
+                    SELECT store_id, store_name
+                    FROM stores
+                    WHERE COALESCE(is_active, TRUE) = TRUE
+                    ORDER BY store_name, store_id
+                    """
+                )
+            )
+        ).mappings().all()
+    ]
+
+    return {
+        "employee": dict(emp),
+        "work_date": str(work_date),
+        "schedules": schedules,
+        "existing_sessions": existing_sessions,
+        "approved_leaves": approved_leaves,
+        "period_locked": period_locked,
+        "stores": stores,
+        "verification_sources": [
+            {"code": code, "label": label}
+            for code, label in VERIFICATION_SOURCE_LABELS.items()
+        ],
+    }
+
+
+@router.post('/attendance-sessions/manual', status_code=201)
+async def create_manual_attendance_session(
+    body: ManualAttendanceCreateRequest,
+    user=Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    HR / Giám đốc bổ sung phiên chấm công mới khi nhân viên quên check-in (hoặc quên cả vào & ra),
+    có kiểm soát nghiệp vụ nghiêm ngặt và lưu vết kiểm toán đầy đủ.
+    """
+    user_roles = user.get("roles") or []
+    if not any(r in user_roles for r in ("HR_MANAGER", "DIRECTOR")):
+        raise HTTPException(403, "Bạn không có quyền bổ sung phiên chấm công.")
+
+    reason = (body.reason or "").strip()
+    if len(reason) < 5:
+        raise HTTPException(400, "Lý do bổ sung phải có ít nhất 5 ký tự.")
+
+    ver_source = (body.verification_source or "").strip().upper()
+    if ver_source not in VERIFICATION_SOURCE_LABELS:
+        raise HTTPException(
+            400,
+            f"Nguồn xác nhận không hợp lệ. Phải thuộc: {', '.join(VERIFICATION_SOURCE_LABELS.keys())}",
+        )
+    evidence_ref = (body.evidence_ref or "").strip() or None
+
+    today_vn = local_now().date()
+    if body.work_date > today_vn:
+        raise HTTPException(409, "Không thể bổ sung chấm công cho ngày trong tương lai.")
+
+    emp = (
+        await db.execute(
+            text(
+                """
+                SELECT employee_id, employee_code, full_name, store_id,
+                       join_date, resignation_date, employment_status
+                FROM employees
+                WHERE employee_id = :eid
+                FOR UPDATE
+                """
+            ),
+            {"eid": body.employee_id},
+        )
+    ).mappings().one_or_none()
+    if not emp:
+        raise HTTPException(404, "Không tìm thấy nhân viên.")
+
+    if emp["join_date"] and body.work_date < emp["join_date"]:
+        raise HTTPException(409, "Ngày làm việc trước ngày nhận việc của nhân viên.")
+    if emp["resignation_date"] and body.work_date > emp["resignation_date"]:
+        raise HTTPException(409, "Ngày làm việc sau ngày thôi việc của nhân viên.")
+
+    await _ensure_period_editable_and_flag_draft_payroll(db, body.employee_id, body.work_date)
+
+    # Kiểm tra trùng ngày nghỉ phép đã duyệt
+    leave_conflict = (
+        await db.execute(
+            text(
+                """
+                SELECT lr.request_id, lt.type_name
+                FROM leave_requests lr
+                LEFT JOIN leave_types lt ON lt.leave_type_id = lr.leave_type_id
+                WHERE lr.employee_id = :eid
+                  AND lr.status = 'HR_APPROVED'
+                  AND :d BETWEEN lr.start_date AND lr.end_date
+                LIMIT 1
+                """
+            ),
+            {"eid": body.employee_id, "d": body.work_date},
+        )
+    ).mappings().first()
+    if leave_conflict:
+        raise HTTPException(
+            409,
+            f"Ngày {body.work_date} nhân viên đang có đơn nghỉ phép đã duyệt (#{leave_conflict['request_id']} - {leave_conflict['type_name'] or 'Nghỉ phép'}). Vui lòng điều chỉnh đơn nghỉ phép trước khi bổ sung công.",
+        )
+
+    shift = (
+        await db.execute(
+            text(
+                """
+                SELECT shift_id, shift_code, shift_name, start_time, end_time,
+                       work_hours, COALESCE(break_minutes, 0) AS break_minutes
+                FROM work_shifts
+                WHERE shift_id = :sid
+                """
+            ),
+            {"sid": body.shift_id},
+        )
+    ).mappings().one_or_none()
+    if not shift:
+        raise HTTPException(404, "Không tìm thấy ca làm việc.")
+
+    # Đối chiếu lịch phân ca liên quan trong ngày
+    schedule = (
+        await db.execute(
+            text(
+                """
+                SELECT schedule_id, shift_id, store_id,
+                       starts_at::text AS starts_at, ends_at::text AS ends_at,
+                       COUNT(*) OVER () AS candidate_count
+                FROM work_schedules
+                WHERE employee_id = :eid
+                  AND work_date = :d
+                  AND cancelled_at IS NULL
+                ORDER BY (shift_id = :sid) DESC, schedule_id
+                LIMIT 1
+                """
+            ),
+            {"eid": body.employee_id, "d": body.work_date, "sid": body.shift_id},
+        )
+    ).mappings().first()
+
+    resolved_store_id = body.store_id or (schedule["store_id"] if schedule else None) or emp["store_id"]
+    if not resolved_store_id:
+        raise HTTPException(400, "Vui lòng chọn cửa hàng làm việc.")
+
+    store_row = (
+        await db.execute(
+            text("SELECT store_id, store_name, is_active FROM stores WHERE store_id = :stid"),
+            {"stid": resolved_store_id},
+        )
+    ).mappings().one_or_none()
+    if not store_row:
+        raise HTTPException(404, "Không tìm thấy cửa hàng.")
+
+    in_dt, out_dt = _validate_and_resolve_in_out_datetimes(
+        body.work_date, body.check_in_time, body.check_out_time
+    )
+    await _check_no_session_overlap(db, body.employee_id, body.work_date, in_dt, out_dt)
+
+    tolerance_minutes, _ = await get_late_policy_settings(db)
+    actual_h, late_m, early_m, ot_h, tech_status = _compute_technical_session_fields(
+        in_dt,
+        out_dt,
+        body.work_date,
+        shift["start_time"],
+        shift["end_time"],
+        float(shift["work_hours"]) if shift.get("work_hours") is not None else None,
+        tolerance_minutes,
+    )
+
+    schedule_status = (
+        "UNSCHEDULED"
+        if not schedule
+        else "MATCHED"
+        if schedule["shift_id"] == shift["shift_id"] and schedule["store_id"] == resolved_store_id
+        else "SHIFT_MISMATCH"
+    )
+
+    reviewer_id = user.get("user_id") or user.get("sub")
+    reviewer_name = user.get("full_name") or user.get("username") or "HR Manager"
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    hr_review = {
+        "review_status": "RESOLVED",
+        "review_decision": "MANUAL_SUPPLEMENT",
+        "reason": reason,
+        "verification_source": ver_source,
+        "verification_source_label": VERIFICATION_SOURCE_LABELS[ver_source],
+        "evidence_ref": evidence_ref,
+        "reviewed_by_id": reviewer_id,
+        "reviewed_by_name": reviewer_name,
+        "reviewed_at": now_iso,
+        "created_by_id": reviewer_id,
+        "created_by_name": reviewer_name,
+        "created_at": now_iso,
+        "old_shift_id": None,
+        "new_shift_id": shift["shift_id"],
+        "adjusted_check_in_time": in_dt.isoformat(),
+        "adjusted_check_out_time": out_dt.isoformat(),
+        "version": 1,
+    }
+    audit_entry = {
+        "version": 1,
+        "action": "ATTENDANCE_MANUAL_SUPPLEMENT",
+        "decision": "MANUAL_SUPPLEMENT",
+        "reason": reason,
+        "verification_source": ver_source,
+        "verification_source_label": VERIFICATION_SOURCE_LABELS[ver_source],
+        "evidence_ref": evidence_ref,
+        "adjusted_check_in_time": in_dt.isoformat(),
+        "adjusted_check_out_time": out_dt.isoformat(),
+        "user_id": reviewer_id,
+        "user_name": reviewer_name,
+        "timestamp": now_iso,
+        "old_shift_id": None,
+        "new_shift_id": shift["shift_id"],
+    }
+    context = {
+        "version": 1,
+        "manual_entry": True,
+        "schedule_status": schedule_status,
+        "planned": dict(schedule) if schedule else None,
+        "actual": {
+            "shift_id": shift["shift_id"],
+            "shift_name": shift["shift_name"],
+            "start_time": shift["start_time"].isoformat(),
+            "end_time": shift["end_time"].isoformat(),
+            "work_hours": float(shift["work_hours"]),
+            "break_minutes": int(shift["break_minutes"] or 0),
+        },
+        "hr_review": hr_review,
+        "audit_history": [audit_entry],
+    }
+
+    note_parts = [
+        f"[HR bổ sung công - {VERIFICATION_SOURCE_LABELS[ver_source]}]",
+        f"Căn cứ: {evidence_ref}" if evidence_ref else None,
+        reason,
+    ]
+    notes_str = " | ".join(filter(None, note_parts))
+
+    new_aid = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO attendances (
+                    employee_id, store_id, shift_id, work_date,
+                    check_in_time, check_out_time,
+                    late_minutes, early_minutes, actual_work_hours, overtime_hours,
+                    status, notes, attendance_context
+                ) VALUES (
+                    :emp, :store, :shift, :wdate,
+                    :cin, :cout,
+                    :late_m, :early_m, :actual_h, :ot_h,
+                    :st, :notes, CAST(:ctx AS jsonb)
+                ) RETURNING attendance_id
+                """
+            ),
+            {
+                "emp": body.employee_id,
+                "store": resolved_store_id,
+                "shift": shift["shift_id"],
+                "wdate": body.work_date,
+                "cin": in_dt,
+                "cout": out_dt,
+                "late_m": late_m,
+                "early_m": early_m,
+                "actual_h": actual_h,
+                "ot_h": ot_h,
+                "st": tech_status,
+                "notes": notes_str,
+                "ctx": json.dumps(context),
+            },
+        )
+    ).scalar_one()
+
+    await db.execute(
+        text(
+            """
+            INSERT INTO audit_logs (user_id, action, entity_name, entity_id, old_values, new_values, created_at, ip_address)
+            VALUES (:user_id, 'ATTENDANCE_MANUAL_SUPPLEMENT', 'attendances', :entity_id, NULL, CAST(:new_vals AS jsonb), NOW(), :client_ip)
+            """
+        ).bindparams(client_ip=client_ip_var.get()),
+        {
+            "user_id": reviewer_id if isinstance(reviewer_id, int) else None,
+            "entity_id": str(new_aid),
+            "new_vals": json.dumps(
+                {
+                    "attendance_id": new_aid,
+                    "employee_id": body.employee_id,
+                    "store_id": resolved_store_id,
+                    "shift_id": shift["shift_id"],
+                    "work_date": str(body.work_date),
+                    "check_in_time": in_dt.isoformat(),
+                    "check_out_time": out_dt.isoformat(),
+                    "actual_work_hours": actual_h,
+                    "hr_review": hr_review,
+                },
+                default=str,
+            ),
+        },
+    )
+
+    await db.commit()
+
+    created_row = (
+        await db.execute(
+            text(
+                """
+                SELECT a.attendance_id, a.employee_id, a.store_id, a.shift_id, a.work_date,
+                       a.check_in_time, a.check_out_time, a.actual_work_hours, a.late_minutes,
+                       a.early_minutes, a.overtime_hours, a.status, a.notes, a.attendance_context,
+                       COALESCE(a.attendance_context->>'schedule_status','LEGACY_UNKNOWN') AS schedule_status,
+                       sh.shift_name, sh.start_time AS scheduled_start, sh.end_time AS scheduled_end, sh.work_hours AS scheduled_hours,
+                       sh.break_minutes AS break_minutes,
+                       s.store_name AS attendance_store_name
+                FROM attendances a
+                LEFT JOIN work_shifts sh USING(shift_id)
+                LEFT JOIN stores s ON a.store_id=s.store_id
+                WHERE a.attendance_id = :aid
+                """
+            ),
+            {"aid": new_aid},
+        )
+    ).mappings().one()
+    created_dict = enrich_session_record(dict(created_row), tolerance_minutes)
+
+    return {
+        "success": True,
+        "message": f"Đã bổ sung phiên chấm công #{new_aid} thành công.",
+        "created_session": created_dict,
+    }
 
 
 @router.post('/attendance-sessions/{session_id}/resolve')
@@ -1570,7 +2308,15 @@ async def resolve_attendance_session(
     DB audit_logs and session audit trail preservation.
     """
     decision = body.decision.strip().upper()
-    valid_decisions = ('CONFIRMED_RAW_WORK', 'CONFIRMED_LATE', 'SHIFT_REASSIGNED', 'EXCLUDED_INVALID', 'NEEDS_MORE_INFO')
+    valid_decisions = (
+        'CONFIRMED_RAW_WORK',
+        'CLOSED_AT_SHIFT_END',
+        'TIME_ADJUSTED',
+        'CONFIRMED_LATE',
+        'SHIFT_REASSIGNED',
+        'EXCLUDED_INVALID',
+        'NEEDS_MORE_INFO',
+    )
     if decision not in valid_decisions:
         raise HTTPException(400, f"Quyết định không hợp lệ. Phải là một trong: {', '.join(valid_decisions)}")
 
@@ -1594,6 +2340,7 @@ async def resolve_attendance_session(
                a.early_minutes, a.overtime_hours, a.status, a.notes, a.attendance_context,
                COALESCE(a.attendance_context->>'schedule_status','LEGACY_UNKNOWN') AS schedule_status,
                sh.shift_name, sh.start_time AS scheduled_start, sh.end_time AS scheduled_end, sh.work_hours AS scheduled_hours,
+               sh.break_minutes AS break_minutes,
                s.store_name AS attendance_store_name
         FROM attendances a
         LEFT JOIN work_shifts sh USING(shift_id)
@@ -1631,18 +2378,239 @@ async def resolve_attendance_session(
     if body.version is not None and body.version != current_version:
         raise HTTPException(409, "Phiên chấm công đã được cập nhật bởi một người dùng khác. Vui lòng tải lại trang.")
 
+    tolerance_minutes, _ = await get_late_policy_settings(db)
+
     old_values = {
         "shift_id": session_dict["shift_id"],
+        "check_in_time": session_dict.get("check_in_time"),
+        "check_out_time": session_dict.get("check_out_time"),
         "late_minutes": session_dict["late_minutes"],
         "early_minutes": session_dict["early_minutes"],
         "actual_work_hours": float(session_dict["actual_work_hours"] or 0),
+        "overtime_hours": float(session_dict.get("overtime_hours") or 0),
         "status": session_dict["status"],
         "hr_review": current_hr_review
     }
 
+    if session_dict.get("work_date") and decision in (
+        "CLOSED_AT_SHIFT_END",
+        "TIME_ADJUSTED",
+        "SHIFT_REASSIGNED",
+        "EXCLUDED_INVALID",
+        "CONFIRMED_RAW_WORK",
+        "NEEDS_MORE_INFO",
+    ):
+        await _ensure_period_editable_and_flag_draft_payroll(
+            db, int(session_dict["employee_id"]), session_dict["work_date"]
+        )
+
     new_shift_id = session_dict["shift_id"]
     new_late_minutes = session_dict["late_minutes"]
     new_early_minutes = session_dict["early_minutes"]
+    closed_check_out_iso: str | None = None
+    adjusted_check_in_iso: str | None = None
+    adjusted_check_out_iso: str | None = None
+    ver_source_clean: str | None = None
+    evidence_ref_clean: str | None = (body.evidence_ref or "").strip() or None
+
+    if body.verification_source:
+        cand_src = body.verification_source.strip().upper()
+        if cand_src not in VERIFICATION_SOURCE_LABELS:
+            raise HTTPException(
+                400,
+                f"Nguồn xác nhận không hợp lệ. Phải thuộc: {', '.join(VERIFICATION_SOURCE_LABELS.keys())}",
+            )
+        ver_source_clean = cand_src
+
+    if decision == 'TIME_ADJUSTED':
+        if len(reason) < 5:
+            raise HTTPException(400, "Lý do điều chỉnh giờ thực tế phải có ít nhất 5 ký tự.")
+        if not ver_source_clean:
+            raise HTTPException(400, "Vui lòng chọn nguồn xác nhận / bằng chứng khi điều chỉnh giờ vào/ra thực tế.")
+        if not body.adjusted_check_out_time:
+            raise HTTPException(400, "Vui lòng nhập giờ ra thực tế cần điều chỉnh.")
+
+        w_date = session_dict.get("work_date")
+        if not w_date:
+            raise HTTPException(400, "Phiên chấm công thiếu ngày làm việc.")
+
+        raw_in_source = body.adjusted_check_in_time or session_dict.get("check_in_time")
+        if not raw_in_source:
+            raise HTTPException(400, "Vui lòng nhập giờ vào thực tế cần điều chỉnh.")
+
+        # Cho phép gán lại ca nếu HR chọn kèm new_shift_id hợp lệ, ngược lại dùng khung ca hiệu lực hiện tại
+        if body.new_shift_id and body.new_shift_id != session_dict["shift_id"]:
+            target_sh = (
+                await db.execute(
+                    text(
+                        """
+                        SELECT shift_id, shift_name, start_time, end_time, work_hours,
+                               COALESCE(break_minutes, 0) AS break_minutes
+                        FROM work_shifts WHERE shift_id = :sid
+                        """
+                    ),
+                    {"sid": body.new_shift_id},
+                )
+            ).mappings().one_or_none()
+            if not target_sh:
+                raise HTTPException(400, "Ca làm việc mới không tồn tại.")
+            new_shift_id = target_sh["shift_id"]
+            eff_start = target_sh["start_time"]
+            eff_end = target_sh["end_time"]
+            eff_hours = float(target_sh["work_hours"]) if target_sh.get("work_hours") is not None else None
+            eff_break = int(target_sh["break_minutes"] or 0)
+            eff_shift_name = target_sh["shift_name"]
+        else:
+            eff_start, eff_end, eff_hours, eff_break = _effective_shift_values(session_dict)
+            eff_shift_name = (ctx.get("actual") or {}).get("shift_name") or session_dict.get("shift_name")
+
+        if eff_start is None or eff_end is None:
+            raise HTTPException(
+                409,
+                "Không thể điều chỉnh giờ khi phiên thiếu khung ca cố định. Vui lòng chọn ca làm việc hợp lệ.",
+            )
+
+        adj_in_dt, adj_out_dt = _validate_and_resolve_in_out_datetimes(
+            w_date, raw_in_source, body.adjusted_check_out_time
+        )
+        await _check_no_session_overlap(
+            db,
+            int(session_dict["employee_id"]),
+            w_date,
+            adj_in_dt,
+            adj_out_dt,
+            exclude_attendance_id=session_id,
+        )
+
+        adj_actual_h, new_late_minutes, new_early_minutes, adj_ot_h, adj_status = _compute_technical_session_fields(
+            adj_in_dt,
+            adj_out_dt,
+            w_date,
+            eff_start,
+            eff_end,
+            eff_hours,
+            tolerance_minutes,
+        )
+        adjusted_check_in_iso = adj_in_dt.isoformat()
+        adjusted_check_out_iso = adj_out_dt.isoformat()
+
+        # Luôn đồng bộ snapshot actual theo ca hiệu lực (kể cả khi phiên từng SHIFT_REASSIGNED trước đó)
+        # để SQL fn_attendance_payable_hours và Python đọc cùng một khung ca tuyệt đối.
+        ctx["actual"] = {
+            "shift_id": new_shift_id,
+            "shift_name": eff_shift_name,
+            "start_time": eff_start.isoformat(),
+            "end_time": eff_end.isoformat(),
+            "work_hours": eff_hours,
+            "break_minutes": eff_break,
+        }
+
+        await db.execute(
+            text(
+                """
+                UPDATE attendances
+                SET shift_id = :sid,
+                    check_in_time = :cin,
+                    check_out_time = :cout,
+                    actual_work_hours = :actual_h,
+                    late_minutes = :late_m,
+                    early_minutes = :early_m,
+                    overtime_hours = :ot_h,
+                    status = :st,
+                    updated_at = NOW()
+                WHERE attendance_id = :session_id
+                """
+            ),
+            {
+                "sid": new_shift_id,
+                "cin": adj_in_dt,
+                "cout": adj_out_dt,
+                "actual_h": adj_actual_h,
+                "late_m": new_late_minutes,
+                "early_m": new_early_minutes,
+                "ot_h": adj_ot_h,
+                "st": adj_status,
+                "session_id": session_id,
+            },
+        )
+
+    if decision == 'CLOSED_AT_SHIFT_END':
+        if not session_dict.get("check_in_time"):
+            raise HTTPException(400, "Phiên chấm công chưa có thời gian check-in, không thể chốt giờ ra cuối ca.")
+
+        already_closed_at_shift_end = current_hr_review.get("review_decision") == "CLOSED_AT_SHIFT_END"
+        if session_dict.get("check_out_time") is not None and not already_closed_at_shift_end:
+            raise HTTPException(
+                400,
+                "Quyết định 'Chốt giờ ra cuối ca' chỉ áp dụng cho phiên chưa check-out (OPEN_SESSION).",
+            )
+
+        window = _shift_window(session_dict)
+        if window is None:
+            raise HTTPException(
+                409,
+                "Không thể chốt giờ ra cuối ca khi thiếu khung ca cố định. Vui lòng điều chỉnh/gán ca trước.",
+            )
+
+        shift_start_dt, shift_end_dt, eff_shift_hours, eff_break_minutes = window
+        now_vn = local_now()
+        if shift_end_dt > now_vn:
+            raise HTTPException(
+                409,
+                "Ca làm việc chưa kết thúc, không thể chốt giờ ra cuối ca ở tương lai.",
+            )
+
+        local_in = _as_vietnam_datetime(session_dict["check_in_time"])
+        if local_in >= shift_end_dt:
+            raise HTTPException(
+                409,
+                "Giờ check-in diễn ra sau giờ kết thúc ca, không thể chốt giờ ra bằng cuối ca. Vui lòng chọn Loại trừ phiên hoặc Điều chỉnh ca.",
+            )
+
+        elapsed_hours = max(0.0, (shift_end_dt - local_in).total_seconds()) / 3600.0
+        resolved_actual_hours = round(min(elapsed_hours, MAX_SESSION_HOURS), 2)
+        if new_late_minutes is None:
+            new_late_minutes = max(0, ceil((local_in - shift_start_dt).total_seconds() / 60))
+        new_early_minutes = 0
+        resolved_status = "LATE" if int(new_late_minutes or 0) > tolerance_minutes else "NORMAL"
+        closed_check_out_iso = shift_end_dt.isoformat()
+
+        # Nếu phiên trước đó đã được HR đổi ca (SHIFT_REASSIGNED), đồng bộ snapshot actual
+        # để SQL fn_attendance_payable_hours và Python đọc cùng một khung ca.
+        if (
+            current_hr_review.get("review_decision") == "SHIFT_REASSIGNED"
+            or (
+                current_hr_review.get("old_shift_id") is not None
+                and current_hr_review.get("new_shift_id") is not None
+                and current_hr_review.get("old_shift_id") != current_hr_review.get("new_shift_id")
+            )
+        ):
+            ctx["actual"] = {
+                "shift_id": session_dict["shift_id"],
+                "shift_name": session_dict.get("shift_name"),
+                "start_time": shift_start_dt.timetz().replace(tzinfo=None).isoformat(),
+                "end_time": shift_end_dt.timetz().replace(tzinfo=None).isoformat(),
+                "work_hours": float(eff_shift_hours) if eff_shift_hours is not None else None,
+                "break_minutes": int(eff_break_minutes or 0),
+            }
+
+        await db.execute(text('''
+            UPDATE attendances
+            SET check_out_time = :cout,
+                actual_work_hours = :actual_h,
+                late_minutes = :late_m,
+                early_minutes = 0,
+                overtime_hours = 0,
+                status = :st,
+                updated_at = NOW()
+            WHERE attendance_id = :session_id
+        '''), {
+            "cout": shift_end_dt,
+            "actual_h": resolved_actual_hours,
+            "late_m": int(new_late_minutes or 0),
+            "st": resolved_status,
+            "session_id": session_id,
+        })
 
     if decision == 'SHIFT_REASSIGNED':
         # Validate new shift exists
@@ -1718,6 +2686,30 @@ async def resolve_attendance_session(
         # Lưu giờ được tính (chỉ phần trong khung ca) vào attendance_context.hr_review;
         # sp_generate_monthly_payroll đọc đúng số này nên bảng lương khớp bảng công.
         new_hr_review.update(raw_work_credit(session_dict))
+    elif decision == 'CLOSED_AT_SHIFT_END' and closed_check_out_iso:
+        new_hr_review["closed_check_out_time"] = closed_check_out_iso
+    elif decision == 'TIME_ADJUSTED':
+        # Bảo toàn mốc máy chấm gốc ban đầu qua nhiều lần chỉnh sửa
+        orig_in = current_hr_review.get("original_check_in_time")
+        if orig_in is None and session_dict.get("check_in_time") is not None:
+            orig_in = _as_vietnam_datetime(session_dict["check_in_time"]).isoformat()
+        orig_out = current_hr_review.get("original_check_out_time")
+        if "original_check_out_time" not in current_hr_review:
+            orig_out = (
+                _as_vietnam_datetime(session_dict["check_out_time"]).isoformat()
+                if session_dict.get("check_out_time") is not None
+                else None
+            )
+        new_hr_review["original_check_in_time"] = orig_in
+        new_hr_review["original_check_out_time"] = orig_out
+        new_hr_review["adjusted_check_in_time"] = adjusted_check_in_iso
+        new_hr_review["adjusted_check_out_time"] = adjusted_check_out_iso
+
+    if ver_source_clean:
+        new_hr_review["verification_source"] = ver_source_clean
+        new_hr_review["verification_source_label"] = VERIFICATION_SOURCE_LABELS[ver_source_clean]
+    if evidence_ref_clean:
+        new_hr_review["evidence_ref"] = evidence_ref_clean
 
     audit_entry = {
         "version": new_version,
@@ -1730,6 +2722,26 @@ async def resolve_attendance_session(
         "old_shift_id": session_dict["shift_id"],
         "new_shift_id": new_shift_id
     }
+    if closed_check_out_iso:
+        audit_entry["closed_check_out_time"] = closed_check_out_iso
+    if adjusted_check_in_iso or adjusted_check_out_iso:
+        audit_entry["previous_check_in_time"] = (
+            _as_vietnam_datetime(session_dict["check_in_time"]).isoformat()
+            if session_dict.get("check_in_time")
+            else None
+        )
+        audit_entry["previous_check_out_time"] = (
+            _as_vietnam_datetime(session_dict["check_out_time"]).isoformat()
+            if session_dict.get("check_out_time")
+            else None
+        )
+        audit_entry["adjusted_check_in_time"] = adjusted_check_in_iso
+        audit_entry["adjusted_check_out_time"] = adjusted_check_out_iso
+    if ver_source_clean:
+        audit_entry["verification_source"] = ver_source_clean
+        audit_entry["verification_source_label"] = VERIFICATION_SOURCE_LABELS[ver_source_clean]
+    if evidence_ref_clean:
+        audit_entry["evidence_ref"] = evidence_ref_clean
 
     audit_history = ctx.get("audit_history") or []
     audit_history.append(audit_entry)
