@@ -46,12 +46,18 @@ class ResignationService:
     ) -> Dict[str, Any]:
         """
         Validate nghiệp vụ trước khi tạo đơn thôi việc:
-        1. Nhân viên tồn tại và chưa thôi việc/chấm dứt
-        2. Hợp đồng tồn tại, thuộc về nhân viên này và đang ACTIVE
-        3. Không có đơn thôi việc nào đang ở trạng thái PENDING
-        4. Ngày nghỉ dự kiến >= Ngày nộp đơn
+        1. Ngày nghỉ dự kiến >= Ngày nộp đơn
+        2. Nhân viên tồn tại và chưa thôi việc/chấm dứt
+        3. Hợp đồng tồn tại, thuộc về nhân viên này và đang ACTIVE
+        4. Không có đơn thôi việc nào đang ở trạng thái PENDING
         """
-        # 1. Kiểm tra nhân viên
+        if requested_last_working_date < submitted_date:
+            raise HTTPException(
+                status_code=400,
+                detail="Ngày dự kiến nghỉ việc không được trước ngày nộp đơn"
+            )
+
+        # 2. Kiểm tra nhân viên
         emp_query = text("""
             SELECT employee_id, employee_code, full_name, employment_status, store_id, department_id, position_id
             FROM employees
@@ -68,7 +74,7 @@ class ResignationService:
                 detail=f"Nhân viên {emp['full_name']} ({emp['employee_code']}) đã thôi việc/chấm dứt ({emp['employment_status']}), không thể tạo đơn thôi việc"
             )
 
-        # 2. Kiểm tra hợp đồng
+        # 3. Kiểm tra hợp đồng
         contract_query = text("""
             SELECT contract_id, contract_number, employee_id, status, start_date, end_date
             FROM contracts
@@ -91,7 +97,7 @@ class ResignationService:
                 detail=f"Chỉ có thể tạo đơn thôi việc cho hợp đồng đang ACTIVE. Hợp đồng {contract['contract_number']} đang ở trạng thái {contract['status']}"
             )
 
-        # 3. Kiểm tra đơn PENDING
+        # 4. Kiểm tra đơn PENDING
         pending_query = text("""
             SELECT resignation_id, submitted_date 
             FROM resignation_requests 
@@ -103,13 +109,6 @@ class ResignationService:
             raise HTTPException(
                 status_code=400,
                 detail=f"Nhân viên {emp['full_name']} đang có đơn thôi việc chờ duyệt (Mã đơn: #{pending['resignation_id']})"
-            )
-
-        # 4. Kiểm tra ngày
-        if requested_last_working_date < submitted_date:
-            raise HTTPException(
-                status_code=400,
-                detail="Ngày dự kiến nghỉ việc không được trước ngày nộp đơn"
             )
 
         return {"employee": dict(emp), "contract": dict(contract)}

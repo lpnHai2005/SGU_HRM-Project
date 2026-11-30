@@ -37,6 +37,7 @@ interface DatePickerProps {
   disabled?: boolean
   required?: boolean
   error?: string
+  rangeError?: string
   min?: string
   max?: string
   precision?: Precision
@@ -47,7 +48,7 @@ interface DatePickerProps {
 }
 
 export function DatePicker({
-  value, onChange, label, disabled = false, required, error, min, max, precision = 'day', editable = false,
+  value, onChange, label, disabled = false, required, error, rangeError, min, max, precision = 'day', editable = false,
   hideLabel, className, inputClassName,
 }: DatePickerProps) {
   const pickerRef = useRef<HTMLDivElement>(null)
@@ -62,19 +63,28 @@ export function DatePicker({
   const [position, setPosition] = useState({ top: 0, left: 0 })
   const [draft, setDraft] = useState<{ text: string; value: string } | null>(null)
 
-  const displayValue = draft?.value === value ? draft.text : value.split('-').reverse().join('/')
+  const activeDraft = draft?.value === value ? draft : null
+  const displayValue = activeDraft?.text ?? value.split('-').reverse().join('/')
   const today = localDate(new Date()).slice(0, precision === 'month' ? 7 : 10)
   const year = visibleMonth.getFullYear()
   const month = visibleMonth.getMonth()
   const firstYear = Math.floor((year - 1) / 12) * 12 + 1
   const lastYear = Math.min(9999, firstYear + 11)
   const isOutsideRange = (first: string, last = first) => Boolean((min && last < min) || (max && first > max))
+  const parsed = parseInput(displayValue, precision)
+  const outsideRange = Boolean(parsed && isOutsideRange(parsed))
+  const rangeMessage = outsideRange ? rangeError : undefined
+  const fieldError = error || rangeMessage
 
   useLayoutEffect(() => {
-    const parsed = parseInput(displayValue, precision)
-    const invalid = displayValue && (!parsed || (min && parsed < min) || (max && parsed > max))
-    inputRef.current?.setCustomValidity(invalid ? (precision === 'month' ? 'Vui lòng nhập tháng hợp lệ.' : 'Vui lòng nhập ngày hợp lệ.') : '')
-  }, [displayValue, precision, min, max])
+    const invalid = displayValue && (!parsed || outsideRange)
+    const invalidInputMessage = precision === 'month' ? 'Vui lòng nhập tháng hợp lệ.' : 'Vui lòng nhập ngày hợp lệ.'
+    inputRef.current?.setCustomValidity(invalid ? rangeMessage || invalidInputMessage : '')
+    if (activeDraft && parsed && !invalid) {
+      setDraft(null)
+      onChange(parsed)
+    }
+  }, [activeDraft, displayValue, onChange, outsideRange, parsed, precision, rangeMessage])
 
   useLayoutEffect(() => {
     if (!open || disabled) return
@@ -172,8 +182,8 @@ export function DatePicker({
           aria-haspopup="dialog"
           aria-expanded={open && !disabled}
           aria-controls={open && !disabled ? `${inputId}-calendar` : undefined}
-          aria-invalid={error ? true : undefined}
-          aria-describedby={error ? `${inputId}-error` : undefined}
+          aria-invalid={fieldError ? true : undefined}
+          aria-describedby={fieldError ? `${inputId}-error` : undefined}
           onClick={() => openCalendar(false)}
           onChange={event => {
             const text = event.target.value
@@ -290,7 +300,7 @@ export function DatePicker({
         </div>,
         document.body,
       )}
-      {error && <small id={`${inputId}-error`} className="work-date-error" role="alert">{error}</small>}
+      {fieldError && <small id={`${inputId}-error`} className="work-date-error" role="alert">{fieldError}</small>}
     </div>
   )
 }

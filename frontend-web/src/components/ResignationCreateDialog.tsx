@@ -14,6 +14,8 @@ import { Icons } from './common/Icons'
 import { EmployeeSearchSelect } from './common/EmployeeSearchSelect'
 import { toast } from 'sonner'
 
+const DATE_RANGE_ERROR = 'Ngày dự kiến nghỉ việc không được trước ngày nộp đơn'
+
 export interface ResignationCreateDialogProps {
   open: boolean
   employees: any[]
@@ -46,6 +48,8 @@ export function ResignationCreateDialog({
   const [uploadedUrl, setUploadedUrl] = useState<string>('')
   const [uploadingFile, setUploadingFile] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+  const datesComplete = Boolean(submittedDate && requestedLastWorkingDate)
+  const invalidDateRange = datesComplete && requestedLastWorkingDate < submittedDate
 
   // Reset when dialog opens
   useEffect(() => {
@@ -117,8 +121,8 @@ export function ResignationCreateDialog({
       return
     }
 
-    if (new Date(requestedLastWorkingDate) < new Date(submittedDate)) {
-      toast.error('Ngày dự kiến nghỉ không được trước ngày nộp đơn')
+    if (!datesComplete || invalidDateRange) {
+      toast.error(invalidDateRange ? DATE_RANGE_ERROR : 'Vui lòng nhập đầy đủ ngày nộp đơn và ngày dự kiến nghỉ việc')
       return
     }
 
@@ -288,15 +292,16 @@ export function ResignationCreateDialog({
               <div className="form-group">
                 <DatePicker editable label="Ngày nộp đơn"
                   value={submittedDate}
-                  onChange={value => setSubmittedDate(value)}
+                  onChange={setSubmittedDate}
                   required
                 />
               </div>
               <div className="form-group">
                 <DatePicker editable label="Ngày dự kiến nghỉ việc"
                   value={requestedLastWorkingDate}
-                  onChange={value => setRequestedLastWorkingDate(value)}
+                  onChange={setRequestedLastWorkingDate}
                   min={submittedDate}
+                  rangeError={DATE_RANGE_ERROR}
                   required
                 />
               </div>
@@ -439,7 +444,7 @@ export function ResignationCreateDialog({
             <button
               type="submit"
               className="btn btn-primary"
-              disabled={submitting || !employeeId || !contractId || reason.trim().length < 5}
+              disabled={submitting || !employeeId || !contractId || !datesComplete || invalidDateRange || reason.trim().length < 5}
               style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
             >
               {Icons.check}
