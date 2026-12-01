@@ -856,43 +856,31 @@ async def get_annual_salary(
     if not emp_info:
         raise HTTPException(status_code=404, detail="Không tìm thấy thông tin nhân viên")
 
-    # Lấy danh sách phiếu lương từng tháng trong năm
+    # Lấy danh sách phiếu lương từng tháng trong năm (chỉ tính kỳ đã chốt/chi trả cho mọi vai trò)
     monthly_res = await db.execute(text("""
-        SELECT payroll_id, employee_id, salary_period,
-               standard_working_days, actual_working_days, paid_leave_days,
-               COALESCE(holiday_paid_days, 0) AS holiday_paid_days, unpaid_leave_days,
-               contract_salary,
-               COALESCE(total_earnings, gross_income) AS total_earnings,
-               COALESCE(total_allowances, 0) AS total_allowances,
-               COALESCE(total_bonuses, 0) AS total_bonuses,
-               COALESCE(total_insurance, 0) AS total_insurance,
-               COALESCE(total_deductions, 0) AS total_deductions,
-               gross_income, net_salary, payment_status, payment_date
-        FROM payrolls
-        WHERE employee_id = :eid AND salary_period LIKE :year_prefix
-          AND payment_status IN ('CONFIRMED','PAID')
-        ORDER BY salary_period ASC
+        SELECT p.payroll_id, p.employee_id, p.salary_period,
+               p.standard_working_days, p.actual_working_days, p.paid_leave_days,
+               COALESCE(p.holiday_paid_days, 0) AS holiday_paid_days, p.unpaid_leave_days,
+               p.contract_salary,
+               COALESCE(p.total_earnings, p.gross_income) AS total_earnings,
+               COALESCE(p.total_allowances, 0) AS total_allowances,
+               COALESCE(p.total_bonuses, 0) AS total_bonuses,
+               COALESCE(p.total_insurance, 0) AS total_insurance,
+               COALESCE(p.total_deductions, 0) AS total_deductions,
+               p.gross_income, p.net_salary, p.payment_status, p.payment_date,
+               COALESCE(adj.addition_amount, 0) AS manual_addition,
+               COALESCE(adj.deduction_amount, 0) AS manual_deduction,
+               adj.reason AS adjustment_reason
+        FROM payrolls p
+        LEFT JOIN payroll_manual_adjustments adj USING(payroll_id)
+        WHERE p.employee_id = :eid AND p.salary_period LIKE :year_prefix
+          AND p.payment_status IN ('CONFIRMED','PAID')
+        ORDER BY p.salary_period ASC
     """), {"eid": employee_id, "year_prefix": f"{year}-%"})
     monthly_rows = monthly_res.mappings().all()
     monthly_list = await attach_payroll_details_batch(db, monthly_rows)
 
-    # Lấy dữ liệu tổng hợp năm từ View
-    row = None
-    try:
-        res = await db.execute(text("""
-            SELECT * FROM v_annual_salary_summary
-            WHERE employee_id = :eid AND salary_year = :year
-        """), {"eid": employee_id, "year": year})
-        row = res.mappings().first()
-    except Exception as e:
-        logger.warning(f"Không thể đọc view v_annual_salary_summary: {e}")
-        await db.rollback()
-        row = None
-
-    if not set(roles) & {'HR_MANAGER', 'DIRECTOR'}:
-        row = None  # The legacy view includes drafts; self-service uses released rows only.
-
-    if not row and not monthly_list:
+    if not monthly_list:
         return {
             "message": "Chưa có dữ liệu bảng lương trong năm này",
             "employee_id": employee_id,
@@ -901,32 +889,29 @@ async def get_annual_salary(
             "monthly_records": []
         }
 
-    # Nếu View có dữ liệu thì lấy, nếu không tính tổng trực tiếp từ monthly_list
-    if row:
-        row_dict = dict(row)
-    else:
-        row_dict = {
-            "employee_id": employee_id,
-            "employee_code": emp_info["employee_code"],
-            "full_name": emp_info["full_name"],
-            "salary_year": year,
-            "total_paid_months": len(monthly_list),
-            "total_contract_salary_year": sum(float(m.get("contract_salary") or 0) for m in monthly_list),
-            "total_time_deducted_year": sum(float(m.get("time_deduction_amount") or 0) for m in monthly_list),
-            "total_base_salary_year": sum(float(m.get("actual_base_salary") or 0) for m in monthly_list),
-            "total_position_allowance_year": sum(float(m.get("position_allowance") or 0) for m in monthly_list),
-            "total_seniority_allowance_year": sum(float(m.get("seniority_allowance") or 0) for m in monthly_list),
-            "total_project_allowance_year": sum(float(m.get("project_allowance") or 0) for m in monthly_list),
-            "total_commission_year": sum(float(m.get("commission_amount") or 0) for m in monthly_list),
-            "total_holiday_bonus_year": sum(float(m.get("holiday_bonus") or 0) for m in monthly_list),
-            "total_productivity_bonus_year": sum(float(m.get("productivity_bonus") or 0) for m in monthly_list),
-            "total_bonus_year": sum(float(m.get("bonus_amount") or 0) for m in monthly_list),
-            "total_overtime_year": sum(float(m.get("overtime_salary") or 0) for m in monthly_list),
-            "total_gross_income_year": sum(float(m.get("gross_income") or 0) for m in monthly_list),
-            "total_insurance_deducted_year": sum(float(m.get("total_insurance") or 0) for m in monthly_list),
-            "total_tax_deducted_year": sum(float(m.get("personal_income_tax") or 0) for m in monthly_list),
-            "total_net_salary_year": sum(float(m.get("net_salary") or 0) for m in monthly_list)
-        }
+    # Luôn tổng hợp trực tiếp từ danh sách phiếu lương CONFIRMED/PAID đã bóc tách chi tiết
+    row_dict = {
+        "employee_id": employee_id,
+        "employee_code": emp_info["employee_code"],
+        "full_name": emp_info["full_name"],
+        "salary_year": year,
+        "total_paid_months": len(monthly_list),
+        "total_contract_salary_year": sum(float(m.get("contract_salary") or 0) for m in monthly_list),
+        "total_time_deducted_year": sum(float(m.get("time_deduction_amount") or 0) for m in monthly_list),
+        "total_base_salary_year": sum(float(m.get("actual_base_salary") or 0) for m in monthly_list),
+        "total_position_allowance_year": sum(float(m.get("position_allowance") or 0) for m in monthly_list),
+        "total_seniority_allowance_year": sum(float(m.get("seniority_allowance") or 0) for m in monthly_list),
+        "total_project_allowance_year": sum(float(m.get("project_allowance") or 0) for m in monthly_list),
+        "total_commission_year": sum(float(m.get("commission_amount") or 0) for m in monthly_list),
+        "total_holiday_bonus_year": sum(float(m.get("holiday_bonus") or 0) for m in monthly_list),
+        "total_productivity_bonus_year": sum(float(m.get("productivity_bonus") or 0) for m in monthly_list),
+        "total_bonus_year": sum(float(m.get("bonus_amount") or 0) for m in monthly_list),
+        "total_overtime_year": sum(float(m.get("overtime_salary") or 0) for m in monthly_list),
+        "total_gross_income_year": sum(float(m.get("gross_income") or 0) for m in monthly_list),
+        "total_insurance_deducted_year": sum(float(m.get("total_insurance") or 0) for m in monthly_list),
+        "total_tax_deducted_year": sum(float(m.get("personal_income_tax") or 0) for m in monthly_list),
+        "total_net_salary_year": sum(float(m.get("net_salary") or 0) for m in monthly_list)
+    }
 
     net_total = float(row_dict.get("total_net_salary_year") or 0)
     row_dict["net_salary_in_words"] = currency_to_vietnamese_words(net_total)

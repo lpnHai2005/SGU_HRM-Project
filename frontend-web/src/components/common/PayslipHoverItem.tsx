@@ -398,3 +398,70 @@ export function ActualBaseSalaryHoverItem({
     </div>
   )
 }
+
+/**
+ * Khóa khổ giấy A4 dọc và canh lề chuẩn khi mở modal in phiếu lương / bảng lương năm,
+ * tránh bị rule @page landscape từ các trang chấm công / báo cáo khác ghi đè.
+ */
+export function useA4PortraitPrintPage(isOpen: boolean) {
+  useEffect(() => {
+    if (!isOpen) return
+    const printPageRule = document.createElement('style')
+    printPageRule.dataset.printPage = 'payslip-a4-portrait'
+    // Đặt @page margin: 0 và canh lề trực tiếp bằng padding trên .payslip-a4-modal
+    // để bản in PDF chuẩn lề 1:1 bất kể trình duyệt đang chọn Lề "Mặc định" hay "Không".
+    printPageRule.textContent = '@media print { @page { size: A4 portrait; margin: 0; } }'
+    document.head.appendChild(printPageRule)
+    return () => {
+      printPageRule.remove()
+    }
+  }, [isOpen])
+}
+
+/**
+ * Dòng hiển thị khoản điều chỉnh thủ công (cộng hoặc khấu trừ) trong subform chi tiết lương.
+ */
+export function ManualAdjustmentRow({
+  kind,
+  amount,
+  reason,
+}: {
+  kind: 'addition' | 'deduction'
+  amount?: number | null
+  reason?: string | null
+}) {
+  const value = Number(amount || 0)
+  if (value <= 0) return null
+  const isAddition = kind === 'addition'
+  const sign = isAddition ? '+' : '-'
+  const color = isAddition ? 'var(--status-success)' : 'var(--status-error)'
+  return (
+    <tr>
+      <td style={{ padding: '8px 12px' }}>
+        <PayslipHoverItem
+          label={isAddition ? 'Điều chỉnh cộng (thủ công)' : 'Điều chỉnh khấu trừ (thủ công)'}
+          tooltipTitle="Khoản điều chỉnh thủ công bởi HR"
+          tooltipLines={[
+            { label: 'Lý do điều chỉnh:', value: reason?.trim() || 'HR điều chỉnh trực tiếp trên phiếu nháp' },
+            {
+              label: isAddition ? 'Số tiền cộng:' : 'Số tiền khấu trừ:',
+              value: `${sign}${formatCurrency(value)}`,
+              isHighlight: true,
+              color,
+            },
+          ]}
+        />
+      </td>
+      <td
+        style={{
+          padding: '8px 12px',
+          textAlign: 'right',
+          fontFamily: 'var(--font-mono)',
+          color: isAddition ? undefined : 'var(--status-error)',
+        }}
+      >
+        {sign}{formatCurrency(value)}
+      </td>
+    </tr>
+  )
+}

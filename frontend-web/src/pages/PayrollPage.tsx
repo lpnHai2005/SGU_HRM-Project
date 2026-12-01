@@ -13,7 +13,7 @@ import { PayrollImportDialog } from './PayrollImportDialog'
 import { payrollApi, attendanceApi, employeeApi } from '../services/api'
 import './PayslipPrint.css'
 import './MyPayslipPage.css'
-import { PayslipHoverItem, ActualBaseSalaryHoverItem } from '../components/common/PayslipHoverItem'
+import { PayslipHoverItem, ActualBaseSalaryHoverItem, ManualAdjustmentRow, useA4PortraitPrintPage } from '../components/common/PayslipHoverItem'
 import { EmployeeSearchSelect } from '../components/common/EmployeeSearchSelect'
 import {
   AdvancedSearchFilterBar,
@@ -410,6 +410,7 @@ export function PayrollPage({ user }: PayrollPageProps) {
   const [isAttendanceRulesOpen, setIsAttendanceRulesOpen] = useState(false)
   const [isMonthlyPrintModalOpen, setIsMonthlyPrintModalOpen] = useState(false)
   const [isAnnualPrintModalOpen, setIsAnnualPrintModalOpen] = useState(false)
+  useA4PortraitPrintPage(isMonthlyPrintModalOpen || isAnnualPrintModalOpen)
   const [monthlyPrintData, setMonthlyPrintData] = useState<any>(null)
 
   const printableEarnings = useMemo(() => {
@@ -2517,6 +2518,11 @@ export function PayrollPage({ user }: PayrollPageProps) {
                                     </td>
                                   </tr>
                                 )}
+                                <ManualAdjustmentRow
+                                  kind="addition"
+                                  amount={selectedPayroll.manual_addition}
+                                  reason={selectedPayroll.adjustment_reason}
+                                />
                               </tbody>
                           </table>
                         </div>
@@ -2609,6 +2615,11 @@ export function PayrollPage({ user }: PayrollPageProps) {
                                   </td>
                                 </tr>
                               )}
+                              <ManualAdjustmentRow
+                                kind="deduction"
+                                amount={selectedPayroll.manual_deduction}
+                                reason={selectedPayroll.adjustment_reason}
+                              />
                             </tbody>
                           </table>
                         </div>
@@ -3387,14 +3398,14 @@ export function PayrollPage({ user }: PayrollPageProps) {
                     <thead>
                       <tr>
                         <th style={{ width: '12%' }}>Kỳ tháng</th>
-                        <th style={{ textAlign: 'center', width: '8%' }}>Công</th>
-                        <th style={{ textAlign: 'right', width: '11%' }}>Lương CB</th>
+                        <th style={{ textAlign: 'center', width: '7%' }}>Công</th>
+                        <th style={{ textAlign: 'right', width: '12%' }}>Lương CB</th>
                         <th style={{ textAlign: 'right', width: '11%' }}>Phụ cấp</th>
                         <th style={{ textAlign: 'right', width: '11%' }}>Hoa hồng</th>
                         <th style={{ textAlign: 'right', width: '11%' }}>Thưởng</th>
                         <th style={{ textAlign: 'right', width: '12%' }}>Tổng Gross</th>
                         <th style={{ textAlign: 'right', width: '11%' }}>Bảo hiểm</th>
-                        <th style={{ textAlign: 'right', width: '14%' }}>Thực lĩnh NET</th>
+                        <th style={{ textAlign: 'right', width: '13%' }}>Thực lĩnh NET</th>
                       </tr>
                     </thead>
                     <tbody>

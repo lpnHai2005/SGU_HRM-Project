@@ -16,7 +16,7 @@ import { MonthPicker } from '../components/common/MonthPicker'
 import './PayslipPrint.css'
 import './MyPayslipPage.css'
 import { PayrollRegulationDialog } from './PayrollRegulationDialog'
-import { PayslipHoverItem, ActualBaseSalaryHoverItem } from '../components/common/PayslipHoverItem'
+import { PayslipHoverItem, ActualBaseSalaryHoverItem, ManualAdjustmentRow, useA4PortraitPrintPage } from '../components/common/PayslipHoverItem'
 
 export interface MyPayslipPageProps {
   user?: any
@@ -189,6 +189,7 @@ export function MyPayslipPage({ user, employeeId, initialTab = 'monthly' }: MyPa
   const [annualData, setAnnualData] = useState<any>(null)
   const [annualLoading, setAnnualLoading] = useState(false)
   const [isAnnualPrintModalOpen, setIsAnnualPrintModalOpen] = useState(false)
+  useA4PortraitPrintPage(isMonthlyPrintModalOpen || isAnnualPrintModalOpen)
 
   // Late Attendances State
   const [lateAttendances, setLateAttendances] = useState<Attendance[]>([])
@@ -1137,6 +1138,11 @@ export function MyPayslipPage({ user, employeeId, initialTab = 'monthly' }: MyPa
                                 </td>
                               </tr>
                             )}
+                            <ManualAdjustmentRow
+                              kind="addition"
+                              amount={displayPayroll.manual_addition}
+                              reason={displayPayroll.adjustment_reason}
+                            />
                           </tbody>
                         </table>
                       </div>
@@ -1229,6 +1235,11 @@ export function MyPayslipPage({ user, employeeId, initialTab = 'monthly' }: MyPa
                                 </td>
                               </tr>
                             )}
+                            <ManualAdjustmentRow
+                              kind="deduction"
+                              amount={displayPayroll.manual_deduction}
+                              reason={displayPayroll.adjustment_reason}
+                            />
                           </tbody>
                         </table>
                       </div>
@@ -2363,14 +2374,14 @@ export function MyPayslipPage({ user, employeeId, initialTab = 'monthly' }: MyPa
                     <thead>
                       <tr>
                         <th style={{ width: '12%' }}>Kỳ tháng</th>
-                        <th style={{ textAlign: 'center', width: '8%' }}>Công</th>
-                        <th style={{ textAlign: 'right', width: '11%' }}>Lương CB</th>
+                        <th style={{ textAlign: 'center', width: '7%' }}>Công</th>
+                        <th style={{ textAlign: 'right', width: '12%' }}>Lương CB</th>
                         <th style={{ textAlign: 'right', width: '11%' }}>Phụ cấp</th>
                         <th style={{ textAlign: 'right', width: '11%' }}>Hoa hồng</th>
                         <th style={{ textAlign: 'right', width: '11%' }}>Thưởng</th>
                         <th style={{ textAlign: 'right', width: '12%' }}>Tổng Gross</th>
                         <th style={{ textAlign: 'right', width: '11%' }}>Bảo hiểm</th>
-                        <th style={{ textAlign: 'right', width: '14%' }}>Thực lĩnh NET</th>
+                        <th style={{ textAlign: 'right', width: '13%' }}>Thực lĩnh NET</th>
                       </tr>
                     </thead>
                     <tbody>

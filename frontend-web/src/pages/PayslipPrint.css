@@ -8,13 +8,20 @@
   font-family: 'Times New Roman', Times, 'Liberation Serif', Georgia, serif;
   color: #0f172a;
   background: #ffffff;
-  padding: 20px 28px;
+  padding: 11mm 14mm;
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
   border-radius: 4px;
-  line-height: 1.36;
-  font-size: 11.5px;
-  max-width: 860px;
+  line-height: 1.38;
+  font-size: 12px;
+  width: 100%;
+  max-width: 210mm;
   margin: 0 auto;
+  box-sizing: border-box;
+}
+
+.payslip-a4-modal,
+.payslip-a4-modal * {
+  box-sizing: border-box;
 }
 
 /* Header 2 cột Quốc hiệu - Tên cơ quan chuẩn Nghị định 30/2020 */
@@ -114,11 +121,11 @@
 
 /* Tiêu đề các mục */
 .payslip-sec-title {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 700;
   text-transform: uppercase;
   color: #1e3a8a;
-  margin: 7px 0 4px;
+  margin: 8px 0 4px;
   letter-spacing: 0.2px;
 }
 
@@ -127,9 +134,13 @@
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 4px 18px;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.42;
   margin-bottom: 6px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0;
 }
 
 /* Thống kê công và nghỉ 2 cột chuẩn văn bản hành chính */
@@ -137,9 +148,13 @@
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 4px 18px;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.42;
   margin-bottom: 6px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0;
 }
 
 /* 2 cột thu nhập - khấu trừ */
@@ -154,15 +169,15 @@
 .payslip-a4-table {
   width: 100%;
   border-collapse: collapse;
-  margin-bottom: 4px;
-  font-size: 11px;
+  margin-bottom: 5px;
+  font-size: 11.5px;
   table-layout: fixed;
 }
 
 .payslip-a4-table th,
 .payslip-a4-table td {
   border: 1px solid #cbd5e1;
-  padding: 3px 6px;
+  padding: 4px 6px;
   vertical-align: middle;
 }
 
@@ -256,7 +271,7 @@
 @media print {
   @page {
     size: A4 portrait;
-    margin: 8mm 12mm 8mm 12mm;
+    margin: 10mm 12mm;
   }
 
   *, *::before, *::after {
@@ -265,12 +280,16 @@
   }
 
   html, body {
-    height: 100% !important;
+    width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
     margin: 0 !important;
     padding: 0 !important;
     background: #ffffff !important;
+    overflow: visible !important;
   }
 
+  body:has(.print-active-overlay) > *:not(.print-active-overlay),
   body:has(.print-active-overlay) #root {
     display: none !important;
   }
@@ -297,60 +316,127 @@
     display: block !important;
     width: 100% !important;
     height: auto !important;
+    animation: none !important;
+    backdrop-filter: none !important;
   }
 
   .print-modal {
     position: static !important;
+    width: 100% !important;
     max-width: 100% !important;
     max-height: none !important;
+    height: auto !important;
     overflow: visible !important;
     background: transparent !important;
     border: none !important;
     box-shadow: none !important;
     padding: 0 !important;
     margin: 0 !important;
+    animation: none !important;
+    transform: none !important;
   }
 
   .payslip-modal-body {
     overflow: visible !important;
     padding: 0 !important;
     margin: 0 !important;
+    max-height: none !important;
+    height: auto !important;
     background: #ffffff !important;
   }
 
   .payslip-a4-modal {
     box-shadow: none !important;
-    padding: 0 !important;
-    margin: 0 !important;
+    border-radius: 0 !important;
+    padding: 11mm 14mm !important;
+    margin: 0 auto !important;
     width: 100% !important;
-    max-width: 100% !important;
+    max-width: 210mm !important;
     font-family: 'Times New Roman', Times, 'Liberation Serif', Georgia, serif !important;
-    line-height: 1.34 !important;
-    font-size: 11px !important;
+    line-height: 1.36 !important;
+    font-size: 12px !important;
     page-break-after: avoid !important;
     page-break-inside: avoid !important;
     break-inside: avoid !important;
+  }
+
+  .payslip-a4-national-header {
+    margin-bottom: 6px !important;
+    gap: 14px !important;
+  }
+
+  .payslip-a4-title-section {
+    margin: 5px 0 7px !important;
+  }
+
+  .payslip-doc-main-title {
+    font-size: 16.5px !important;
+  }
+
+  .payslip-sec-title {
+    margin: 7px 0 3px !important;
+    font-size: 12px !important;
+  }
+
+  .payslip-a4-info-grid,
+  .payslip-a4-attendance-grid {
+    gap: 3px 16px !important;
+    margin-bottom: 5px !important;
+    font-size: 12px !important;
+    line-height: 1.38 !important;
+    background: transparent !important;
+    border: none !important;
+    padding: 0 !important;
   }
 
   .payslip-columns {
     display: grid !important;
     grid-template-columns: 1fr 1fr !important;
     gap: 10px !important;
+    margin-bottom: 5px !important;
     break-inside: avoid !important;
+  }
+
+  .payslip-a4-table {
+    width: 100% !important;
+    margin-bottom: 4px !important;
+    font-size: 11px !important;
+    font-family: 'Times New Roman', Times, 'Liberation Serif', Georgia, serif !important;
   }
 
   .payslip-a4-table th,
   .payslip-a4-table td {
-    padding: 3px 5px !important;
+    padding: 3.5px 6px !important;
+    line-height: 1.28 !important;
+    word-break: break-word;
+  }
+
+  .payslip-a4-highlight-box {
+    padding: 6px 12px !important;
+    margin: 6px 0 4px !important;
+  }
+
+  .payslip-a4-net-label {
+    font-size: 12px !important;
+  }
+
+  .payslip-a4-net-amount {
+    font-size: 15.5px !important;
+  }
+
+  .payslip-a4-words {
+    font-size: 11.5px !important;
+    margin-bottom: 6px !important;
   }
 
   .payslip-a4-signatures {
     break-inside: avoid !important;
     page-break-inside: avoid !important;
     margin-top: 8px !important;
+    font-size: 11px !important;
   }
 
   .payslip-a4-sign-space {
-    height: 48px !important;
+    height: 40px !important;
   }
 }
