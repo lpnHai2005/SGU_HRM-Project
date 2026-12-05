@@ -1,4 +1,4 @@
-"""Thay toàn bộ dữ liệu phát sinh bằng bộ dữ liệu demo sạch (60 nhân viên, 08/2026 -> 06/11/2026).
+"""Tạo lại dữ liệu demo TechZone, chấm công từ 01/2025 đến hôm nay và lương đến tháng trước.
 
 XÓA dữ liệu nhân sự/nghiệp vụ, giữ danh mục. Chạy trong MỘT transaction, tự kiểm tra rồi mới commit.
 Cố ý không đọc .env: phải truyền URL tường minh để không vô tình chạy vào database thật.
@@ -17,21 +17,33 @@ from zoneinfo import ZoneInfo
 
 import bcrypt
 import psycopg2
+from psycopg2 import sql
 from psycopg2.extras import Json, execute_values
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 VN = ZoneInfo("Asia/Ho_Chi_Minh")
-CUTOFF = date(2026, 11, 6)            # không có chấm công/lương từ ngày này trở đi
-LAST_ATTENDANCE = CUTOFF - timedelta(days=1)  # hôm nay để trống cho demo check-in
-PERIOD_START = date(2026, 8, 1)
-SCHEDULE_END = date(2026, 11, 30)     # lịch tương lai là kế hoạch, cần cho demo check-in
-PERIODS = ["2026-08", "2026-09", "2026-10"]
-HOLIDAYS = {date(2026, 9, 1), date(2026, 9, 2)}
+AS_OF = datetime.now(VN)
+CUTOFF = AS_OF.date()
+PERIOD_START = date(2025, 1, 1)
+SCHEDULE_END = date(CUTOFF.year, CUTOFF.month, calendar.monthrange(CUTOFF.year, CUTOFF.month)[1])
+HOLIDAYS = set()
+HOLIDAYS_2025 = (
+    (date(2025, 1, 1), "Tết Dương lịch 2025"),
+    (date(2025, 1, 28), "Tết Nguyên đán (29 Tết)"),
+    (date(2025, 1, 29), "Tết Nguyên đán (Mùng 1 Tết)"),
+    (date(2025, 1, 30), "Tết Nguyên đán (Mùng 2 Tết)"),
+    (date(2025, 1, 31), "Tết Nguyên đán (Mùng 3 Tết)"),
+    (date(2025, 2, 1), "Tết Nguyên đán (Mùng 4 Tết)"),
+    (date(2025, 4, 7), "Giỗ Tổ Hùng Vương (10/3 ÂL)"),
+    (date(2025, 4, 30), "Ngày Chiến thắng 30/4"),
+    (date(2025, 5, 1), "Ngày Quốc tế Lao động"),
+    (date(2025, 9, 1), "Nghỉ liền kề Quốc khánh"),
+    (date(2025, 9, 2), "Quốc khánh 2/9"),
+)
 DEMO_PASSWORD = "TechZone@2026"
-SHIFTS = {1: (time(8), time(16), 7.0), 2: (time(13), time(21), 8.0), 4: (time(8), time(17), 8.0)}
-SHIFT_NAMES = {1: "Ca sáng bán lẻ", 2: "Ca chiều bán lẻ", 4: "Ca hành chính văn phòng"}
+SHIFTS = {}
 ROLE = {"ADMIN": 1, "HR_MANAGER": 2, "STORE_MANAGER": 3, "EMPLOYEE": 4, "DIRECTOR": 5}
 POS = {"ADMIN_SYS": 1, "HR_DIR": 2, "HR_STAFF": 3, "STORE_MGR": 4, "SALES_LEAD": 5,
        "SALES_STAFF": 6, "TECH_STAFF": 7, "CASHIER": 8, "DIRECTOR": 9}
@@ -138,6 +150,7 @@ STORE_SLUG = {1: "q1", 2: "q3", 3: "q6", 4: "bt", 5: "tb", 6: "q5"}
 # Đơn nghỉ ốm/thai sản bắt buộc có minh chứng (TZ-DOC-04): dùng lại tệp đã upload trong dữ liệu cũ.
 PROOF_URL = "https://res.cloudinary.com/fnh16fft/image/upload/v1793029528/techzone-leaves/4/48535d64-c01.png"
 LEAVE_REASONS = {1: ["Về quê thăm gia đình", "Nghỉ phép năm đi du lịch cùng gia đình", "Giải quyết việc gia đình"],
+                 3: ["Nghỉ chế độ thai sản theo quy định công ty"],
                  2: ["Sốt siêu vi, có giấy khám bệnh", "Đau dạ dày cấp, bác sĩ yêu cầu nghỉ ngơi"],
                  4: ["Đám cưới em ruột", "Tang lễ người thân"],
                  5: ["Việc cá nhân đột xuất", "Chăm người nhà nằm viện"]}
@@ -163,13 +176,10 @@ def addresses_for(employee_id):
 
 def shift_times(shift_id, day):
     # TZ-DOC-01: khối văn phòng làm Thứ 7 buổi sáng 08:00-12:00.
-    return (time(8), time(12), 4.0) if shift_id == 4 and day.weekday() == 5 else SHIFTS[shift_id]
-
-
-def last_work_day(p):
-    if p.get("maternity"):
-        return p["maternity"] - timedelta(days=1)
-    return p["resign"]
+    shift = SHIFTS[shift_id]
+    if shift_id == 4 and day.weekday() == 5:
+        return time(8), time(12), 4.0, 0
+    return shift[:4]
 
 
 def vn(day, at):
@@ -181,8 +191,17 @@ def month_end(period):
     return date(y, m, calendar.monthrange(y, m)[1])
 
 
+def finished_periods():
+    start = PERIOD_START
+    while start < CUTOFF.replace(day=1):
+        period = start.strftime("%Y-%m")
+        yield period
+        start = month_end(period) + timedelta(days=1)
+
+
 def add_years(day, years):
-    return day.replace(year=day.year + years, day=min(day.day, 28))
+    year = day.year + years
+    return day.replace(year=year, day=min(day.day, calendar.monthrange(year, day.month)[1]))
 
 
 def weekdays_between(start, end):
@@ -199,8 +218,10 @@ def insert(cur, table, cols, rows):
 
 def wipe(cur):
     cur.execute(f"TRUNCATE {','.join(APPEND_ONLY)}")
+    cur.execute("SET LOCAL app.allow_contract_term_edit = 'on'")
     for table in WIPE[:-2]:
         cur.execute(f"DELETE FROM {table}")
+    cur.execute("SET LOCAL app.allow_contract_term_edit = 'off'")
     # Bảng giữ lại nhưng trỏ tới users/employees: gỡ tham chiếu trước khi xóa người.
     cur.execute("""
         SELECT c.conrelid::regclass::text, a.attname FROM pg_constraint c
@@ -213,8 +234,23 @@ def wipe(cur):
             cur.execute(f"UPDATE {table} SET {column}=NULL WHERE {column} IS NOT NULL")
     cur.execute("DELETE FROM users")
     cur.execute("DELETE FROM employees")
-    cur.execute("DELETE FROM departments WHERE department_code='BGD'")  # trùng với BOD
-    reset_sequences(cur)  # bảng vừa xóa bắt đầu lại từ id 1
+    reset_sequences(cur, set(WIPE) | set(APPEND_ONLY) | {"projects", "project_role_allowances", "public_holidays"})
+
+
+def seed_calendar(cur):
+    execute_values(cur, """
+        INSERT INTO public_holidays (holiday_date, holiday_name) VALUES %s
+        ON CONFLICT (holiday_date) DO NOTHING
+    """, HOLIDAYS_2025)
+    cur.execute("SELECT holiday_date FROM public_holidays WHERE holiday_date BETWEEN %s AND %s",
+                (PERIOD_START, SCHEDULE_END))
+    HOLIDAYS.update(day for day, in cur.fetchall())
+
+    cur.execute("""SELECT shift_id, start_time, end_time, work_hours, COALESCE(break_minutes, 0), shift_name
+                   FROM work_shifts WHERE shift_id IN (1, 2, 4) AND is_active""")
+    SHIFTS.update({sid: (start, end, float(hours), pause, name) for sid, start, end, hours, pause, name in cur.fetchall()})
+    if SHIFTS.keys() != {1, 2, 4}:
+        raise ValueError("Thiếu ca sáng, ca chiều hoặc ca hành chính đang hoạt động.")
 
 
 def build_people(rng):
@@ -275,28 +311,73 @@ def _ascii(value):
 
 
 def manager_on(people, store, day):
-    managers = [p for p in people if p["store"] == store and p["pos"] == "STORE_MGR"]
-    return next((p for p in managers if p["join"] <= day and (p["resign"] is None or p["resign"] >= day)), managers[-1])
+    return next((p for p in people if p["join"] <= day <= (p["resign"] or day)
+                 and assignment_on(p, day) == (store, "STORE_MGR")), None)
+
+
+def assignment_on(p, day):
+    change = p.get("change")
+    if change and day >= change["day"]:
+        return change["store"], change["position"]
+    return p["store"], p["pos"]
+
+
+def department_for(store, position):
+    return 5 if store is not None else (1 if position in ("DIRECTOR", "ADMIN_SYS") else 2)
 
 
 def apply_story(people):
-    """Gán các nhân vật tình huống cho demo: thử việc, sắp hết hạn, thôi việc, thai sản."""
+    """Gán ngày diễn ra các tình huống nhân sự trên toàn bộ giai đoạn demo."""
     by_store = lambda store, pos: [p for p in people if p["store"] == store and p["pos"] == pos and not p.get("legacy")]
     legacy = {p["code"]: p for p in people}
+    for code in ("TZ-006", "TZ-007"):
+        legacy[code]["join"] = STORES[3]
     for offset, store in enumerate((1, 2, 3, 4)):
-        by_store(store, "SALES_STAFF")[-1].update(status="PROBATION", join=date(2026, 9, 21) + timedelta(days=offset * 7))
-    for offset, p in enumerate(by_store(5, "SALES_STAFF")[:3] + by_store(5, "CASHIER")):
-        p.update(join=date(2025, 11, 17) + timedelta(days=offset * 6), expiring=True)
-    by_store(3, "STORE_MGR")[0]["join"] = date(2026, 10, 16)  # kế nhiệm Đỗ Mai Hoa
-    story = dict(resigned=[(legacy["TZ-008"], date(2026, 8, 31), "Chuyển nơi sinh sống về Đồng Nai"),
-                           (legacy["TZ-007"], date(2026, 10, 15), "Theo học chương trình sau đại học")],
+        by_store(store, "SALES_STAFF")[-1].update(status="PROBATION", join=CUTOFF - timedelta(days=45 - offset * 9))
+    successor = by_store(3, "STORE_MGR")[0]
+    successor.update(join=date(2025, 6, 2), pos="SALES_LEAD", role="EMPLOYEE", salary=13_500_000)
+    legacy["TZ-005"]["store"] = 2
+    story = dict(resigned=[
+                     (by_store(2, "TECH_STAFF")[0], date(2025, 11, 28), "Chuyển công tác về quê"),
+                     (legacy["TZ-008"], date(2026, 8, 31), "Chuyển nơi sinh sống về Đồng Nai"),
+                     (legacy["TZ-007"], date(2026, 10, 15), "Theo học chương trình sau đại học"),
+                 ],
+                 terminated=[
+                     (by_store(1, "CASHIER")[0], date(2025, 10, 31), "Tái cơ cấu quầy thu ngân sau khi hợp nhất ca"),
+                     (by_store(4, "TECH_STAFF")[0], date(2026, 9, 18), "Kết thúc phân công sau khi bàn giao khu vực bảo hành"),
+                 ],
                  pending=by_store(3, "SALES_STAFF")[0], rejected=by_store(4, "CASHIER")[0])
-    for p, last_day, _ in story["resigned"]:
+    for p, last_day, _ in story["resigned"] + story["terminated"]:
         p["resign"] = last_day
-    mother = next(p for p in people if p["female"] and p["store"] in (1, 2, 3, 5) and p["pos"] in ("TECH_STAFF", "CASHIER")
-                  and not p.get("legacy") and p is not story["rejected"] and not p.get("expiring"))
-    mother.update(status="ON_LEAVE", maternity=date(2026, 10, 1))
-    story["maternity"] = mother
+
+    changes = (
+        (legacy["TZ-005"], STORES[5], 5, "TECH_STAFF", None, "Điều chuyển kỹ thuật viên khai trương chi nhánh Tân Bình"),
+        (by_store(1, "SALES_STAFF")[0], date(2025, 8, 18), 1, "SALES_LEAD", 13_000_000, "Bổ nhiệm trưởng nhóm tư vấn bán hàng"),
+        (by_store(2, "SALES_STAFF")[0], date(2026, 3, 16), 3, "SALES_STAFF", None, "Bổ sung tư vấn viên cho chi nhánh Quận 6"),
+        (by_store(5, "SALES_STAFF")[0], date(2026, 6, 15), 5, "SALES_LEAD", 13_500_000, "Bổ nhiệm trưởng nhóm sau kỳ đánh giá"),
+        (by_store(2, "SALES_STAFF")[1], STORES[6], 6, "SALES_STAFF", None, "Điều chuyển tư vấn viên hỗ trợ khai trương Quận 5"),
+        (successor, date(2026, 10, 16), 3, "STORE_MGR", 17_000_000, "Bổ nhiệm cửa hàng trưởng Quận 6 sau bàn giao"),
+    )
+    for p, day, store, position, salary, reason in changes:
+        if salary and day.replace(day=1) == CUTOFF.replace(day=1):
+            continue
+        if day <= CUTOFF:
+            if not p["join"] < day:
+                p["join"] = max(STORES[p["store"]], day - timedelta(days=90))
+            p["change"] = dict(day=day, store=store, position=position, salary=salary, reason=reason)
+
+    eligible_mothers = [p for p in people if p["female"] and p["store"] in (1, 2, 3)
+                        and p["join"] <= date(2025, 7, 1) and p["status"] == "ACTIVE"
+                        and not (p["resign"] or p.get("change") or p.get("legacy"))]
+    for p, day in zip(eligible_mothers, (date(2025, 8, 11), date(2026, 2, 23), date(2026, 10, 12)), strict=False):
+        if day <= CUTOFF:
+            p["maternity"] = (day, day + timedelta(days=179))
+            if p["maternity"][1] >= CUTOFF:
+                p["status"] = "ON_LEAVE"
+
+    for p in (by_store(1, "SALES_STAFF")[1], by_store(2, "SALES_STAFF")[1],
+              by_store(3, "SALES_STAFF")[1], by_store(4, "SALES_STAFF")[1]):
+        p["absence_demo"] = True
     return story
 
 
@@ -314,7 +395,7 @@ def seed_people(cur, rng, people, pw_hash):
         emp.append((p["id"], p["code"], first_name, last_name, "FEMALE" if p["female"] else "MALE", p["dob"],
                     p["identity"], date(2021, 4, 12), "Cục Cảnh sát QLHC về TTXH",
                     p["phone"], f"{p['personal']}@gmail.com", f"{p['mail']}@techzone.vn", permanent_address, current_address,
-                    p["store"], 5 if p["store"] else (1 if p["pos"] in ("DIRECTOR", "ADMIN_SYS") else 2), POS[p["pos"]],
+                    p["store"], department_for(p["store"], p["pos"]), POS[p["pos"]],
                     4 if p["pos"] in ("HR_DIR", "HR_STAFF", "ADMIN_SYS", "STORE_MGR", "DIRECTOR") else rng.choice((1, 2, 3)),
                     p["join"], p["status"], p["account"], p["bank"], p["tax"], f"79{p['id'] + 26000000:08d}"))
         users.append((p["id"], p["id"], p["username"], pw_hash, f"{p['mail']}@techzone.vn", p["phone"], True))
@@ -326,9 +407,10 @@ def seed_people(cur, rng, people, pw_hash):
                               "tax_code", "insurance_code"], emp)
     insert(cur, "users", ["user_id", "employee_id", "username", "password_hash", "email", "phone", "is_active"], users)
     insert(cur, "user_roles", ["user_id", "role_id"], roles)
-    for p in people:
-        if p["pos"] == "STORE_MGR" and not p["resign"]:
-            cur.execute("UPDATE stores SET manager_employee_id=%s WHERE store_id=%s", (p["id"], p["store"]))
+    for store in STORES:
+        manager = manager_on(people, store, CUTOFF)
+        if manager:
+            cur.execute("UPDATE stores SET manager_employee_id=%s WHERE store_id=%s", (manager["id"], store))
 
 
 def seed_contracts(cur, rng, people, hr_user):
@@ -338,21 +420,21 @@ def seed_contracts(cur, rng, people, hr_user):
         nonlocal next_id
         per_year[start.year] = per_year.get(start.year, 0) + 1
         p["ctype"] = ctype
-        dept = 5 if p["store"] else (1 if p["pos"] in ("DIRECTOR", "ADMIN_SYS") else 2)
+        dept = department_for(p["store"], p["pos"])
         rows.append((next_id, f"HD-{start.year}-{per_year[start.year]:04d}", p["id"], ctype, start, end, p["salary"], p["salary"], 100,
-                     40 if p["pos"] == "DIRECTOR" else 48, status, start - timedelta(days=2), hr_user, previous, POS[p["pos"]], dept))
+                     40 if p["pos"] == "DIRECTOR" else 48, status, start - timedelta(days=2), hr_user, previous, POS[p["pos"]], dept,
+                     vn(start, time(8)), hr_user))
         next_id += 1
+        p.setdefault("contracts", []).append((next_id - 1, start, end))
         return next_id - 1
 
     for p in people:
         join = p["join"]
         if p["status"] == "PROBATION":
             p["contract"] = add(p, "PROBATION", join, join + timedelta(days=89), "ACTIVE")
-        elif p.get("expiring"):
-            p["contract"] = add(p, "FIXED_1_YEAR", join, add_years(join, 1) - timedelta(days=1), "ACTIVE")
         elif join >= date(2025, 8, 1):
             p["contract"] = add(p, "FIXED_2_YEAR", join, add_years(join, 2) - timedelta(days=1), "ACTIVE")
-        elif renewals < 10 and join <= date(2025, 6, 30) and p["store"]:
+        elif renewals < 12 and p["store"] and not p.get("change") and not p["resign"] and add_years(join, 1) <= CUTOFF:
             renewals += 1
             first_end = add_years(join, 1) - timedelta(days=1)
             old = add(p, "FIXED_1_YEAR", join, first_end, "EXPIRED")
@@ -362,13 +444,61 @@ def seed_contracts(cur, rng, people, hr_user):
             p["contract"] = add(p, "INDEFINITE", join, None, "ACTIVE")
     insert(cur, "contracts", ["contract_id", "contract_number", "employee_id", "contract_type", "start_date", "end_date",
                               "basic_salary", "insurance_salary", "salary_percentage", "working_hours_per_week", "status",
-                              "signed_date", "created_by", "previous_contract_id", "position_id", "department_id"], rows)
+                              "signed_date", "created_by", "previous_contract_id", "position_id", "department_id",
+                              "activated_at", "activated_by"], rows)
+
+
+def seed_changes(cur, people, by_role):
+    hr = by_role["HR_DIR"]["id"]
+    director = by_role["DIRECTOR"]["id"]
+    deals = sorted((p for p in people if p.get("change")), key=lambda p: p["change"]["day"])
+    for number, p in enumerate(deals, 1):
+        change = p["change"]
+        day, new_store, new_pos, salary = (change[key] for key in ("day", "store", "position", "salary"))
+        promoted = p["pos"] != new_pos
+        kind = "PROMOTION" if promoted else "TRANSFER"
+        effective = month_end(day.strftime("%Y-%m")) + timedelta(days=1) if promoted else day
+        requested_at = vn(day - timedelta(days=7), time(9))
+        reviewed_at = requested_at + timedelta(days=2)
+        signed_at = reviewed_at + timedelta(days=1)
+        applied_at = vn(day, time(8))
+        old_dept = department_for(p["store"], p["pos"])
+        new_dept = department_for(new_store, new_pos)
+        contract = next(cid for cid, start, end in p["contracts"] if start <= effective <= (end or effective))
+        decision = f"QD-{day.year}-{number:04d}"
+        insert(cur, "promotion_requests",
+               ["request_id", "employee_id", "contract_id", "request_type", "old_position_id", "new_position_id",
+                "old_department_id", "new_department_id", "old_store_id", "new_store_id", "old_basic_salary",
+                "new_basic_salary", "new_insurance_salary", "effective_date", "appointment_date", "decision_number",
+                "reason", "status", "requested_by", "requested_at", "reviewed_by", "reviewed_at", "applied_at"],
+               [(number, p["id"], contract, kind, POS[p["pos"]], POS[new_pos], old_dept, new_dept, p["store"],
+                 new_store, p["salary"], salary or p["salary"], salary, effective, day if promoted else None,
+                 decision, change["reason"], "APPLIED", hr, requested_at, director, reviewed_at, applied_at)])
+        insert(cur, "contract_amendments",
+               ["amendment_id", "amendment_number", "contract_id", "promotion_request_id", "position_id", "store_id",
+                "basic_salary", "insurance_salary", "effective_date", "status", "created_by", "created_at"],
+               [(number, f"PL-{effective.year}-{number:04d}", contract, number, POS[new_pos] if promoted else None,
+                 new_store if new_store != p["store"] else None, salary, salary, effective, "DRAFT", director, reviewed_at)])
+        cur.execute("""UPDATE contract_amendments
+                       SET status='ACTIVE', file_url=%s, signed_date=%s, activated_by=%s, activated_at=%s
+                       WHERE amendment_id=%s""",
+                    (f"/api/v1/contracts/amendments/{number}/pdf", signed_at.date(), director, signed_at, number))
+        insert(cur, "position_histories",
+               ["employee_id", "old_position_id", "new_position_id", "old_store_id", "new_store_id", "old_department_id",
+                "new_department_id", "decision_number", "effective_date", "reason", "created_at", "promotion_request_id"],
+               [(p["id"], POS[p["pos"]], POS[new_pos], p["store"], new_store, old_dept, new_dept,
+                 decision, day, change["reason"], applied_at, number)])
+        cur.execute("UPDATE employees SET store_id=%s,position_id=%s,department_id=%s WHERE employee_id=%s",
+                    (new_store, POS[new_pos], new_dept, p["id"]))
+        if new_pos == "STORE_MGR":
+            cur.execute("UPDATE user_roles SET role_id=%s WHERE user_id=%s AND role_id=%s",
+                        (ROLE["STORE_MANAGER"], p["id"], ROLE["EMPLOYEE"]))
 
 
 def worker_days(p):
-    """Ngày phải đi làm (T2-T7, trừ lễ) trong kỳ, tính cả kế hoạch tới hết tháng 11."""
+    """Ngày có lịch làm việc, kể cả ngày nghỉ phép để lưu trạng thái chấm công."""
     start = max(PERIOD_START, p["join"])
-    end = min(SCHEDULE_END, last_work_day(p) or SCHEDULE_END)
+    end = min(SCHEDULE_END, p["resign"] or SCHEDULE_END)
     return [d for d in weekdays_between(start, end) if d.weekday() != 6 and d not in HOLIDAYS]
 
 
@@ -380,18 +510,26 @@ def seed_schedules(cur, people, hr_user):
             continue
         store = p["store"] or 1
         rule_start = max(PERIOD_START, p["join"])
-        final_day = last_work_day(p)
-        stopped = vn(final_day, time(21)) if final_day else None
         note = "Phân ca nhân viên thử việc" if p["status"] == "PROBATION" else "Phân ca nhân viên chính thức"
-        rules.append((p["id"], p["id"], store, p["shift"], rule_start, note, hr_user,
-                      vn(rule_start, time(8)) - timedelta(days=3), stopped, "1,2,3,4,5,6", final_day))
+        change = p.get("change")
+        assignments = [(rule_start, store, p["resign"])]
+        if change and change["store"] != p["store"]:
+            assignments = [(rule_start, store, change["day"] - timedelta(days=1)),
+                           (change["day"], change["store"], p["resign"])]
+        rule_ids = {}
+        for start, assigned_store, end in assignments:
+            rule_ids[assigned_store] = len(rules) + 1
+            rules.append((rule_ids[assigned_store], p["id"], assigned_store, p["shift"], start, note, hr_user,
+                          vn(start, time(8)) - timedelta(days=3), vn(end, time(21)) if end else None,
+                          "1,2,3,4,5,6", end))
         for day in worker_days(p):
-            start_t, end_t, _ = shift_times(p["shift"], day)
-            sch = dict(schedule_id=next_id, shift_id=p["shift"], store_id=store,
+            assigned_store = assignment_on(p, day)[0] or 1
+            start_t, end_t, _, _ = shift_times(p["shift"], day)
+            sch = dict(schedule_id=next_id, shift_id=p["shift"], store_id=assigned_store,
                        starts_at=vn(day, start_t).isoformat(), ends_at=vn(day, end_t).isoformat(), candidate_count=1)
             schedules[(p["id"], day)] = sch
-            rows.append((next_id, p["id"], store, p["shift"], day, note,
-                         vn(day, start_t), vn(day, end_t), p["id"]))
+            rows.append((next_id, p["id"], assigned_store, p["shift"], day, note,
+                         vn(day, start_t), vn(day, end_t), rule_ids[assigned_store]))
             next_id += 1
     insert(cur, "fixed_schedule_rules", ["rule_id", "employee_id", "store_id", "shift_id", "start_date", "notes", "created_by",
                                          "created_at", "stopped_at", "weekdays", "end_date"], rules)
@@ -400,93 +538,72 @@ def seed_schedules(cur, people, hr_user):
     return schedules, next_id
 
 
-def seed_leaves(cur, rng, people, by_role):
-    """Đơn HR_APPROVED trả về {(employee_id, ngày): (trạng thái chấm công, ghi chú)} để thay dòng chấm công."""
+def seed_leaves(cur, rng, people, by_role, schedules):
+    """Tạo đơn theo lịch làm việc và trả về trạng thái công của những ngày được duyệt."""
     hr, director = by_role["HR_DIR"], by_role["DIRECTOR"]
-    managers = {p["store"]: p for p in people if p["pos"] == "STORE_MGR"}
-    staff = [p for p in people if p["store"] and p["pos"] != "STORE_MGR" and p["status"] == "ACTIVE" and not p["resign"]]
+    staff = [p for p in people if p["store"] and p["pos"] != "STORE_MGR"]
     used, rows, leave_days, used_annual = set(), [], {}, {}
-    type_names = {1: "Nghỉ phép năm", 2: "Nghỉ ốm đau (Hưởng BHXH)", 4: "Nghỉ việc riêng hưởng nguyên lương (Kết hôn, tang chế)", 5: "Nghỉ không hưởng lương"}
+    attendance_states = {1: "ANNUAL_LEAVE", 2: "SICK_LEAVE", 3: "MATERNITY_LEAVE", 4: "ANNUAL_LEAVE", 5: "UNPAID_LEAVE"}
 
     def pick_range(p, lo, hi, length):
-        for _ in range(60):
-            start = lo + timedelta(days=rng.randint(0, (hi - lo).days))
-            days = []
-            day = start
-            while len(days) < length:
-                if day.weekday() != 6 and day not in HOLIDAYS:
-                    days.append(day)
-                day += timedelta(days=1)
-            if start.weekday() != 6 and days[-1] - days[0] == timedelta(days=length - 1) and days[0] >= p["join"] + timedelta(days=30) \
-                    and not any((p["id"], d) in used for d in days):
-                used.update((p["id"], d) for d in days)
-                return days
-        return None
+        earliest = max(lo, p["join"] + timedelta(days=30))
+        eligible = [d for d in weekdays_between(earliest, hi)
+                    if (p["id"], d) in schedules and (p["id"], d) not in used]
+        dates = set(eligible)
+        windows = [list(weekdays_between(start, start + timedelta(days=length - 1))) for start in eligible]
+        choices = [days for days in windows if all(day in dates for day in days)]
+        return rng.choice(choices) if choices else None
 
     def add(p, ltype, days, status, reject=None):
-        created = vn(days[0], time(9)) - timedelta(days=rng.randint(3, 7))
-        created = min(created, vn(CUTOFF, time(9)) - timedelta(hours=rng.randint(2, 30)))
+        created = min(vn(days[0], time(9)) - timedelta(days=rng.randint(3, 7)), AS_OF - timedelta(days=3))
         approved = created + timedelta(hours=rng.randint(3, 20))
         hr_at = approved + timedelta(hours=rng.randint(3, 24))
         is_office_lead = p["role"] in ("HR_MANAGER", "ADMIN")
-        is_manager = p["role"] == "STORE_MANAGER"
-        mgr = None if is_office_lead or is_manager else manager_on(people, p["store"], days[0])["id"]
+        store, position = assignment_on(p, days[0])
+        manager = manager_on(people, store, days[0]) if store and position != "STORE_MGR" else None
+        mgr = manager["id"] if manager else None
         store_at = approved if mgr and status in ("STORE_APPROVED", "HR_APPROVED") else None
         final_hr = hr["id"] if status == "HR_APPROVED" and not is_office_lead else None
         final_dir = director["id"] if status == "HR_APPROVED" and is_office_lead else None
         rid = len(rows) + 1
         rows.append((rid, p["id"], ltype, days[0], days[-1], float(len(days)), rng.choice(LEAVE_REASONS[ltype]),
-                     PROOF_URL if ltype == 2 else None, status,
+                     PROOF_URL if ltype in (2, 3) else None, status,
                      mgr if store_at else None, store_at, "Đồng ý, đã sắp xếp người thay ca" if store_at else None,
                      final_hr, hr_at if final_hr else None, reject,
                      (mgr or hr["id"]) if reject else None, approved if reject else None, final_dir,
                      hr_at if final_dir else None, created))
-        if status == "HR_APPROVED":
-            state = "ANNUAL_LEAVE" if ltype in (1, 4) else "UNPAID_LEAVE"
-            note = f"Đơn nghỉ phép #{rid} ({type_names[ltype]}) - {'Hưởng lương' if state == 'ANNUAL_LEAVE' else 'Có trừ lương'}"
-            leave_days.update({(p["id"], d): (state, note) for d in days})
+        for day in days:
+            key = p["id"], day
+            used.add(key)
+            if status == "HR_APPROVED" and key in schedules:
+                leave_days[key] = attendance_states[ltype], f"Đơn nghỉ đã duyệt #{rid}"
 
-    past_hi = date(2026, 10, 30)
-    for _ in range(42):
-        p = rng.choice(staff)
-        ltype = rng.choices((1, 2, 4, 5), (60, 15, 10, 15))[0]
-        length = rng.randint(1, 3)
-        if ltype == 1 and used_annual.get(p["id"], 0) + length > 8:
-            ltype = 5
-        days = pick_range(p, PERIOD_START, past_hi, length)
-        if days:
+    for p in people:
+        if p.get("maternity"):
+            add(p, 3, list(weekdays_between(*p["maternity"])), "HR_APPROVED")
+    for period in (*finished_periods(), CUTOFF.strftime("%Y-%m")):
+        start = date.fromisoformat(period + "-01")
+        end = min(month_end(period), CUTOFF)
+        for p in rng.sample(staff, 12):
+            ltype = rng.choices((1, 2, 4, 5), (65, 12, 8, 15))[0]
+            days = pick_range(p, start, end, rng.randint(1, 3))
+            if not days:
+                continue
+            key = p["id"], start.year
             if ltype == 1:
-                used_annual[p["id"]] = used_annual.get(p["id"], 0) + length
+                annual = used_annual.get(key, 0) + len(days)
+                if annual > 9:
+                    continue
+                used_annual[key] = annual
             add(p, ltype, days, "HR_APPROVED")
-    for p in list(managers.values())[:5]:  # cửa hàng trưởng bỏ qua cấp 1
-        days = pick_range(p, PERIOD_START if p["join"] < PERIOD_START else p["join"], past_hi, 1)
+    for p in (hr, by_role["ADMIN_SYS"], manager_on(people, 1, CUTOFF)):
+        days = pick_range(p, date(2026, 6, 1), min(CUTOFF, date(2026, 8, 31)), 2)
         if days:
             add(p, 1, days, "HR_APPROVED")
-    for p in (hr, by_role["ADMIN_SYS"]):  # HR/Admin do Giám đốc duyệt
-        days = pick_range(p, PERIOD_START, past_hi, 2)
-        add(p, 1, days, "HR_APPROVED")
-    for _ in range(8):
-        days = pick_range(p := rng.choice(staff), PERIOD_START, past_hi, rng.randint(1, 2))
+    for p, status in zip(rng.sample(staff, 12), ("PENDING", "STORE_APPROVED", "REJECTED") * 4):
+        days = pick_range(p, CUTOFF + timedelta(days=3), SCHEDULE_END, 1)
         if days:
-            add(p, rng.choice((1, 5)), days, "REJECTED", "Trùng lịch cao điểm, cửa hàng không đủ nhân sự")
-    for _ in range(4):
-        days = pick_range(p := rng.choice(staff), PERIOD_START, past_hi, 1)
-        if days:
-            add(p, 1, days, "CANCELLED")
-    future = (date(2026, 11, 9), date(2026, 11, 27))
-    for status, count in (("PENDING", 8), ("STORE_APPROVED", 6)):  # đơn cho ngày sắp tới, chờ duyệt để demo
-        for _ in range(count):
-            days = pick_range(p := rng.choice(staff), *future, rng.randint(1, 3))
-            if days:
-                add(p, 1, days, status)
-    days = pick_range(next(iter(managers.values())), *future, 2)  # đơn của cửa hàng trưởng chờ HR
-    add(next(iter(managers.values())), 1, days, "PENDING")
-    mother = next(p for p in people if p.get("maternity"))
-    start = mother["maternity"]
-    approved = vn(start, time(9)) - timedelta(days=20)
-    rows.append((len(rows) + 1, mother["id"], 3, start, start + timedelta(days=179), 180.0, "Nghỉ chế độ thai sản theo quy định luật lao động",
-                 PROOF_URL, "HR_APPROVED", managers[mother["store"]]["id"], approved - timedelta(hours=6), "Đồng ý, đã sắp xếp người thay ca",
-                 hr["id"], approved, None, None, None, None, None, approved - timedelta(days=1)))
+            add(p, 1, days, status, "Không đủ nhân sự thay ca" if status == "REJECTED" else None)
     insert(cur, "leave_requests", ["request_id", "employee_id", "leave_type_id", "start_date", "end_date", "total_days", "reason", "attachment_url", "status",
                                    "store_manager_id", "store_approved_at", "store_manager_note", "hr_approver_id", "hr_approved_at",
                                    "rejection_reason", "rejected_by_id", "rejected_at", "director_approver_id",
@@ -495,22 +612,22 @@ def seed_leaves(cur, rng, people, by_role):
 
 
 def context(sch, shift_id, day):
-    start, end, hours = shift_times(shift_id, day)
+    start, end, hours, pause = shift_times(shift_id, day)
     return dict(version=1, schedule_status="MATCHED", planned=sch,
-                actual=dict(shift_id=shift_id, shift_name=SHIFT_NAMES[shift_id], start_time=start.isoformat(),
-                            end_time=end.isoformat(), work_hours=hours))
+                actual=dict(shift_id=shift_id, shift_name=SHIFTS[shift_id][4], start_time=start.isoformat(),
+                            end_time=end.isoformat(), work_hours=hours, break_minutes=pause))
 
 
 def attendance_row(aid, p, day, sch, rng, leave):
     store, shift = sch["store_id"], sch["shift_id"]
-    start_t, end_t, hours = shift_times(shift, day)
+    start_t, end_t, _, _ = shift_times(shift, day)
     ctx = context(sch, shift, day)
     base = dict(id=aid, emp=p["id"], store=store, shift=shift, day=day, cin=None, cout=None, late=0, early=0, ot=0.0,
                 hours=0.0, status="NORMAL", notes=None, ctx=ctx)
     if leave:
         return dict(base, status=leave[0], notes=leave[1])
     roll = rng.random()
-    if roll < 0.008:
+    if p.get("absence_demo") and roll < 0.015:
         return dict(base, status="ABSENT", notes="Vắng không phép")
     cin = vn(day, start_t) - timedelta(minutes=rng.randint(1, 14))
     cout = vn(day, end_t) + timedelta(minutes=rng.randint(0, 8))
@@ -533,9 +650,10 @@ def attendance_row(aid, p, day, sch, rng, leave):
         cout = vn(day, end_t) - timedelta(minutes=early)
         status = "LATE_AND_EARLY"
     elif roll < 0.105:   # quên check-out: lượt mở chặn mọi lần check-in sau; TZ-DOC-08: HR xác minh, CHT không được sửa
-        return dict(base, cin=cin, cout=vn(day, end_t), hours=hours,
+        return dict(base, cin=cin, cout=vn(day, end_t), hours=round((vn(day, end_t) - cin).total_seconds() / 3600, 2),
                     notes="Quên check-out, HR đã xác minh phiên bất thường")
-    worked = max(0.0, hours - (late if late > 15 else 0) / 60 - early / 60)
+    cout = min(cout, AS_OF)
+    worked = (cout - cin).total_seconds() / 3600
     return dict(base, cin=cin, cout=cout, late=late, early=early, hours=round(worked, 2), status=status)
 
 
@@ -543,9 +661,13 @@ def seed_attendance(cur, rng, people, schedules, leave_days):
     rows, att_id, index = [], 1, {}
     for p in people:
         for day in worker_days(p):
-            if day > LAST_ATTENDANCE or (p["id"], day) not in schedules:
+            sch = schedules.get((p["id"], day))
+            if sch is None or day > CUTOFF:
                 continue
-            row = attendance_row(att_id, p, day, schedules[(p["id"], day)], rng, leave_days.get((p["id"], day)))
+            leave = leave_days.get((p["id"], day))
+            if day == CUTOFF and AS_OF < datetime.fromisoformat(sch["starts_at"] if leave else sch["ends_at"]):
+                continue
+            row = attendance_row(att_id, p, day, sch, rng, leave)
             rows.append(row)
             index[(p["id"], day)] = row
             att_id += 1
@@ -562,19 +684,21 @@ def flush_attendance(cur, rows):
 
 def seed_overtime(cur, rng, people, by_role, schedules, att_rows, att_index, next_sched, next_att):
     hr_user = by_role["HR_DIR"]["id"]
-    morning = [p for p in people if p["store"] and p["shift"] == 1 and p["pos"] != "STORE_MGR" and p["store"] != 6
-               and p["status"] == "ACTIVE" and not p["resign"]]
+    morning = [p for p in people if p["store"] and p["shift"] == 1 and p["pos"] != "STORE_MGR"
+               and p["status"] == "ACTIVE" and not (p["resign"] or p.get("change") or p.get("maternity"))]
     extra_sched, requests, events, recon, recon_events = [], [], [], [], []
     taken = set()
 
     def overtime_window(day, hours):
-        return vn(day, time(16)), vn(day, time(16)) + timedelta(hours=hours)
+        start = vn(day, SHIFTS[1][1])
+        return start, start + timedelta(hours=hours)
 
     def normal_day(p, lo, hi):
         for _ in range(200):
             day = lo + timedelta(days=rng.randint(0, (hi - lo).days))
             row = att_index.get((p["id"], day))
-            if row and row["status"] == "NORMAL" and row["cout"] and row["late"] == 0 and (p["id"], day) not in taken:
+            if row and row["status"] == "NORMAL" and row["cout"] and row["late"] == 0 \
+                    and (p["id"], day) not in taken and manager_on(people, row["store"], day):
                 taken.add((p["id"], day))
                 return day, row
         return None, None
@@ -582,7 +706,7 @@ def seed_overtime(cur, rng, people, by_role, schedules, att_rows, att_index, nex
     def extra_day(p, day):
         """Trực Chủ nhật / ngày lễ: thêm lịch + chấm công rồi tăng ca sau ca."""
         nonlocal next_sched, next_att
-        start_t, end_t, hours = SHIFTS[1]
+        start_t, end_t, hours, _ = shift_times(1, day)
         sch = dict(schedule_id=next_sched, shift_id=1, store_id=p["store"], starts_at=vn(day, start_t).isoformat(),
                    ends_at=vn(day, end_t).isoformat(), candidate_count=1)
         extra_sched.append((next_sched, p["id"], p["store"], 1, day, "Trực theo kế hoạch cao điểm", vn(day, start_t), vn(day, end_t)))
@@ -597,7 +721,7 @@ def seed_overtime(cur, rng, people, by_role, schedules, att_rows, att_index, nex
     def add_request(p, day, hours, status, row=None, recon_status=None, reason_extra=None):
         rid = len(requests) + 1
         start, end = overtime_window(day, hours)
-        created = min(start - timedelta(days=2), vn(CUTOFF, time(9)) - timedelta(hours=4))
+        created = min(start - timedelta(days=2), AS_OF - timedelta(hours=12))
         manager_user = manager_on(people, p["store"], day)["id"]
         confirmed = created + timedelta(hours=3)
         reviewed = created + timedelta(hours=8)
@@ -628,7 +752,7 @@ def seed_overtime(cur, rng, people, by_role, schedules, att_rows, att_index, nex
             return
         row["cout"] = end
         row["status"] = "OVERTIME"
-        row["hours"] = round(SHIFTS[1][2] + hours, 2)
+        row["hours"] = round((end - row["cin"]).total_seconds() / 3600, 2)
         micro = int(hours * 3_600_000_000)
         interval = [dict(starts_at=start.astimezone(timezone.utc).isoformat(), ends_at=end.astimezone(timezone.utc).isoformat())]
         issues = []
@@ -644,18 +768,21 @@ def seed_overtime(cur, rng, people, by_role, schedules, att_rows, att_index, nex
                           reason="Không có xác nhận của cửa hàng trưởng" if recon_status == "REJECTED" else None,
                           calc=end + timedelta(days=1)))
 
+    for period in finished_periods():
+        start = date.fromisoformat(period + "-01")
+        end = month_end(period) - timedelta(days=3)
+        team = [p for p in morning if p["join"] <= start]
+        for p in rng.sample(team, min(len(team), 5)):
+            day, row = normal_day(p, start, end)
+            if row:
+                add_request(p, day, rng.choice((1, 1.5, 2, 2, 3)), "APPROVED", row, "VERIFIED")
+    for day in (date(2025, 4, 27), date(2025, 9, 2), date(2026, 9, 2), date(2026, 10, 25)):
+        if day <= CUTOFF - timedelta(days=3) and (day in HOLIDAYS or day.weekday() == 6):
+            team = [p for p in morning if p["join"] < day and manager_on(people, p["store"], day)]
+            p = rng.choice(team)
+            add_request(p, day, 2, "APPROVED", extra_day(p, day), "VERIFIED")
     aug_oct = (date(2026, 8, 3), date(2026, 10, 30))
     nov = (date(2026, 11, 2), date(2026, 11, 3))
-    for _ in range(26):
-        p = rng.choice(morning)
-        day, row = normal_day(p, *aug_oct)
-        if row:
-            add_request(p, day, rng.choice((1, 1.5, 2, 2, 3)), "APPROVED", row, "VERIFIED")
-    for day in (date(2026, 8, 30), date(2026, 9, 27), date(2026, 10, 25)):  # Chủ nhật 200%
-        p = rng.choice(morning)
-        add_request(p, day, 2, "APPROVED", extra_day(p, day), "VERIFIED")
-    for p in rng.sample(morning, 2):                                         # Lễ 02/09 300%
-        add_request(p, date(2026, 9, 2), 2, "APPROVED", extra_day(p, date(2026, 9, 2)), "VERIFIED")
     for recon_status, lo_hi, count in (("PENDING_RECONCILIATION", nov, 3), ("NEEDS_REVIEW", (date(2026, 10, 19), date(2026, 10, 30)), 2),
                                        ("REJECTED", aug_oct, 2)):
         for _ in range(count):
@@ -671,7 +798,10 @@ def seed_overtime(cur, rng, people, by_role, schedules, att_rows, att_index, nex
                 add_request(p, day, 2, status)
     for status, count in (("PENDING_HR", 3), ("PENDING_EMPLOYEE_CONFIRMATION", 2)):  # đề xuất cho ngày sắp tới
         for offset in range(count):
-            add_request(rng.choice(morning), date(2026, 11, 10) + timedelta(days=offset * 2), 2, status)
+            day = CUTOFF + timedelta(days=3 + offset * 2)
+            team = [p for p in morning if (p["id"], day) in schedules and manager_on(people, p["store"], day)]
+            if team:
+                add_request(rng.choice(team), day, 2, status)
 
     insert(cur, "work_schedules", ["schedule_id", "employee_id", "store_id", "shift_id", "work_date", "notes", "starts_at", "ends_at"], extra_sched)
     flush_attendance(cur, att_rows)
@@ -710,209 +840,281 @@ def finalize_reconciliations(cur, recon, hr_user):
 
 
 def seed_projects(cur, rng, people):
-    # Giữ nguyên 3 dự án gốc và 8 định mức gốc (id <= 8) vì TZ-DOC-03 ghi đích danh; chỉ thêm 3 dự án mới.
-    new_codes = ["PRJ-SALES-TRAINING", "PRJ-BTS-2026", "PRJ-BLACKFRIDAY-2026"]
-    cur.execute("DELETE FROM project_role_allowances WHERE id>8")
-    cur.execute("DELETE FROM projects WHERE project_code=ANY(%s)", (new_codes,))
-    reset_sequences(cur)
-    new = [(new_codes[0], "Chương trình Đào tạo Kỹ năng Tư vấn Bán hàng 2026", "2026-08-10", "2026-12-15", 150_000_000, "IN_PROGRESS",
-            "Nâng cao kỹ năng tư vấn cho đội ngũ bán hàng toàn chuỗi"),
-           (new_codes[1], "Chiến dịch Back to School 2026", "2026-06-01", "2026-07-31", 300_000_000, "COMPLETED",
-            "Chương trình ưu đãi laptop cho học sinh, sinh viên"),
-           (new_codes[2], "Chiến dịch Black Friday & Cuối năm 2026", "2026-12-01", "2027-01-15", 500_000_000, "PLANNING",
-            "Kế hoạch khuyến mãi cao điểm cuối năm")]
-    insert(cur, "projects", ["project_code", "project_name", "start_date", "end_date", "budget", "status", "description"], new)
-    cur.execute("SELECT project_code, project_id FROM projects WHERE project_code=ANY(%s)", (new_codes,))
-    ids = dict(cur.fetchall())
-    training, school, black_friday = (ids[c] for c in new_codes)
+    added = (
+        ("PRJ-Q6-OPEN-2025", "Triển khai điểm bán TechZone Quận 6", "2025-01-15", "2025-03-31", 350_000_000,
+         "Lắp đặt quầy, kiểm thử POS và huấn luyện đội ngũ cửa hàng mới"),
+        ("PRJ-INVENTORY-2025", "Chuẩn hóa tồn kho và luân chuyển thiết bị", "2025-05-01", "2025-07-18", 140_000_000,
+         "Đối soát tồn kho giữa các chi nhánh và cập nhật quy trình bàn giao"),
+        ("PRJ-BTS-2025", "Chiến dịch Tựu trường 2025", "2025-08-12", "2025-10-10", 250_000_000,
+         "Chương trình laptop và phụ kiện cho học sinh, sinh viên"),
+        ("PRJ-SALES-TRAINING", "Chương trình Đào tạo Kỹ năng Tư vấn Bán hàng 2026", "2026-08-10", "2026-12-15", 150_000_000,
+         "Nâng cao kỹ năng tư vấn cho đội ngũ bán hàng toàn chuỗi"),
+        ("PRJ-BTS-2026", "Chiến dịch Back to School 2026", "2026-06-01", "2026-07-31", 300_000_000,
+         "Chương trình ưu đãi laptop cho học sinh, sinh viên"),
+        ("PRJ-BLACKFRIDAY-2026", "Chiến dịch Black Friday & Cuối năm 2026", "2026-11-16", "2027-01-15", 500_000_000,
+         "Khuyến mãi Black Friday và cao điểm mua sắm cuối năm"),
+    )
+    codes = [project[0] for project in added]
+    execute_values(cur, """
+        INSERT INTO projects (project_code, project_name, start_date, end_date, budget, status, description) VALUES %s
+        ON CONFLICT (project_code) DO UPDATE SET project_name=EXCLUDED.project_name, start_date=EXCLUDED.start_date,
+            end_date=EXCLUDED.end_date, budget=EXCLUDED.budget, status=EXCLUDED.status, description=EXCLUDED.description
+    """, [(code, name, start, end, budget,
+           "COMPLETED" if date.fromisoformat(end) < CUTOFF else "IN_PROGRESS" if date.fromisoformat(start) <= CUTOFF else "PLANNING",
+           description) for code, name, start, end, budget, description in added])
+    cur.execute("""SELECT project_id, project_code FROM projects
+                   WHERE project_code=ANY(%s) ORDER BY project_code""", (codes,))
+    added_ids = [pid for pid, _ in cur.fetchall()]
     standard = (("PROJECT_LEAD", 1_500_000), ("CORE_MEMBER", 1_200_000), ("MEMBER", 500_000))
-    insert(cur, "project_role_allowances", ["project_id", "role_code", "allowance_amount", "notes"],
-           [(pid, role, amount, "Định mức theo TZ-DOC-03") for pid in (training, school, black_friday) for role, amount in standard])
-    eligible = [p for p in people if p["store"] not in (None, 6) and p["status"] == "ACTIVE" and not p["resign"]
-                and p["join"] <= date(2026, 5, 1)]
-    rng.shuffle(eligible)
-    leaders = [p for p in eligible if p["pos"] in ("STORE_MGR", "SALES_LEAD")]
-    techs = [p for p in eligible if p["pos"] == "TECH_STAFF"]
-    members = [p for p in eligible if p["pos"] in ("SALES_STAFF", "CASHIER")]
-    rows = []
-
-    def add(pid, p, role, amount, joined, left=None):
-        rows.append((pid, p["id"], role, amount, joined, left, left is None))
-
-    # Vai trò và mức phụ cấp đúng bảng định mức của từng dự án gốc
-    add(1, leaders[0], "PROJECT_LEAD", 2_000_000, "2026-08-01")
-    add(1, leaders[1], "CORE_MEMBER", 1_200_000, "2026-08-01")
-    add(2, techs[0], "TECH_LEAD", 1_000_000, "2026-09-01")
-    add(2, leaders[2], "KEY_MEMBER", 1_500_000, "2026-09-01")
-    add(3, leaders[3], "PROJECT_LEAD", 1_500_000, "2026-07-01")
-    add(training, leaders[4], "PROJECT_LEAD", 1_500_000, "2026-08-10")
-    add(training, leaders[5], "CORE_MEMBER", 1_200_000, "2026-08-10")
-    for i, (pid, joined) in enumerate(((1, "2026-08-01"), (2, "2026-09-01"), (3, "2026-07-01"), (training, "2026-08-10"))):
-        for p in members[i * 3:i * 3 + 4]:
-            add(pid, p, "MEMBER", 500_000, joined)
-    add(school, leaders[0], "PROJECT_LEAD", 1_500_000, "2026-06-01", "2026-07-31")
-    for p in members[:4]:
-        add(school, p, "MEMBER", 500_000, "2026-06-01", "2026-07-31")
-    insert(cur, "project_members", ["project_id", "employee_id", "project_role", "project_allowance", "joined_date", "left_date", "is_active"], rows)
+    execute_values(cur, """
+        INSERT INTO project_role_allowances (project_id, role_code, allowance_amount, notes) VALUES %s
+        ON CONFLICT (project_id, role_code) DO NOTHING
+    """, [(pid, role, amount, "Định mức theo TZ-DOC-03") for pid in added_ids for role, amount in standard])
+    cur.execute("""UPDATE projects SET status='COMPLETED'
+                   WHERE project_id IN (1, 2, 3) AND end_date < %s AND status='IN_PROGRESS'""", (CUTOFF,))
+    cur.execute("""SELECT p.project_id, p.start_date, p.end_date, p.status, a.role_code, a.allowance_amount
+                   FROM projects p JOIN project_role_allowances a USING (project_id)
+                   WHERE p.project_id=ANY(%s) AND p.status IN ('COMPLETED','IN_PROGRESS')
+                   ORDER BY p.start_date, p.project_id, a.role_code""", (added_ids + [1, 2, 3],))
+    rows, assigned = [], {}
+    for pid, start, end, status, role, amount in cur.fetchall():
+        team = [p for p in people if p["join"] <= start and (p["resign"] or start) >= start
+                and p.get("maternity") is None and p["id"] not in assigned.setdefault(pid, set())]
+        if role in ("PROJECT_LEAD", "CORE_MEMBER", "KEY_MEMBER"):
+            team = [p for p in team if assignment_on(p, start)[1] in ("STORE_MGR", "SALES_LEAD", "HR_STAFF")]
+        elif role == "TECH_LEAD":
+            team = [p for p in team if assignment_on(p, start)[1] == "TECH_STAFF"]
+        else:
+            team = [p for p in team if assignment_on(p, start)[0] is not None]
+        for p in rng.sample(team, min(len(team), 4 if role == "MEMBER" else 1)):
+            planned_end = end if status == "COMPLETED" else None
+            if p["resign"] and (planned_end is None or p["resign"] < planned_end):
+                planned_end = p["resign"]
+            rows.append((pid, p["id"], role, amount, start, planned_end, planned_end is None))
+            assigned[pid].add(p["id"])
+    insert(cur, "project_members", ["project_id", "employee_id", "project_role", "project_allowance",
+                                   "joined_date", "left_date", "is_active"], rows)
     return len(rows)
 
 
 def seed_sales(cur, rng, people):
-    sales = [p for p in people if p["pos"] in ("SALES_STAFF", "SALES_LEAD")]
     rows = []
-    for period in PERIODS:
+    for period in finished_periods():
         start, end = date.fromisoformat(period + "-01"), month_end(period)
-        for p in sales:
-            if p["join"] > end or (p["resign"] and p["resign"] < start):
+        for p in people:
+            store, pos = assignment_on(p, end)
+            if pos not in ("SALES_STAFF", "SALES_LEAD") or p["join"] > end or (p["resign"] or end) < start:
                 continue
-            target = rng.choice((280, 300, 320) if p["pos"] == "SALES_LEAD" else (200, 220)) * 1_000_000
-            worked = (min(end, p["resign"] or end) - max(start, p["join"])).days + 1
+            maternity = p.get("maternity")
+            worked = sum(1 for day in weekdays_between(max(start, p["join"]), min(end, p["resign"] or end))
+                         if maternity is None or not maternity[0] <= day <= maternity[1])
+            if worked == 0:
+                continue
+            target = rng.choice((280, 300, 320) if pos == "SALES_LEAD" else (200, 220)) * 1_000_000
             total = target * rng.uniform(0.7, 1.35) * worked / ((end - start).days + 1)
-            phone, laptop = total * rng.uniform(0.45, 0.6), total * rng.uniform(0.25, 0.35)
-            rows.append((p["id"], p["store"], period, round(phone, -3), round(laptop, -3),
+            phone = total * rng.uniform(0.45, 0.6)
+            laptop = total * rng.uniform(0.25, 0.35)
+            rows.append((p["id"], store, period, round(phone, -3), round(laptop, -3),
                          round(total - phone - laptop, -3), target))
     insert(cur, "employee_sales", ["employee_id", "store_id", "salary_period", "phone_revenue", "laptop_revenue",
                                    "accessory_revenue", "target_kpi"], rows)
     return len(rows)
 
 
-def run_payroll(cur, hr_user):
+def run_payroll(cur, hr_user, people):
+    periods = list(finished_periods())
     insert(cur, "payroll_period_bonuses", ["salary_period", "bonus_code", "bonus_name", "calculation_type", "base_amount",
                                            "applies_to", "created_by"],
-           [("2026-09", "HOLIDAY_BONUS", "Thưởng Lễ Quốc khánh 2/9", "COEFFICIENT", 1_000_000, "ALL", hr_user)])
-    for period in PERIODS:
+           [(period, "HOLIDAY_BONUS", "Thưởng Lễ Quốc khánh 2/9", "COEFFICIENT", 1_000_000, "ALL", hr_user)
+            for period in periods if period.endswith("-09")])
+    transfers = [p for p in people if p.get("change") and p["change"]["store"] != p["store"]]
+    for period in periods:
         end = month_end(period)
-        cur.execute("CALL sp_calculate_monthly_commission(%s)", (period,))
-        cur.execute("CALL sp_generate_monthly_payroll(%s,%s)", (period, hr_user))
+        cur.execute("CALL public.sp_calculate_monthly_commission(%s)", (period,))
+        cur.execute("CALL public.sp_generate_monthly_payroll(%s,%s,NULL)", (period, hr_user))
+        for p in transfers:
+            # Thủ tục lấy chi nhánh hiện tại. Phiếu lịch sử dùng chi nhánh tại kỳ tính.
+            store, _ = assignment_on(p, end)
+            cur.execute("UPDATE payrolls SET store_id=%s WHERE salary_period=%s AND employee_id=%s",
+                        (store, period, p["id"]))
+        calculated_at = min(vn(end + timedelta(days=2), time(9)), AS_OF)
         cur.execute("INSERT INTO payroll_calculation_runs(salary_period,calculated_at) VALUES (%s,%s)",
-                    (period, vn(end + timedelta(days=3), time(10))))
-        if period != PERIODS[-1]:  # 08, 09 đã chi trả; 10 để DRAFT chờ chốt
-            pay_day = end + timedelta(days=5)
-            cur.execute("UPDATE payrolls SET payment_status='PAID',payment_date=%s WHERE salary_period=%s", (pay_day, period))
+                    (period, calculated_at))
+        status = "CONFIRMED" if period == periods[-1] else "PAID"
+        pay_day = end + timedelta(days=5) if status == "PAID" else None
+        cur.execute("UPDATE payrolls SET payment_status=%s,payment_date=%s,approved_by=%s WHERE salary_period=%s",
+                    (status, pay_day, hr_user, period))
 
 
 def notice_days(p):
     return {"INDEFINITE": 45, "PROBATION": 3}.get(p["ctype"], 30)
 
 
-def finish_people(cur, people, story, by_role):
-    hr, hr_user = by_role["HR_DIR"], by_role["HR_DIR"]["id"]
-    for p in people:
-        cur.execute("UPDATE employees SET employment_status=%s WHERE employee_id=%s", (p["status"], p["id"]))
+def finish_people(cur, story, by_role):
+    hr_user = by_role["HR_DIR"]["id"]
     rows = []
-    for p, last_day, reason in story["resigned"]:
-        submitted = last_day - timedelta(days=notice_days(p))
-        rows.append((p["id"], p["contract"], submitted, last_day, reason, "APPROVED", None, last_day, hr_user, hr_user,
-                     vn(submitted + timedelta(days=4), time(10))))
-        cur.execute("UPDATE employees SET employment_status='RESIGNED',resignation_date=%s WHERE employee_id=%s", (last_day, p["id"]))
-        cur.execute("UPDATE users SET is_active=FALSE WHERE employee_id=%s", (p["id"],))
-        cur.execute("""UPDATE contracts SET status='TERMINATED',termination_date=%s,termination_reason=%s,terminated_by=%s
-                       WHERE contract_id=%s""", (last_day, reason, hr_user, p["contract"]))
+    for cases, reason_code, status in (
+        (story["resigned"], "EMPLOYEE_RESIGNATION", "RESIGNED"),
+        (story["terminated"], "EMPLOYER_TERMINATION", "TERMINATED"),
+    ):
+        for number, (p, last_day, reason) in enumerate(cases, 1):
+            if status == "RESIGNED":
+                submitted = last_day - timedelta(days=notice_days(p))
+                rows.append((p["id"], p["contract"], submitted, last_day, reason, "APPROVED", None, last_day,
+                             p["id"], hr_user, vn(submitted + timedelta(days=4), time(10)), vn(submitted, time(9))))
+            cur.execute("UPDATE employees SET employment_status=%s,resignation_date=%s WHERE employee_id=%s",
+                        (status, last_day, p["id"]))
+            cur.execute("UPDATE users SET is_active=FALSE WHERE employee_id=%s", (p["id"],))
+            saved_reason = f"[{reason_code}] [Số QĐ: QD-TV-{last_day.year}-{number:04d}] {reason}"
+            cur.execute("""UPDATE contracts SET status='TERMINATED',termination_date=%s,termination_reason=%s,terminated_by=%s
+                           WHERE contract_id=%s""", (last_day, saved_reason, hr_user, p["contract"]))
     p = story["pending"]
-    rows.append((p["id"], p["contract"], date(2026, 11, 3), date(2026, 11, 3) + timedelta(days=notice_days(p)), "Có định hướng nghề nghiệp mới", "PENDING", None, None, hr_user, None, None))
+    submitted = CUTOFF - timedelta(days=2)
+    rows.append((p["id"], p["contract"], submitted, submitted + timedelta(days=notice_days(p)), "Có định hướng nghề nghiệp mới",
+                 "PENDING", None, None, p["id"], None, None, vn(submitted, time(9))))
     p = story["rejected"]
-    rows.append((p["id"], p["contract"], date(2026, 10, 12), date(2026, 10, 20), "Lý do cá nhân", "REJECTED",
-                 "Chưa đảm bảo thời hạn báo trước theo hợp đồng", None, hr_user, hr_user, vn(date(2026, 10, 14), time(9))))
+    submitted = CUTOFF - timedelta(days=15)
+    rows.append((p["id"], p["contract"], submitted, submitted + timedelta(days=8), "Lý do cá nhân", "REJECTED",
+                 "Chưa đảm bảo thời hạn báo trước theo hợp đồng", None, p["id"], hr_user,
+                 vn(submitted + timedelta(days=2), time(9)), vn(submitted, time(9))))
     insert(cur, "resignation_requests", ["employee_id", "contract_id", "submitted_date", "requested_last_working_date", "reason",
                                          "status", "rejection_reason", "approved_last_working_date", "created_by", "approved_by",
-                                         "approved_at"], rows)
+                                         "approved_at", "created_at"], rows)
 
 
-def seed_audit(cur, rng, people, by_role):
+def seed_audit(cur, people, by_role):
     hr = by_role["HR_DIR"]["id"]
-    rows = [(hr, "CALCULATE_PAYROLL", "payrolls", period, Json({"salary_period": period}), "127.0.0.1", vn(month_end(period) + timedelta(days=3), time(10)))
-            for period in PERIODS]
-    rows += [(hr, "ATTENDANCE_SESSION_RESOLVE", "attendances", None, Json({"note": "Xác minh phiên quên check-out"}), "127.0.0.1",
-              vn(date(2026, 10, 20) + timedelta(days=i), time(10))) for i in range(3)]
-    rows += [(hr, "RESIGNATION_APPROVED", "resignation_requests", "1", Json({"status": "APPROVED"}), "127.0.0.1", vn(date(2026, 9, 5), time(10)))]
-    for p in rng.sample([p for p in people if not p["resign"]], 15):
-        rows.append((p["id"], "LOGIN", "users", str(p["id"]), Json({"username": p["username"]}), "127.0.0.1",
-                     vn(date(2026, 11, 2) + timedelta(days=rng.randint(0, 2)), time(rng.randint(7, 18), rng.randint(0, 59)))))
+    cur.execute("""SELECT salary_period,calculated_at FROM payroll_calculation_runs ORDER BY salary_period""")
+    rows = [(hr, "CALCULATE_PAYROLL", "payrolls", period, Json({"salary_period": period}), "127.0.0.1", at)
+            for period, at in cur.fetchall()]
+    for p in people:
+        if PERIOD_START <= p["join"] <= CUTOFF:
+            rows.append((hr, "EMPLOYEE_CREATED", "employee", str(p["id"]), Json({"join_date": str(p["join"])}),
+                         "127.0.0.1", min(vn(p["join"], time(9)), AS_OF)))
+        if p["resign"]:
+            rows.append((hr, "CONTRACT_TERMINATED", "contract", str(p["contract"]),
+                         Json({"termination_date": str(p["resign"])}), "127.0.0.1", vn(p["resign"], time(10))))
+        if change := p.get("change"):
+            action = "EMPLOYEE_TRANSFERRED" if p["pos"] == change["position"] else "EMPLOYEE_PROMOTED"
+            rows.append((hr, action, "employee", str(p["id"]), Json({"effective_date": str(change["day"])}),
+                         "127.0.0.1", vn(change["day"], time(8))))
     insert(cur, "audit_logs", ["user_id", "action", "entity_name", "entity_id", "new_values", "ip_address", "created_at"], rows)
 
 
-def reset_sequences(cur):
+def reset_sequences(cur, tables):
     cur.execute("""
-        SELECT s.oid::regclass::text, t.oid::regclass::text, a.attname FROM pg_class s
+        SELECT s.relname, t.relname, a.attname FROM pg_class s
         JOIN pg_depend d ON d.objid=s.oid AND d.deptype IN ('a','i') JOIN pg_class t ON t.oid=d.refobjid
         JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=d.refobjsubid
-        WHERE s.relkind='S' AND s.relnamespace='public'::regnamespace""")
+        WHERE s.relkind='S' AND s.relnamespace='public'::regnamespace AND t.relname=ANY(%s)
+        ORDER BY s.relname
+    """, (sorted(tables),))
     for seq, table, column in cur.fetchall():
-        cur.execute(f"SELECT setval(%s, COALESCE((SELECT MAX({column}) FROM {table}), 1), (SELECT COUNT(*)>0 FROM {table}))", (seq,))
+        relation = sql.Identifier("public", seq)
+        cur.execute(sql.SQL("SELECT COALESCE(MAX({}), 0) + 1 FROM {}").format(
+            sql.Identifier(column), sql.Identifier("public", table)))
+        next_id = cur.fetchone()[0]
+        if table not in WIPE and table not in APPEND_ONLY:
+            cur.execute(sql.SQL("SELECT last_value + is_called::int FROM {}").format(relation))
+            next_id = max(next_id, cur.fetchone()[0])
+        # RESTART giúp rollback cả các lần gọi nextval tiếp theo.
+        cur.execute(sql.SQL("ALTER SEQUENCE {} RESTART WITH {}").format(relation, sql.Literal(next_id)))
 
 
-def self_check(cur):
+def self_check(cur, people):
+    periods = list(finished_periods())
+    attendance_periods = periods + [CUTOFF.strftime("%Y-%m")]
     checks = {
-        "60 nhân viên, 60 tài khoản, 58 đăng nhập được":
-            ("""SELECT (SELECT count(*) FROM employees)=60 AND (SELECT count(*) FROM users)=60
-                AND (SELECT count(*) FROM users WHERE is_active)=58""",),
-        "thường trú trải đủ 14 tỉnh thành, khác địa chỉ hiện tại":
-            ("""SELECT count(DISTINCT split_part(permanent_address, ', ', 3))=14
-                AND count(*) FILTER (WHERE permanent_address=current_address)=0 FROM employees""",),
-        "id đơn nghỉ và phiếu lương bắt đầu từ 1":
-            ("SELECT (SELECT min(request_id) FROM leave_requests)=1 AND (SELECT min(payroll_id) FROM payrolls)=1",),
-        "9 nhân sự gốc giữ đúng mã": ("""SELECT count(*)=9 FROM employees WHERE employee_code IN
-            ('TZ-001','TZ-002','TZ-003','TZ-004','TZ-005','TZ-006','TZ-007','TZ-008','TZ-DIR')""",),
-        "Giám đốc tên Phạm Nguyệt Vượng": ("SELECT count(*)=1 FROM employees WHERE employee_code='TZ-DIR' AND full_name='Phạm Nguyệt Vượng'",),
-        "người nghỉ giữa kỳ có phiếu tháng cuối":
-            ("""SELECT count(*)=2 FROM payrolls p JOIN employees e USING(employee_id)
-                WHERE e.employment_status='RESIGNED' AND p.salary_period=to_char(e.resignation_date,'YYYY-MM')""",),
-        "phiếu lương dùng đúng lương hợp đồng":
-            ("""SELECT count(*)=0 FROM payrolls p WHERE NOT EXISTS (SELECT 1 FROM contracts c
-                WHERE c.employee_id=p.employee_id AND c.basic_salary=p.contract_salary)""",),
-        "không chấm công từ hôm nay": ("SELECT count(*)=0 FROM attendances WHERE work_date>=%s", (CUTOFF,)),
-        "không còn lượt mở chặn check-in":
-            ("SELECT count(*)=0 FROM attendances WHERE check_in_time IS NOT NULL AND check_out_time IS NULL",),
-        "người đang làm có đúng 1 hợp đồng ACTIVE":
-            ("""SELECT count(*)=0 FROM employees e WHERE employment_status IN ('ACTIVE','PROBATION')
-                AND (SELECT count(*) FROM contracts c WHERE c.employee_id=e.employee_id AND c.status='ACTIVE')<>1""",),
-        "hợp đồng ACTIVE chưa hết hạn": ("SELECT count(*)=0 FROM contracts WHERE status='ACTIVE' AND end_date<%s", (CUTOFF,)),
-        "không có lương âm": ("SELECT count(*)=0 FROM payrolls WHERE net_salary<0",),
-        "không có phiếu lương trước ngày vào làm":
-            ("""SELECT count(*)=0 FROM payrolls p JOIN employees e USING(employee_id)
-                WHERE (p.salary_period||'-01')::date + interval '1 month' <= e.join_date""",),
-        "không có phiếu lương sau ngày nghỉ":
-            ("""SELECT count(*)=0 FROM payrolls p JOIN employees e USING(employee_id)
-                WHERE e.resignation_date < (p.salary_period||'-01')::date""",),
-        "08 và 09 đã PAID, 10 là DRAFT":
-            ("""SELECT bool_and(CASE WHEN salary_period='2026-10' THEN payment_status='DRAFT' ELSE payment_status='PAID' END) FROM payrolls""",),
-        "chữ ký đối soát khớp":
-            ("SELECT count(*)=0 FROM overtime_reconciliations WHERE source_signature<>public.ot_reconciliation_source_signature(request_id)",),
-        "mã hợp đồng HD-YYYY-NNNN": ("SELECT count(*)=0 FROM contracts WHERE contract_number !~ '^HD-[0-9]{4}-[0-9]{4}$'",),
-        "lương hợp đồng trong khung chức vụ":
-            ("""SELECT count(*)=0 FROM contracts c JOIN positions p USING(position_id)
-                WHERE c.basic_salary NOT BETWEEN p.base_salary_min AND p.base_salary_max""",),
-        "thử việc 30-180 ngày":
-            ("SELECT count(*)=0 FROM contracts WHERE contract_type='PROBATION' AND end_date-start_date+1 NOT BETWEEN 30 AND 180",),
-        "đơn nghỉ ốm/thai sản có minh chứng":
-            ("SELECT count(*)=0 FROM leave_requests WHERE leave_type_id IN (2,3) AND attachment_url IS NULL",),
-        "đơn HR/Admin do Giám đốc duyệt":
-            ("""SELECT count(*)=0 FROM leave_requests l JOIN users u USING(employee_id) JOIN user_roles ur USING(user_id)
-                WHERE ur.role_id IN (1,2) AND l.status='HR_APPROVED' AND l.director_approver_id IS NULL""",),
-        "thôi việc báo trước đúng hạn":
-            ("""SELECT count(*)=0 FROM resignation_requests r JOIN contracts c USING(contract_id) WHERE r.status<>'REJECTED'
-                AND r.requested_last_working_date-r.submitted_date < CASE c.contract_type WHEN 'INDEFINITE' THEN 45 WHEN 'PROBATION' THEN 3 ELSE 30 END""",),
-        "thai sản không có phiếu lương từ tháng nghỉ":
-            ("""SELECT count(*)=0 FROM payrolls p JOIN employees e USING(employee_id)
-                WHERE e.employment_status='ON_LEAVE' AND p.salary_period>='2026-10'""",),
-        "phụ cấp dự án đúng định mức":
-            ("""SELECT count(*)=0 FROM project_members m LEFT JOIN project_role_allowances a
-                ON a.project_id=m.project_id AND a.role_code=m.project_role
-                WHERE a.allowance_amount IS DISTINCT FROM m.project_allowance""",),
-        "giờ OT đã xác nhận có trong lương":
-            ("SELECT count(*)>0 FROM payroll_details WHERE item_code='OVERTIME'",),
-        "có đủ OT Chủ nhật và Lễ":
-            ("SELECT count(*)>=2 FROM payroll_details WHERE item_code='OVERTIME' AND (calculation_formula LIKE '%%Chủ nhật%%' OR calculation_formula LIKE '%%Lễ/Tết%%')",),
+        "Đủ nhân viên, tài khoản và đúng trạng thái khóa": (
+            """SELECT (SELECT count(*) FROM employees)=%s AND (SELECT count(*) FROM users)=%s
+               AND NOT EXISTS (SELECT 1 FROM employees e JOIN users u USING(employee_id)
+                    WHERE u.is_active <> (e.resignation_date IS NULL))""", (len(people), len(people))),
+        "Đủ bảng công từng tháng": (
+            "SELECT array_agg(DISTINCT to_char(work_date,'YYYY-MM') ORDER BY to_char(work_date,'YYYY-MM'))=%s FROM attendances",
+            (attendance_periods,)),
+        "Đủ công cho ca đã hoàn tất, công đúng chi nhánh và lịch ca": (
+            """SELECT NOT EXISTS (
+                SELECT 1 FROM work_schedules s LEFT JOIN attendances a USING (employee_id,work_date)
+                WHERE s.ends_at <= %s AND (a.attendance_id IS NULL OR (a.store_id,a.shift_id)<>(s.store_id,s.shift_id)))""",
+            (AS_OF,)),
+        "Không có công ngoài thời gian làm việc": (
+            """SELECT NOT EXISTS (SELECT 1 FROM attendances a JOIN employees e USING(employee_id)
+                WHERE a.work_date < greatest(e.join_date,%s) OR a.work_date > %s
+                      OR a.work_date > e.resignation_date OR a.check_in_time > %s OR a.check_out_time > %s)""",
+            (PERIOD_START, CUTOFF, AS_OF, AS_OF)),
+        "Có đủ vắng không phép, nghỉ phép và nghỉ thai sản": (
+            """SELECT count(DISTINCT status)=3
+               FROM attendances WHERE status IN ('ABSENT','ANNUAL_LEAVE','MATERNITY_LEAVE')""",),
+        "Có 3 đợt thai sản, gồm đang nghỉ và đã trở lại": (
+            """SELECT count(*)=3 AND count(*) FILTER (WHERE e.employment_status='ON_LEAVE')=1
+               FROM leave_requests l JOIN employees e USING(employee_id)
+               WHERE l.leave_type_id=3 AND l.status='HR_APPROVED' AND l.total_days=180""",),
+        "Nhân viên thôi việc và chấm dứt hợp đồng có phiếu kỳ cuối": (
+            """SELECT NOT EXISTS (SELECT 1 FROM employees e WHERE e.resignation_date IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM payrolls p WHERE p.employee_id=e.employee_id
+                                  AND p.salary_period=to_char(e.resignation_date,'YYYY-MM')))
+               AND count(*) FILTER (WHERE employment_status='RESIGNED')=3
+               AND count(*) FILTER (WHERE employment_status='TERMINATED')=2 FROM employees""",),
+        "Có hợp đồng gia hạn liền mạch và nhân sự mới": (
+            """SELECT (SELECT count(*) FROM contracts c JOIN contracts old ON old.contract_id=c.previous_contract_id
+                       WHERE old.employee_id=c.employee_id AND old.status='EXPIRED' AND c.start_date=old.end_date+1) >= 5
+               AND (SELECT count(*) FROM employees WHERE join_date >= %s) >= 4""", (CUTOFF-timedelta(days=60),)),
+        "Có 3 thăng chức, 3 điều chuyển và phụ lục đang hiệu lực": (
+            """SELECT count(*) FILTER (WHERE r.request_type='PROMOTION')=3 AND count(*) FILTER (WHERE r.request_type='TRANSFER')=3
+               FROM promotion_requests r JOIN contract_amendments a ON a.promotion_request_id=r.request_id
+               JOIN position_histories h ON h.promotion_request_id=r.request_id
+               WHERE r.status='APPLIED' AND a.status='ACTIVE'""",),
+        "Hợp đồng đang hiệu lực, đúng khung lương chức vụ": (
+            """SELECT NOT EXISTS (
+                SELECT 1 FROM employees e WHERE e.employment_status IN ('ACTIVE','ON_LEAVE','PROBATION') AND
+                 (SELECT count(*) FROM contracts c WHERE c.employee_id=e.employee_id AND c.status='ACTIVE'
+                  AND c.start_date<=%s AND COALESCE(c.end_date,%s)>=%s)<>1)
+               AND NOT EXISTS (SELECT 1 FROM contracts c JOIN positions pos USING(position_id)
+                       WHERE c.basic_salary NOT BETWEEN pos.base_salary_min AND pos.base_salary_max)
+               AND NOT EXISTS (SELECT 1 FROM contract_amendments a JOIN positions pos USING(position_id)
+                       WHERE a.basic_salary NOT BETWEEN pos.base_salary_min AND pos.base_salary_max)""",
+            (CUTOFF, CUTOFF, CUTOFF)),
+        "Đủ kỳ lương đã chốt, kỳ hiện tại để trống": (
+            """SELECT array_agg(DISTINCT salary_period ORDER BY salary_period)=%s::varchar[]
+               AND bool_and(CASE WHEN salary_period=%s THEN payment_status='CONFIRMED'
+                                 ELSE payment_status='PAID' AND payment_date IS NOT NULL END) FROM payrolls""",
+            (periods, periods[-1])),
+        "Đúng số phiếu theo nhân sự đủ điều kiện từng kỳ": (
+            """SELECT NOT EXISTS (
+                SELECT 1 FROM unnest(%s::text[]) AS m(period) CROSS JOIN employees e
+                CROSS JOIN LATERAL (
+                    SELECT (m.period||'-01')::date AS lo, ((m.period||'-01')::date+interval '1 month - 1 day')::date AS hi
+                ) d
+                LEFT JOIN payrolls p ON p.salary_period=m.period AND p.employee_id=e.employee_id
+                LEFT JOIN LATERAL fn_payroll_contract(e.employee_id,d.lo,d.hi) c ON true
+                WHERE fn_payroll_employee_eligible(e.employee_id,d.lo,d.hi) <> (p.payroll_id IS NOT NULL)
+                   OR (p.payroll_id IS NOT NULL AND (c.basic_salary IS DISTINCT FROM p.contract_salary
+                       OR p.standard_working_days <> fn_payroll_standard_days(m.period::varchar))))""", (periods,)),
+        "Quỹ Gross, bảo hiểm và Net khớp từng phiếu": (
+            """SELECT NOT EXISTS (SELECT 1 FROM payrolls
+                  WHERE gross_income <> total_earnings+total_allowances+total_bonuses
+                     OR net_salary <> gross_income-total_deductions OR net_salary<0
+                     OR total_insurance<0 OR total_insurance>total_deductions)""",),
+        "Phụ cấp dự án và tăng ca đã đối soát có trong lương": (
+            """SELECT (SELECT count(*) FROM projects WHERE start_date BETWEEN '2025-01-01' AND '2025-12-31')>=3
+                  AND EXISTS (SELECT 1 FROM payroll_details WHERE item_code='PROJECT_ALLOWANCE')
+                  AND EXISTS (SELECT 1 FROM payroll_details WHERE item_code='OVERTIME')
+                  AND NOT EXISTS (SELECT 1 FROM overtime_reconciliations
+                                  WHERE source_signature<>public.ot_reconciliation_source_signature(request_id))""",),
     }
     failed = []
-    for name, query in checks.items():
+    for label, query in checks.items():
         cur.execute(*query)
-        ok = cur.fetchone()[0]
-        print(f"  [{'OK' if ok else 'LỖI'}] {name}")
-        if not ok:
-            failed.append(name)
+        passed = cur.fetchone()[0]
+        print(f"  [{'OK' if passed else 'LỖI'}] {label}", flush=True)
+        if not passed:
+            failed.append(label)
     if failed:
         raise SystemExit(f"Tự kiểm tra thất bại, rollback: {failed}")
+    cur.execute("""SELECT salary_period,count(*),round(sum(gross_income)),round(sum(net_salary))
+                   FROM payrolls GROUP BY salary_period ORDER BY salary_period""")
+    for period, count, gross, net in cur.fetchall():
+        print(f"  {period}: {count:2d} phiếu, gross {gross:>11,.0f} đ, net {net:>11,.0f} đ", flush=True)
 
 
 def main():
@@ -932,27 +1134,35 @@ def main():
     by_role = {p["pos"]: p for p in people if p["pos"] in ("ADMIN_SYS", "DIRECTOR", "HR_DIR")}
     hr_user = by_role["HR_DIR"]["id"]
 
-    conn = psycopg2.connect(url)
+    conn = psycopg2.connect(url, connect_timeout=10)
     try:
         with conn.cursor() as cur:
+            cur.execute("SET LOCAL lock_timeout='15s'")
             cur.execute("SET LOCAL statement_timeout=0")
+            cur.execute("SET LOCAL search_path=public,extensions")
+            cur.execute("SET LOCAL TIME ZONE 'Asia/Ho_Chi_Minh'")
+            cur.execute("SELECT pg_advisory_xact_lock(hashtext('techzone.seed_clean_data'))")
+            print(f"Tạo dữ liệu công từ {PERIOD_START:%d/%m/%Y} đến {AS_OF:%d/%m/%Y %H:%M}.", flush=True)
             wipe(cur)
+            seed_calendar(cur)
             seed_people(cur, rng, people, pw_hash)
             seed_contracts(cur, rng, people, hr_user)
+            seed_changes(cur, people, by_role)
             schedules, next_sched = seed_schedules(cur, people, hr_user)
-            leave_days, leave_count = seed_leaves(cur, rng, people, by_role)
+            leave_days, leave_count = seed_leaves(cur, rng, people, by_role, schedules)
             att_rows, att_index, next_att = seed_attendance(cur, rng, people, schedules, leave_days)
             recon, ot_count = seed_overtime(cur, rng, people, by_role, schedules, att_rows, att_index, next_sched, next_att)
             members = seed_projects(cur, rng, people)
             sales = seed_sales(cur, rng, people)
-            finish_people(cur, people, story, by_role)
-            run_payroll(cur, hr_user)
+            finish_people(cur, story, by_role)
             finalize_reconciliations(cur, recon, hr_user)
-            seed_audit(cur, rng, people, by_role)
-            reset_sequences(cur)
+            print("Tính lương bằng thủ tục PostgreSQL hiện hành.", flush=True)
+            run_payroll(cur, hr_user, people)
+            seed_audit(cur, people, by_role)
+            reset_sequences(cur, set(WIPE) | set(APPEND_ONLY))
             print(f"Sinh xong: {len(people)} NV, {len(schedules)} lịch, {len(att_rows)} chấm công, {leave_count} đơn nghỉ, "
                   f"{ot_count} đơn OT, {members} thành viên dự án, {sales} dòng doanh số")
-            self_check(cur)
+            self_check(cur, people)
         if args.yes_wipe:
             conn.commit()
             print("Đã COMMIT.")
