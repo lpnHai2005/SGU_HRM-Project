@@ -16,6 +16,7 @@ import os
 import re
 from app.api.deps import get_current_user, client_ip_var
 from app.core.attendance import MAX_SESSION_HOURS, local_now
+from app.core.attendance_calendar import monthly_calendar
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.work_schedule import scope
@@ -167,27 +168,34 @@ def verified_ot_metrics(reconciliations, sessions, period_start, period_end):
     return employee_hours, session_hours, session_request_ids, ambiguous_session_ids
 
 
-async def get_late_policy_settings(db: AsyncSession) -> tuple[int, int]:
-    """
-    Read late policy settings from system settings / company policy table if present,
-    otherwise fallback safely to standard company regulations:
-    LATE_TOLERANCE_MINUTES = 15
-    LATE_PENALTY_AMOUNT = 50000
-    """
+LATE_POLICY_SELECT = """
+    SELECT setting_key, setting_value FROM public.system_settings
+    WHERE setting_key IN ('LATE_TOLERANCE_MINUTES', 'LATE_PENALTY_AMOUNT')
+"""
+
+
+def _late_policy_values(rows) -> tuple[int, int]:
     tolerance = DEFAULT_LATE_TOLERANCE_MINUTES
     penalty = DEFAULT_LATE_PENALTY_AMOUNT
     try:
+        for key, value in rows:
+            if key == 'LATE_TOLERANCE_MINUTES' and value:
+                tolerance = int(float(value))
+            elif key == 'LATE_PENALTY_AMOUNT' and value:
+                penalty = int(float(value))
+    except (ValueError, TypeError, OverflowError) as e:
+        logger.debug("Invalid late policy setting: %s", e)
+    return tolerance, penalty
+
+
+async def get_late_policy_settings(db: AsyncSession) -> tuple[int, int]:
+    try:
         check_table = await db.execute(text("SELECT to_regclass('public.system_settings') IS NOT NULL"))
         if check_table.scalar_one():
-            rows = (await db.execute(text("SELECT setting_key, setting_value FROM public.system_settings WHERE setting_key IN ('LATE_TOLERANCE_MINUTES', 'LATE_PENALTY_AMOUNT')"))).all()
-            for k, v in rows:
-                if k == 'LATE_TOLERANCE_MINUTES' and v:
-                    tolerance = int(float(v))
-                elif k == 'LATE_PENALTY_AMOUNT' and v:
-                    penalty = int(float(v))
+            return _late_policy_values((await db.execute(text(LATE_POLICY_SELECT))).all())
     except Exception as e:
         logger.debug("Policy settings query failed, falling back to defaults: %s", e)
-    return tolerance, penalty
+    return DEFAULT_LATE_TOLERANCE_MINUTES, DEFAULT_LATE_PENALTY_AMOUNT
 
 
 def is_valid_late_session(row: dict, tolerance_minutes: int = 15) -> bool:
@@ -794,40 +802,8 @@ def summarize_work_sessions(rows: list[dict]) -> dict:
 @router.get('/monthly-attendance')
 async def monthly_attendance(period:str=Query(...,pattern=r'^\d{4}-(0[1-9]|1[0-2])$'),
     employee_id:int|None=None,department_id:int|None=None,store_id:int|None=None,status:str|None=None,
-    user=Depends(get_current_user),db:AsyncSession=Depends(get_db),detail:bool=True):
+    user=Depends(get_current_user),db:AsyncSession=Depends(get_db),detail:bool=True,calendar:bool=False):
     """Monthly attendance summary with working-hour totals and session details."""
-    tolerance_minutes, penalty_amount = await get_late_policy_settings(db)
-    
-    # Lấy ngày công chuẩn động theo lịch & ghi đè từ view v_payroll_period_working_days
-    # (Migration 20261031_flexible_standard_days_and_multi_tier_ot.sql - Commit b80a8c4)
-    standard_working_days = 26.0
-    standard_working_days_info = None
-    try:
-        std_row = (await db.execute(text("""
-            SELECT salary_period, calendar_days, sundays_count, holidays_count,
-                   auto_standard_days, manual_standard_days, locked_standard_days,
-                   applied_standard_days, is_manual_override, is_locked, reason
-            FROM public.v_payroll_period_working_days
-            WHERE salary_period = :period
-        """), {"period": period})).mappings().first()
-        if std_row and std_row.get("applied_standard_days") is not None:
-            standard_working_days = float(std_row["applied_standard_days"])
-            standard_working_days_info = {
-                "applied_standard_days": standard_working_days,
-                "auto_standard_days": float(std_row["auto_standard_days"]) if std_row.get("auto_standard_days") is not None else None,
-                "manual_standard_days": float(std_row["manual_standard_days"]) if std_row.get("manual_standard_days") is not None else None,
-                "locked_standard_days": float(std_row["locked_standard_days"]) if std_row.get("locked_standard_days") is not None else None,
-                "is_manual_override": bool(std_row["is_manual_override"]) if std_row.get("is_manual_override") is not None else False,
-                "is_locked": bool(std_row["is_locked"]) if std_row.get("is_locked") is not None else False,
-                "calendar_days": int(std_row["calendar_days"]) if std_row.get("calendar_days") is not None else None,
-                "sundays_count": int(std_row["sundays_count"]) if std_row.get("sundays_count") is not None else None,
-                "holidays_count": int(std_row["holidays_count"]) if std_row.get("holidays_count") is not None else None,
-                "reason": std_row.get("reason"),
-            }
-    except Exception as e:
-        logger.warning("Không thể lấy ngày công chuẩn từ v_payroll_period_working_days: %s", e)
-        standard_working_days = 26.0
-
     from calendar import monthrange
     year,month=map(int,period.split('-'))
     start,end=date(year,month,1),date(year,month,monthrange(year,month)[1])
@@ -837,15 +813,55 @@ async def monthly_attendance(period:str=Query(...,pattern=r'^\d{4}-(0[1-9]|1[0-2
         if value is not None:
             params[name]=value
             where+=f' AND e.{name}=:{name}'
-    people=[dict(r) for r in (await db.execute(text('''SELECT e.employee_id,e.employee_code,e.full_name AS employee_name,
-        d.department_name,s.store_name FROM employees e LEFT JOIN departments d USING(department_id)
-        LEFT JOIN stores s USING(store_id) WHERE (e.employment_status IN ('ACTIVE','PROBATION') OR EXISTS
-        (SELECT 1 FROM attendances a WHERE a.employee_id=e.employee_id AND a.work_date BETWEEN :start AND :end))'''+where+
-        ' ORDER BY s.store_name,d.department_name,e.full_name,e.employee_id'),params)).mappings().all()]
+    calendar_people = '''OR EXISTS (
+        SELECT 1 FROM work_schedules ws WHERE ws.employee_id=e.employee_id AND ws.cancelled_at IS NULL
+        AND ws.work_date BETWEEN :start AND :end
+    ) OR EXISTS (
+        SELECT 1 FROM leave_requests lr WHERE lr.employee_id=e.employee_id AND lr.status='HR_APPROVED'
+        AND lr.start_date<=:end AND lr.end_date>=:start
+    )''' if calendar else ''
+    people_sql = f'''
+        SELECT e.employee_id,e.employee_code,e.full_name AS employee_name,d.department_name,s.store_name
+        FROM employees e LEFT JOIN departments d USING(department_id) LEFT JOIN stores s USING(store_id)
+        WHERE (e.employment_status IN ('ACTIVE','PROBATION') OR EXISTS (
+            SELECT 1 FROM attendances a WHERE a.employee_id=e.employee_id AND a.work_date BETWEEN :start AND :end
+        ) {calendar_people}) {where}
+        ORDER BY s.store_name,d.department_name,e.full_name,e.employee_id
+    '''
+
+    sources = (await db.execute(text('''
+        SELECT to_regclass('public.system_settings') IS NOT NULL AS policy,
+               to_regclass('public.v_payroll_period_working_days') IS NOT NULL AS working_days,
+               to_regclass('public.v_overtime_verified_current') IS NOT NULL AS verified_ot
+    '''))).mappings().one()
+    policy_sql = f"ARRAY(SELECT jsonb_build_array(setting_key, setting_value) FROM ({LATE_POLICY_SELECT}) settings)" if sources['policy'] else 'NULL'
+    standard_sql = '''(
+        SELECT row_to_json(standard) FROM (
+            SELECT calendar_days, sundays_count, holidays_count,
+                   auto_standard_days, manual_standard_days, locked_standard_days,
+                   applied_standard_days, is_manual_override, is_locked, reason
+            FROM public.v_payroll_period_working_days WHERE salary_period = :period LIMIT 1
+        ) standard
+    )''' if sources['working_days'] else 'NULL'
+    metadata = (await db.execute(text(f'''
+        SELECT ARRAY(SELECT row_to_json(person) FROM ({people_sql}) person) AS people,
+               {policy_sql} AS late_policy, {standard_sql} AS standard_working_days_info
+    '''), {**params, 'period': period})).mappings().one()
+    people = metadata['people']
+    tolerance_minutes, penalty_amount = _late_policy_values(metadata['late_policy'] or [])
+    standard_working_days = 26.0
+    standard_working_days_info = metadata['standard_working_days_info']
+    if standard_working_days_info and standard_working_days_info['applied_standard_days'] is not None:
+        for key in ('applied_standard_days', 'auto_standard_days', 'manual_standard_days', 'locked_standard_days'):
+            if standard_working_days_info[key] is not None:
+                standard_working_days_info[key] = float(standard_working_days_info[key])
+        for key in ('is_manual_override', 'is_locked'):
+            standard_working_days_info[key] = bool(standard_working_days_info[key])
+        standard_working_days = standard_working_days_info['applied_standard_days']
+    else:
+        standard_working_days_info = None
     ids=[p['employee_id'] for p in people]
-    verified_ot_source_available = bool((await db.execute(text(
-        "SELECT to_regclass('public.v_overtime_verified_current') IS NOT NULL"
-    ))).scalar_one())
+    verified_ot_source_available = sources['verified_ot']
     if not ids: return {'period':period,'employees':[],'summary':{
         'total_employees':0,'with_attendance':0,'without_attendance':0,'flagged_sessions':0,
         'total_working_days':0.0,'total_actual_work_hours':0.0,
@@ -858,9 +874,11 @@ async def monthly_attendance(period:str=Query(...,pattern=r'^\d{4}-(0[1-9]|1[0-2
         'verified_ot_source_available': verified_ot_source_available,
         'standard_working_days': standard_working_days,
     },'late_tolerance_minutes':tolerance_minutes,'late_penalty_amount':penalty_amount,'excessive_late_threshold_minutes':EXCESSIVE_LATE_THRESHOLD_MINUTES,
-    'standard_working_days': standard_working_days, 'standard_working_days_info': standard_working_days_info}
+    'standard_working_days': standard_working_days, 'standard_working_days_info': standard_working_days_info,
+    **({'calendar': {'today': local_now().date().isoformat(), 'holidays': {}}} if calendar else {})}
     params['ids']=ids
     sessions=[dict(r) for r in (await db.execute(text('''SELECT a.attendance_id,a.employee_id,a.store_id,a.work_date,a.check_in_time,a.check_out_time,
+        a.shift_id,
         a.actual_work_hours,a.late_minutes,a.early_minutes,a.overtime_hours,a.status,a.notes,a.attendance_context,
         COALESCE(a.attendance_context->>'schedule_status','LEGACY_UNKNOWN') AS schedule_status,
         sh.shift_name,sh.start_time AS scheduled_start,sh.end_time AS scheduled_end,sh.work_hours AS scheduled_hours,
@@ -870,40 +888,54 @@ async def monthly_attendance(period:str=Query(...,pattern=r'^\d{4}-(0[1-9]|1[0-2
         FROM attendances a LEFT JOIN work_shifts sh USING(shift_id) LEFT JOIN stores s ON a.store_id=s.store_id
         LEFT JOIN attendance_overtime_approvals ota ON ota.attendance_id=a.attendance_id AND ota.decision='APPROVED'
         WHERE a.employee_id=ANY(:ids) AND a.work_date BETWEEN :start AND :end ORDER BY a.work_date,a.check_in_time,a.attendance_id'''),params)).mappings().all()]
-    planned={r['employee_id']:{'hours':float(r['hours']),'days':int(r['days'])} for r in (await db.execute(text('''SELECT ws.employee_id,
-        COUNT(DISTINCT ws.work_date) AS days,
-        SUM(COALESCE(sh.work_hours, (EXTRACT(EPOCH FROM (sh.end_time-sh.start_time+CASE WHEN sh.end_time<=sh.start_time THEN interval '1 day' ELSE interval '0 day' END))/3600 - COALESCE(sh.break_minutes, 0)/60.0))) AS hours
-        FROM work_schedules ws JOIN work_shifts sh USING(shift_id) WHERE ws.employee_id=ANY(:ids)
-          AND ws.work_date BETWEEN :start AND :end
-          AND (ws.cancelled_at IS NULL OR EXISTS (
-              SELECT 1 FROM attendances prior WHERE prior.employee_id=ws.employee_id
-              AND prior.attendance_context->'planned'->>'schedule_id'=ws.schedule_id::text))
-          GROUP BY ws.employee_id'''),params)).mappings().all()}
-    leaves=[dict(r) for r in (await db.execute(text('''SELECT lr.request_id,lr.employee_id,lr.start_date,lr.end_date,lr.total_days,
-        COALESCE(lt.is_paid, TRUE) AS is_paid, lt.type_name
-        FROM leave_requests lr
-        LEFT JOIN leave_types lt USING(leave_type_id)
-        WHERE lr.employee_id=ANY(:ids) AND lr.status='HR_APPROVED'
-          AND lr.start_date<=:end AND lr.end_date>=:start ORDER BY lr.start_date,lr.request_id'''),params)).mappings().all()]
     month_start_utc = datetime.combine(start, time.min, tzinfo=VIETNAM_TZ).astimezone(timezone.utc)
     month_end_utc = datetime.combine(end + timedelta(days=1), time.min,
                                      tzinfo=VIETNAM_TZ).astimezone(timezone.utc)
-    verified_rows = []
-    if verified_ot_source_available:
-        verified_rows = (await db.execute(text('''
-            SELECT employee_id,request_id,starts_at,ends_at,verified_microseconds,
-                   eligible_intervals,attendance_ids
-            FROM public.v_overtime_verified_current
-            WHERE employee_id=ANY(:ids) AND starts_at<:period_end AND ends_at>:period_start
-        '''), {"ids": ids, "period_start": month_start_utc, "period_end": month_end_utc})).mappings().all()
+    verified_sql = '''ARRAY(SELECT row_to_json(verified) FROM (
+        SELECT employee_id, request_id, verified_microseconds, eligible_intervals, attendance_ids
+        FROM public.v_overtime_verified_current
+        WHERE employee_id=ANY(:ids) AND starts_at<:period_end AND ends_at>:period_start
+    ) verified)''' if verified_ot_source_available else 'NULL'
+    monthly_inputs = (await db.execute(text(f'''
+        SELECT ARRAY(SELECT row_to_json(scheduled) FROM (
+            SELECT ws.employee_id, COUNT(DISTINCT ws.work_date) AS days,
+                SUM(COALESCE(sh.work_hours, (EXTRACT(EPOCH FROM (sh.end_time-sh.start_time+
+                    CASE WHEN sh.end_time<=sh.start_time THEN interval '1 day' ELSE interval '0 day' END
+                ))/3600 - COALESCE(sh.break_minutes, 0)/60.0))) AS hours
+            FROM work_schedules ws JOIN work_shifts sh USING(shift_id)
+            WHERE ws.employee_id=ANY(:ids) AND ws.work_date BETWEEN :start AND :end
+              AND (ws.cancelled_at IS NULL OR EXISTS (
+                  SELECT 1 FROM attendances prior WHERE prior.employee_id=ws.employee_id
+                  AND prior.attendance_context->'planned'->>'schedule_id'=ws.schedule_id::text))
+            GROUP BY ws.employee_id
+        ) scheduled) AS planned,
+        ARRAY(SELECT row_to_json(approved_leave) FROM (
+            SELECT lr.request_id, lr.employee_id, lr.start_date, lr.end_date, lr.total_days,
+                   COALESCE(lt.is_paid, TRUE) AS is_paid, lt.type_name, lt.type_code
+            FROM leave_requests lr LEFT JOIN leave_types lt USING(leave_type_id)
+            WHERE lr.employee_id=ANY(:ids) AND lr.status='HR_APPROVED'
+              AND lr.start_date<=:end AND lr.end_date>=:start
+            ORDER BY lr.start_date, lr.request_id
+        ) approved_leave) AS leaves,
+        {verified_sql} AS verified_ot
+    '''), {**params, 'period_start': month_start_utc, 'period_end': month_end_utc})).mappings().one()
+    planned = {row['employee_id']: row for row in monthly_inputs['planned']}
+    leaves = monthly_inputs['leaves']
+    for leave in leaves:
+        leave['start_date'] = date.fromisoformat(leave['start_date'])
+        leave['end_date'] = date.fromisoformat(leave['end_date'])
     ot_verified, ot_session_hours, ot_session_request_ids, ambiguous_ot_sessions = verified_ot_metrics(
-        [dict(row) for row in verified_rows], sessions, start, end)
+        monthly_inputs['verified_ot'] or [], sessions, start, end)
     sessions_by_employee = defaultdict(list)
     leaves_by_employee = defaultdict(list)
     for leave in leaves:
         leaves_by_employee[leave["employee_id"]].append(leave)
     for s in sessions:
         enrich_session_record(s, tolerance_minutes)
+        if calendar and s['check_in_time'] and not s['check_out_time']:
+            window = _shift_window(s)
+            if window:
+                s['calendar_shift_end'] = window[1]
         attendance_id = int(s["attendance_id"])
         s["verified_ot_hours"] = round(ot_session_hours.get(attendance_id, 0.0), 2)
         s["has_verified_ot"] = s["verified_ot_hours"] > 0
@@ -950,8 +982,8 @@ async def monthly_attendance(period:str=Query(...,pattern=r'^\d{4}-(0[1-9]|1[0-2
 
         work = summarize_work_sessions(rows)
         person.update(
-            scheduled_days=sched_info['days'],
-            scheduled_hours=sched_info['hours'],
+            scheduled_days=int(sched_info['days']),
+            scheduled_hours=float(sched_info['hours']),
             **work,
             overtime_hours=sum(float(r['overtime_hours'] or 0) for r in rows),
             verified_ot_hours=(round(ot_verified.get(person['employee_id'], 0.0), 2)
@@ -1019,6 +1051,7 @@ async def monthly_attendance(period:str=Query(...,pattern=r'^\d{4}-(0[1-9]|1[0-2
         'total_actual_work_hours': round(sum(p['actual_work_hours'] for p in result), 2),
         'standard_working_days': standard_working_days,
     }
+    calendar_info = await monthly_calendar(db, params, result, sessions, leaves) if calendar else None
     return {
         'period': period,
         'employees': result,
@@ -1028,6 +1061,7 @@ async def monthly_attendance(period:str=Query(...,pattern=r'^\d{4}-(0[1-9]|1[0-2
         'late_tolerance_minutes': tolerance_minutes,
         'late_penalty_amount': penalty_amount,
         'excessive_late_threshold_minutes': EXCESSIVE_LATE_THRESHOLD_MINUTES,
+        **({'calendar': calendar_info} if calendar else {}),
     }
 
 @router.get('/notifications')

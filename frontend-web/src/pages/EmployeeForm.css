@@ -23,3 +23,418 @@
 
 /* Thông báo lỗi luôn nhìn thấy dù đang cuộn xuống cuối form */
 .ef-form > .alert-error { position: sticky; top: 0; z-index: 3; background-color: var(--surface-card); background-image: linear-gradient(var(--status-error-bg), var(--status-error-bg)); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12); }
+
+.employees-page {
+  container: employees / inline-size;
+}
+
+.employees-page-header {
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.employees-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  align-items: start;
+}
+
+.has-profile .employees-layout {
+  grid-template-columns: minmax(0, 1.12fr) minmax(360px, 1fr);
+}
+
+.employees-list {
+  min-width: 0;
+}
+
+.employees-list .table-container {
+  border: 0;
+  border-radius: 0;
+}
+
+.employees-filters {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.employees-filters .search-box {
+  flex: 1 1 220px;
+  max-width: none;
+  min-width: 0;
+}
+
+.employees-filters .form-select {
+  width: auto;
+  max-width: 100%;
+}
+
+.employee-row {
+  cursor: pointer;
+}
+
+.employees-list .employee-row[data-selected='true'] td {
+  background: var(--sidebar-active-bg);
+}
+
+.employee-row-trigger {
+  width: 100%;
+  border: 0;
+  border-radius: var(--radius-xs);
+  padding: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+
+.employee-row-trigger .table-user-details {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.employee-row-trigger .table-user-name {
+  white-space: normal;
+}
+
+.employees-list .employees-table-chevron {
+  width: var(--space-8);
+  padding-inline: var(--space-2);
+  color: var(--text-secondary);
+}
+
+.employees-table-chevron svg {
+  display: block;
+  width: var(--space-4);
+  height: var(--space-4);
+}
+
+.employees-row-code {
+  display: none;
+}
+
+.has-profile .employees-table-extra {
+  display: none;
+}
+
+.has-profile .employees-row-code {
+  display: block;
+  font-family: var(--font-mono);
+}
+
+.employee-profile {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  position: sticky;
+  top: calc(var(--topbar-height) + var(--space-4));
+  max-height: calc(100dvh - var(--topbar-height) - 2 * var(--space-4));
+}
+
+.employee-profile-header {
+  display: grid;
+  gap: var(--space-4);
+  padding: var(--space-4);
+}
+
+.employee-profile-identity {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+.employee-profile .employee-profile-avatar {
+  width: 44px;
+  height: 44px;
+  font-size: var(--text-sm);
+  overflow: hidden;
+}
+
+.employee-profile-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.employee-profile-person {
+  flex: 1;
+  min-width: 0;
+}
+
+.employee-profile-person h2 {
+  margin: 0 0 var(--space-1);
+  color: var(--text-primary);
+  font-size: var(--text-xl);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+  scroll-margin-top: calc(var(--topbar-height) + var(--space-4));
+}
+
+.employee-profile-meta,
+.employee-profile-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.employee-profile-actions .btn {
+  min-height: var(--space-8);
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+}
+
+.employee-profile-actions svg {
+  flex-shrink: 0;
+}
+
+.employee-profile-actions .employee-profile-resignation {
+  color: var(--text-secondary);
+}
+
+.employee-profile .employee-profile-back {
+  display: none;
+}
+
+.employee-profile-sections {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  padding-inline: var(--space-4);
+  border-bottom: 1px solid var(--border-default);
+}
+
+.employee-profile-sections button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-1);
+  min-height: 40px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--text-sm);
+}
+
+.employee-profile-sections button:hover {
+  color: var(--text-primary);
+  background: var(--sidebar-hover);
+}
+
+.employee-profile-sections button[aria-pressed='true'] {
+  border-bottom-color: var(--action-primary);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.employee-profile-sections svg {
+  width: var(--space-4);
+  height: var(--space-4);
+}
+
+.employee-profile-content {
+  display: grid;
+  align-content: start;
+  gap: var(--space-4);
+  padding: var(--space-4);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.employee-profile-content > .btn {
+  justify-self: start;
+}
+
+.employee-profile-group + .employee-profile-group {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: var(--space-4);
+}
+
+.employee-profile-group h3 {
+  margin: 0 0 var(--space-3);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: 700;
+}
+
+.employee-profile-group dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3) var(--space-4);
+  margin: 0;
+}
+
+.employee-profile-address {
+  grid-column: 1 / -1;
+}
+
+.employee-profile-group dt {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.employee-profile-group dd {
+  margin: var(--space-1) 0 0;
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+}
+
+.employee-history {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.employee-history li {
+  position: relative;
+  display: grid;
+  gap: var(--space-1);
+  margin-inline-start: var(--space-1);
+  padding-inline-start: var(--space-4);
+  border-inline-start: 1px solid var(--border-default);
+  font-size: var(--text-sm);
+}
+
+.employee-history li + li {
+  padding-top: var(--space-4);
+}
+
+.employee-history li::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: -4px;
+  inset-block-start: var(--space-1);
+  width: 7px;
+  height: 7px;
+  border: 1px solid var(--text-secondary);
+  border-radius: var(--radius-full);
+  background: var(--surface-card);
+}
+
+.employee-history li + li::before {
+  inset-block-start: calc(var(--space-4) + var(--space-1));
+}
+
+.employee-history time,
+.employee-history dt,
+.employee-history-note {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.employee-history time {
+  font-family: var(--font-mono);
+}
+
+.employee-history :is(h3, p, dd, dl),
+.employee-history-note {
+  margin: 0;
+}
+
+.employee-history h3 {
+  font-size: var(--text-base);
+  font-weight: 700;
+}
+
+.employee-history dl {
+  display: grid;
+  gap: var(--space-2);
+  margin-block: var(--space-1);
+}
+
+.employee-history dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.employee-history dd svg {
+  width: var(--space-3);
+  height: var(--space-3);
+  color: var(--text-secondary);
+}
+
+.employee-history a {
+  justify-self: start;
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.employee-history-alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.employee-history-alert span {
+  flex: 1 1 210px;
+}
+
+@container employees (width <= 860px) {
+  .has-profile .employees-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .has-profile .employees-page-header,
+  .has-profile .employees-list,
+  .employee-profile .employee-profile-close,
+  .employees-table-extra {
+    display: none;
+  }
+
+  .employees-row-code {
+    display: block;
+    font-family: var(--font-mono);
+  }
+
+  .employees-list .data-table {
+    min-width: 0;
+  }
+
+  .employee-profile {
+    position: static;
+    max-height: none;
+  }
+
+  .employee-profile .employee-profile-back {
+    display: inline-flex;
+    justify-self: start;
+  }
+
+  .employee-profile-content {
+    overflow: visible;
+  }
+}
+
+@container employees (width <= 420px) {
+  .employees-table-position {
+    display: none;
+  }
+
+  .employees-list .data-table :is(th, td) {
+    padding-inline: var(--space-2);
+  }
+
+  .employees-filters .search-box {
+    flex-basis: 100%;
+  }
+}
+
+@media (max-height: 540px) {
+  .employee-profile {
+    position: static;
+    max-height: none;
+  }
+}

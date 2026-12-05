@@ -20,6 +20,7 @@ export const resignationApi = {
   list: async (params?: {
     status?: string;
     employee_id?: number;
+    contract_id?: number;
     store_id?: number;
     department_id?: number;
     search?: string;

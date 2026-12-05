@@ -1,7 +1,9 @@
 import { toast } from 'sonner'
 import { useEffect, useState, useRef } from 'react'
 import { createPortal } from 'react-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import {
+  ArrowUpRight,
   Printer,
   X,
   Clock,
@@ -28,6 +30,8 @@ import {
   formatQualityStatus,
 } from '../utils/formatters'
 import { api } from '../services/api'
+import { canAccessPath } from '../constants/navigation'
+import { EmployeeAttendanceCalendarPanel } from './MonthlyAttendanceCalendar'
 
 export type TabType = 'ALL' | 'LATE' | 'GRACE' | 'EARLY' | 'REVIEW'
 export type DecisionType =
@@ -2005,6 +2009,7 @@ export function EmployeeAttendanceDetailModal({
   onViewRawSession,
   onSessionResolved,
 }: EmployeeAttendanceDetailModalProps) {
+  const [searchParams] = useSearchParams()
   // Chỉ HR và Giám đốc được xử lý phiên chấm công (backend chặn cả CHT lẫn ADMIN).
   const cannotResolve = Boolean(
     isStoreManager ||
@@ -2013,28 +2018,39 @@ export function EmployeeAttendanceDetailModal({
 
   const [activeTab, setActiveTab] = useState<TabType>('ALL')
   const [sessions, setSessions] = useState<AttendanceSession[]>(employee.sessions || [])
+  const [calendarOpen, setCalendarOpen] = useState(false)
+  const [calendarSelection, setCalendarSelection] = useState<{ date: string } | null>(null)
+  const [calendarRevision, setCalendarRevision] = useState(0)
   const modalBodyRef = useRef<HTMLDivElement>(null)
+  const selectedCalendarDay = calendarOpen ? calendarSelection : null
+  const focusedAttendanceId = selectedCalendarDay ? null : highlightAttendanceId
+  const focusedWorkDate = selectedCalendarDay?.date ?? highlightWorkDate
+  const selectedDayHasSessions = !selectedCalendarDay || sessions.some(s => String(s.work_date).slice(0, 10) === selectedCalendarDay.date)
+  const activityDay = focusedWorkDate ?? sessions.find(s => s.attendance_id === focusedAttendanceId)?.work_date?.slice(0, 10)
+  const activityParams = new URLSearchParams({ from: 'attendance', employee_id: String(employee.employee_id), period })
+  if (activityDay) activityParams.set('day', activityDay)
+  if (searchParams.get('view') === 'calendar') activityParams.set('view', 'calendar')
 
   useEffect(() => {
     setSessions(employee.sessions || [])
   }, [employee.employee_id, employee.sessions])
 
   useEffect(() => {
-    if (!highlightAttendanceId && !highlightWorkDate) return
+    if ((!focusedAttendanceId && !focusedWorkDate) || !selectedDayHasSessions) return
     setActiveTab('ALL')
     const timer = window.setTimeout(() => {
       const container = modalBodyRef.current
       if (!container) return
-      const selector = highlightAttendanceId
-        ? `tr[data-attendance-id="${highlightAttendanceId}"]`
-        : `tr[data-work-date="${highlightWorkDate}"]`
+      const selector = focusedAttendanceId
+        ? `tr[data-attendance-id="${focusedAttendanceId}"]`
+        : `tr[data-work-date="${focusedWorkDate}"]`
       const rowEl = container.querySelector<HTMLElement>(selector)
       if (rowEl) {
         rowEl.scrollIntoView({ behavior: 'smooth', block: 'center' })
       }
     }, 80)
     return () => window.clearTimeout(timer)
-  }, [highlightAttendanceId, highlightWorkDate, employee.employee_id])
+  }, [focusedAttendanceId, focusedWorkDate, selectedCalendarDay, selectedDayHasSessions, employee.employee_id])
 
   // HR Resolution Dialog state
   const [resolvingSession, setResolvingSession] = useState<AttendanceSession | null>(null)
@@ -2221,6 +2237,7 @@ export function EmployeeAttendanceDetailModal({
         )
         setResolvingSession(null)
         setShowConfirmDialog(false)
+        setCalendarRevision(value => value + 1)
         onSessionResolved?.(res.updated_session)
       }
     } catch (err: unknown) {
@@ -2309,15 +2326,16 @@ export function EmployeeAttendanceDetailModal({
         }}
       >
       <div
-        className="att-detail-modal"
+        className={`att-detail-modal${calendarOpen ? ' has-calendar' : ''}`}
         role="dialog"
         aria-modal="true"
+        aria-labelledby="employee-attendance-detail-title"
         onClick={e => e.stopPropagation()}
       >
         {/* Sticky Header */}
         <div className="att-detail-modal-header">
           <div className="att-detail-modal-title-group">
-            <h2 className="att-detail-modal-title">
+            <h2 className="att-detail-modal-title" id="employee-attendance-detail-title">
               <span className="att-code-badge">
                 {employee.employee_code || `NV${employee.employee_id}`}
               </span>
@@ -2334,6 +2352,24 @@ export function EmployeeAttendanceDetailModal({
             </div>
           </div>
           <div className="att-detail-modal-actions">
+            {canAccessPath('/activity', currentUser) && <Link
+              className="btn btn-secondary btn-sm"
+              to={`/activity?${activityParams}`}
+              title={activityDay ? `Mở nhật ký ngày ${formatDate(activityDay)}` : `Mở nhật ký kỳ công ${period}`}
+            >
+              <ArrowUpRight size={14} aria-hidden="true" />
+              Đối soát nhật ký
+            </Link>}
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm att-detail-calendar-toggle"
+              aria-expanded={calendarOpen}
+              aria-controls={calendarOpen ? 'employee-attendance-month' : undefined}
+              onClick={() => setCalendarOpen(open => !open)}
+            >
+              <Calendar size={14} />
+              Lịch tháng
+            </button>
             {!cannotResolve && (
               <button
                 type="button"
@@ -2366,7 +2402,7 @@ export function EmployeeAttendanceDetailModal({
           </div>
         </div>
 
-        {/* Modal Body */}
+        <div className="att-detail-modal-workspace">
         <div ref={modalBodyRef} className="att-detail-modal-body">
           {/* Dải 4 Thẻ Summary của riêng nhân sự */}
           <div className="att-employee-kpi-grid">
@@ -2541,8 +2577,8 @@ export function EmployeeAttendanceDetailModal({
                     }
 
                     const isHighlighted =
-                      (highlightAttendanceId != null && s.attendance_id === highlightAttendanceId) ||
-                      (highlightAttendanceId == null && Boolean(highlightWorkDate) && workDateStr === highlightWorkDate)
+                      (focusedAttendanceId != null && s.attendance_id === focusedAttendanceId) ||
+                      (focusedAttendanceId == null && workDateStr === focusedWorkDate)
 
                     return (
                       <AttendanceSessionTableRow
@@ -2630,6 +2666,15 @@ export function EmployeeAttendanceDetailModal({
             </table>
           </div>
         </div>
+        {calendarOpen && <EmployeeAttendanceCalendarPanel
+          key={`${employee.employee_id}|${period}`}
+          employeeId={employee.employee_id}
+          period={period}
+          revision={calendarRevision}
+          selectedDate={focusedWorkDate}
+          onSelect={date => setCalendarSelection({ date })}
+        />}
+        </div>
 
         {/* Footer Pop-up */}
         <div className="att-detail-modal-footer">
@@ -2714,6 +2759,7 @@ export function EmployeeAttendanceDetailModal({
               )
             )
             setShowSupplementModal(false)
+            setCalendarRevision(value => value + 1)
             onSessionResolved?.(createdSession)
           }}
         />

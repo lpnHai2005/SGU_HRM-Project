@@ -186,24 +186,17 @@ class ResignationService:
         """
         Tìm đơn thôi việc đã APPROVED hợp lệ của nhân viên/hợp đồng
         """
-        if resignation_id:
-            query = text("""
-                SELECT resignation_id, employee_id, contract_id, status, approved_last_working_date, reason
-                FROM resignation_requests
-                WHERE resignation_id = :resignation_id AND status = 'APPROVED'
-            """)
-            res = await db.execute(query, {"resignation_id": resignation_id})
-            return res.mappings().first()
-        
-        # Tìm theo employee_id và contract_id
         params = {"employee_id": employee_id}
         cond = "employee_id = :employee_id AND status = 'APPROVED'"
         if contract_id:
             cond += " AND contract_id = :contract_id"
             params["contract_id"] = contract_id
+        if resignation_id:
+            cond += " AND resignation_id = :resignation_id"
+            params["resignation_id"] = resignation_id
             
         query = text(f"""
-            SELECT resignation_id, employee_id, contract_id, status, approved_last_working_date, reason
+            SELECT resignation_id, employee_id, contract_id, status, approved_last_working_date, reason, attachment_url
             FROM resignation_requests
             WHERE {cond}
             ORDER BY approved_at DESC

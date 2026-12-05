@@ -6,12 +6,12 @@
  */
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import { createPortal } from 'react-dom'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { Icons } from '../components/common/Icons'
 import { StatCard } from '../components/common/StatCard'
 import { EmptyState } from '../components/common/EmptyState'
 import { TablePagination } from '../components/common/TablePagination'
-import { ResignationCreateDialog } from '../components/ResignationCreateDialog'
+import { ResignationCreateDialog, type ResignationCreateDialogProps } from '../components/ResignationCreateDialog'
 import { ResignationDetailDialog } from '../components/ResignationDetailDialog'
 import {
   ResignationApproveDialog,
@@ -43,6 +43,8 @@ interface MenuPosition {
 
 export function ResignationManagementPage({ user }: ResignationManagementPageProps) {
   const navigate = useNavigate()
+  const location = useLocation()
+  const intakeEmployee: ResignationCreateDialogProps['fixedEmployee'] = location.state?.intakeEmployee
 
   // State
   const [resignations, setResignations] = useState<Resignation[]>([])
@@ -740,9 +742,13 @@ export function ResignationManagementPage({ user }: ResignationManagementPagePro
 
       {/* Dialogs */}
       <ResignationCreateDialog
-        open={showCreateModal}
+        open={canManage && (showCreateModal || Boolean(intakeEmployee))}
         employees={employees}
-        onClose={() => setShowCreateModal(false)}
+        fixedEmployee={intakeEmployee}
+        onClose={() => {
+          setShowCreateModal(false)
+          if (intakeEmployee) navigate(location, { replace: true, state: null })
+        }}
         onSuccess={handleActionSuccess}
       />
 

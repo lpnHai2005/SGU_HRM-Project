@@ -1,7 +1,7 @@
 import { toast } from 'sonner'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { useSearchParams } from 'react-router-dom'
-import { AlertTriangle, Calendar, Clock, ShieldCheck } from 'lucide-react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { AlertTriangle, ArrowLeft, Calendar, Clock, ShieldCheck } from 'lucide-react'
 import { api } from '../services/api'
 import { DatePicker } from '../components/common/DatePicker'
 import { Icons } from '../components/common/Icons'
@@ -277,6 +277,26 @@ function ProtectedProofImage({
   )
 }
 
+function getAttendanceContext(search: URLSearchParams) {
+  if (search.get('from') !== 'attendance') return null
+  const employeeId = search.get('employee_id') || ''
+  const period = search.get('period') || ''
+  if (!/^[1-9]\d*$/.test(employeeId) || Number(employeeId) > 2147483647 || !/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) return null
+
+  const [year, month] = period.split('-').map(Number)
+  if (year === 0) return null
+  const fromDate = `${period}-01`
+  const toDate = `${period}-${new Date(Date.UTC(year, month, 0)).getUTCDate()}`
+  const requestedDay = search.get('day') || ''
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(requestedDay) && requestedDay >= fromDate && requestedDay <= toDate
+    ? requestedDay
+    : null
+  const backParams = new URLSearchParams({ period, employee_id: employeeId })
+  if (day) backParams.set('work_date', day)
+  if (search.get('view') === 'calendar') backParams.set('view', 'calendar')
+  return { employeeId, fromDate, toDate, day, backTo: `/attendance?${backParams}` }
+}
+
 export function ActivityPage({
   user,
   personal = false,
@@ -286,26 +306,30 @@ export function ActivityPage({
 }) {
   const [search] = useSearchParams()
   const todayStr = useMemo(() => operationToday(), [])
+  const manager = Boolean(user?.roles?.some((role: string) =>
+    ['ADMIN', 'DIRECTOR', 'HR_MANAGER', 'STORE_MANAGER'].includes(role)
+  )) && !personal
+  const attendanceContext = manager ? getAttendanceContext(search) : null
 
   // Date Filter Modes & Presets (Mục 8)
-  const [dateMode, setDateMode] = useState<'single' | 'range'>('single')
-  const [preset, setPreset] = useState<string>('today')
-  const [day, setDay] = useState(todayStr)
-  const [fromDate, setFromDate] = useState(todayStr)
-  const [toDate, setToDate] = useState(todayStr)
+  const [dateMode, setDateMode] = useState<'single' | 'range'>(attendanceContext && !attendanceContext.day ? 'range' : 'single')
+  const [preset, setPreset] = useState(attendanceContext?.day && attendanceContext.day !== todayStr ? '' : dateMode === 'range' ? 'custom' : 'today')
+  const [day, setDay] = useState(attendanceContext?.day ?? attendanceContext?.fromDate ?? todayStr)
+  const [fromDate, setFromDate] = useState(attendanceContext?.day ?? attendanceContext?.fromDate ?? todayStr)
+  const [toDate, setToDate] = useState(attendanceContext?.day ?? attendanceContext?.toDate ?? todayStr)
 
   const [filters, setFilters] = useState({
-    employee_id: '',
+    employee_id: attendanceContext?.employeeId ?? '',
     department_id: '',
     store_id: '',
   })
-  const [applied, setApplied] = useState({
-    dateMode: 'single',
-    day: todayStr,
-    fromDate: todayStr,
-    toDate: todayStr,
+  const [applied, setApplied] = useState(() => ({
+    dateMode,
+    day,
+    fromDate,
+    toDate,
     ...filters,
-  })
+  }))
 
   const [group, setGroup] = useState('auto')
   const [kind, setKind] = useState(search.get('kind') || 'all')
@@ -484,10 +508,6 @@ export function ActivityPage({
     }
   }
 
-  const manager =
-    user?.roles?.some((role: string) =>
-      ['ADMIN', 'DIRECTOR', 'HR_MANAGER', 'STORE_MANAGER'].includes(role)
-    ) && !personal
   const storeOnly =
     user?.roles?.includes('STORE_MANAGER') &&
     !user.roles.some((role: string) =>
@@ -892,7 +912,11 @@ export function ActivityPage({
           </p>
         </div>
 
-        <div className="fund-actions-bar" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div className="fund-actions-bar" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+          {attendanceContext && <Link to={attendanceContext.backTo} className="btn btn-secondary">
+            <ArrowLeft size={15} aria-hidden="true" />
+            Về bảng công
+          </Link>}
           <button
             type="button"
             className="btn btn-secondary"
@@ -1218,6 +1242,7 @@ export function ActivityPage({
 
           {people.map(person => {
             const employeeDetails = sessionDetails[person.employee_id]
+            const isLinkedEmployee = attendanceContext?.employeeId === applied.employee_id && String(person.employee_id) === applied.employee_id
             const sessionIds = new Set(person.sessions.map(session => session.attendance_id))
             const visibleSessions = Array.isArray(employeeDetails)
               ? employeeDetails.filter(session => sessionIds.has(session.attendance_id))
@@ -1229,9 +1254,11 @@ export function ActivityPage({
             ).length
 
             return (
-              <details className="activity-person-details" key={`${groupTitle}-${person.employee_id}`} onToggle={event => {
-                if (event.currentTarget.open && person.sessions.length) void loadSessionDetails(person.employee_id)
-              }}>
+              <details className="activity-person-details" key={`${groupTitle}-${person.employee_id}`}
+                open={isLinkedEmployee || undefined}
+                onToggle={event => {
+                  if (event.currentTarget.open && person.sessions.length) void loadSessionDetails(person.employee_id)
+                }}>
                 <summary>
                   <span className="activity-expand-indicator" aria-hidden="true">
                     {Icons.chevronRight}

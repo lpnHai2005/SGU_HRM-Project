@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo, useRef } from 'react'
+import { lazy, Suspense, useEffect, useState, useMemo, useRef } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import {
   Download,
@@ -10,6 +10,7 @@ import {
   AlertCircle,
   ShieldCheck,
   Calendar,
+  List,
   Code,
   Search,
 } from 'lucide-react'
@@ -26,11 +27,22 @@ import {
   formatQualityFlag,
   formatQualityStatus,
 } from '../utils/formatters'
-import { MonthlyVerifiedOvertimePanel } from './MonthlyVerifiedOvertimePanel'
-import { EmployeeAttendanceDetailModal } from './EmployeeAttendanceDetailModal'
-import { EmployeeAttendancePrintModal } from './EmployeeAttendancePrintModal'
+import { MonthlyAttendanceCalendar, type AttendanceCalendarInfo } from './MonthlyAttendanceCalendar'
 import { scheduleLabels } from '../utils/operations'
 import './MonthlyAttendancePage.css'
+
+const EmployeeAttendanceDetailModal = lazy(() => import('./EmployeeAttendanceDetailModal').then(module => ({
+  default: module.EmployeeAttendanceDetailModal,
+})))
+const EmployeeAttendancePrintModal = lazy(() => import('./EmployeeAttendancePrintModal').then(module => ({
+  default: module.EmployeeAttendancePrintModal,
+})))
+const MonthlyVerifiedOvertimePanel = lazy(() => import('./MonthlyVerifiedOvertimePanel').then(module => ({
+  default: module.MonthlyVerifiedOvertimePanel,
+})))
+
+const overtimePanelPlaceholder = <div className="card hr-table-empty">Giờ OT đối soát trong tháng</div>
+const attendanceDetailLoading = <p role="status">Đang tải chi tiết bảng công…</p>
 
 type QuickStatusType = 'ALL' | 'LATE' | 'EARLY' | 'REVIEW' | 'STANDARD'
 
@@ -53,10 +65,14 @@ function getValidLateDates(sessions: any[] = []): string[] {
 export function MonthlyAttendancePage({ user }: { user: any }) {
   const isAdmin = Boolean(user?.roles?.includes('ADMIN') || user?.role === 'ADMIN')
   const [searchParams, setSearchParams] = useSearchParams()
+  const calendarView = searchParams.get('view') === 'calendar'
   const deepLinkPeriod = searchParams.get('period')
   const deepLinkEmployeeId = searchParams.get('employee_id')
   const deepLinkAttendanceId = searchParams.get('attendance_id')
   const deepLinkWorkDate = searchParams.get('work_date')
+  const employeeFilter = !deepLinkPeriod && !deepLinkAttendanceId && !deepLinkWorkDate && /^\d+$/.test(deepLinkEmployeeId || '')
+    ? deepLinkEmployeeId ?? ''
+    : ''
 
   const [period, setPeriod] = useState(() => {
     if (deepLinkPeriod && /^\d{4}-(0[1-9]|1[0-2])$/.test(deepLinkPeriod)) {
@@ -65,12 +81,13 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
     const d = new Date()
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
   })
-  const [filters, setFilters] = useState({ employee_id: '', department_id: '', store_id: '' })
+  const [filters, setFilters] = useState({ department_id: '', store_id: '' })
   const [searchTerm, setSearchTerm] = useState('')
   const [quickStatus, setQuickStatus] = useState<QuickStatusType>('ALL')
 
   const [options, setOptions] = useState<any>({ employees: [], departments: [], stores: [] })
   const [rows, setRows] = useState<any[]>([])
+  const [calendarInfo, setCalendarInfo] = useState<AttendanceCalendarInfo | null>(null)
   const [summary, setSummary] = useState<any>(null)
   const [policySettings, setPolicySettings] = useState<{ tolerance: number; penalty: number }>({
     tolerance: 15,
@@ -100,6 +117,24 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
 
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
+  const [overtimePanelRequested, setOvertimePanelRequested] = useState(false)
+  const overtimePanelRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const node = overtimePanelRef.current
+    if (!node || loading || overtimePanelRequested) return
+    if (typeof IntersectionObserver === 'undefined') {
+      setOvertimePanelRequested(true)
+      return
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry?.isIntersecting) return
+      setOvertimePanelRequested(true)
+      observer.disconnect()
+    }, { rootMargin: '160px 0px' })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [calendarView, loading, overtimePanelRequested])
 
   const branch =
     user?.roles?.includes('STORE_MANAGER') &&
@@ -119,7 +154,7 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
   useEffect(() => {
     let active = true
     setLoading(true)
-    const params = Object.fromEntries(Object.entries({ period, ...filters, detail: false }).filter(([, v]) => v !== ''))
+    const params = Object.fromEntries(Object.entries({ period, ...filters, employee_id: employeeFilter, detail: false, calendar: calendarView ? true : '' }).filter(([, v]) => v !== ''))
     const request = refreshCount === 0
       ? api.getShared<any>('/operations/monthly-attendance', params)
       : api.get<any>('/operations/monthly-attendance', params)
@@ -128,6 +163,7 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
         if (active) {
           const freshEmployees = data.employees || []
           setRows(freshEmployees)
+          setCalendarInfo(data.calendar || null)
           setSummary(data.summary || null)
           if (data.standard_working_days !== undefined) {
             setStandardWorkingDays(Number(data.standard_working_days))
@@ -174,7 +210,7 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
     return () => {
       active = false
     }
-  }, [period, filters, refreshCount])
+  }, [period, filters, refreshCount, employeeFilter, deepLinkPeriod, deepLinkEmployeeId, deepLinkAttendanceId, deepLinkWorkDate, calendarView])
 
   useEffect(() => {
     let active = true
@@ -219,6 +255,7 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
         if (!code.includes(term) && !name.includes(term)) return false
       }
 
+      if (calendarView) return true
       if (quickStatus === 'LATE') {
         if ((p.late_day_count || 0) <= 0) return false
       } else if (quickStatus === 'EARLY') {
@@ -235,10 +272,20 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
 
       return true
     })
-  }, [rows, searchTerm, quickStatus])
+  }, [rows, searchTerm, quickStatus, calendarView])
 
-  const paginationResetKey = `${period}|${filters.employee_id}|${filters.department_id}|${filters.store_id}|${searchTerm}|${quickStatus}`
+  const paginationResetKey = `${period}|${employeeFilter}|${filters.department_id}|${filters.store_id}|${searchTerm}|${quickStatus}`
   const { pageItems: paginatedRows, paginationProps } = useClientPagination(filteredRows, paginationResetKey, 10)
+
+  const changeView = (showCalendar: boolean) => {
+    if (showCalendar === calendarView) return
+    setSearchParams(previous => {
+      const next = new URLSearchParams(previous)
+      if (showCalendar) next.set('view', 'calendar')
+      else next.delete('view')
+      return next
+    })
+  }
 
   // Xuất CSV chuẩn HR
   const exportCsv = () => {
@@ -409,16 +456,18 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
       <div className="hr-att-header">
         <div>
           <h1 className="hr-att-title page-title">Quản lý công &amp; đối soát đi trễ</h1>
-          <p className="hr-att-subtitle page-subtitle">
+          {calendarView ? <p className="hr-att-subtitle page-subtitle">
+            Xem trạng thái từng ngày. Chọn một ô để xem ca làm và giờ chấm công.
+          </p> : <p className="hr-att-subtitle page-subtitle">
             Bảng tổng hợp công chuẩn Enterprise HRM. Tách biệt rõ ràng giữa{' '}
             <strong className="text-muted-notice">Ngoài ca (ghi nhận thô)</strong>,{' '}
             <strong className="text-verified-notice">OT đối soát (VERIFIED)</strong> và{' '}
             <strong className="text-late-notice">Đi trễ hợp lệ (sau 15p ân hạn)</strong>.
-          </p>
+          </p>}
         </div>
 
         {/* Banner Quy định Công ty áp dụng */}
-        <div className="hr-policy-banner">
+        {!calendarView && <div className="hr-policy-banner">
           <Scale size={16} className="hr-policy-icon" />
           <span className="hr-policy-text">
             <strong>Quy định công ty:</strong> Thời gian trễ cho phép tối đa (LATE_TOLERANCE_MINUTES):{' '}
@@ -437,20 +486,26 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
               </span>
             )}.
           </span>
-        </div>
+        </div>}
+      </div>
+
+      <div className="attendance-view-switch" role="group" aria-label="Chế độ xem bảng công">
+        <button type="button" aria-pressed={!calendarView} onClick={() => changeView(false)}><List size={15} /> Tổng hợp</button>
+        <button type="button" aria-pressed={calendarView} onClick={() => changeView(true)}><Calendar size={15} /> Theo ngày</button>
       </div>
 
       {/* 2. Thanh công cụ lọc chuẩn mực doanh nghiệp */}
-      <section className="card hr-att-filter-card">
+      <section className={`card hr-att-filter-card${calendarView ? ' attendance-calendar-filters' : ''}`}>
         <div className="hr-filter-item">
           <MonthPicker value={period} onChange={setPeriod} label="Kỳ công" />
         </div>
 
         <div className="hr-filter-item">
-          <span className="form-label">Tìm kiếm nhân sự</span>
+          <label className="form-label" htmlFor="attendance-employee-search">Tìm kiếm nhân sự</label>
           <div className="search-input-wrapper">
             <input
               type="text"
+              id="attendance-employee-search"
               className="form-input"
               placeholder="Mã NV hoặc Họ tên..."
               value={searchTerm}
@@ -470,8 +525,9 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
         </div>
 
         <div className="hr-filter-item">
-          <span className="form-label">Phòng ban</span>
+          <label className="form-label" htmlFor="attendance-department">Phòng ban</label>
           <select
+            id="attendance-department"
             className="form-select"
             value={filters.department_id}
             onChange={e => setFilters({ ...filters, department_id: e.target.value })}
@@ -486,8 +542,9 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
         </div>
 
         <div className="hr-filter-item">
-          <span className="form-label">Cửa hàng</span>
+          <label className="form-label" htmlFor="attendance-store">Cửa hàng</label>
           <select
+            id="attendance-store"
             className="form-select"
             disabled={branch}
             value={branch ? user.store_id : filters.store_id}
@@ -502,7 +559,7 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
           </select>
         </div>
 
-        <div className="hr-filter-item">
+        {!calendarView && <><div className="hr-filter-item">
           <span className="form-label">Trạng thái đối soát</span>
           <select
             className="form-select"
@@ -528,10 +585,11 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
             <span>Xuất CSV</span>
           </button>
         </div>
+        </>}
       </section>
 
       {/* 3. Dải 5 Thẻ KPI Đầu Trang Tương Tác (Interactive KPI Strip) */}
-      {summary && (
+      {!calendarView && summary && (
         <div className="monthly-kpi-grid">
           {/* KPI 1: Đi trễ quá hạn (>15p) & Phạt */}
           <div
@@ -645,9 +703,24 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
 
       {/* 4. Bảng chính phẳng 100% (hr-master-attendance-table) */}
       {loading ? (
-        <div className="card hr-table-empty">
+        <div className="card hr-table-empty" role="status">
           <p>Đang tải dữ liệu bảng công đối soát…</p>
         </div>
+      ) : calendarView ? (
+        calendarInfo && !error ? <MonthlyAttendanceCalendar
+          key={`${period}|${filters.department_id}|${filters.store_id}|${employeeFilter}`}
+          period={period}
+          info={calendarInfo}
+          employees={filteredRows}
+          onOpenEmployee={(employeeId, day) => {
+            setHighlightedAttendanceId(null)
+            setHighlightedWorkDate(day)
+            setDetailEmployeeId(employeeId)
+          }}
+        /> : <section className="card hr-table-empty">
+          <p>{error ? 'Không tải được bảng công theo ngày.' : 'Máy chủ chưa trả dữ liệu bảng công theo ngày.'}</p>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setRefreshCount(count => count + 1)}>Tải lại</button>
+        </section>
       ) : (
         <section className="card hr-master-table-card">
           <div className="table-responsive">
@@ -975,8 +1048,10 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
             <div className="hr-table-empty" style={{ padding: '36px 16px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
               <EmptyState
                 icon={<Search size={32} />}
-                title="Không tìm thấy nhân sự"
-                description="Không có dữ liệu nhân sự phù hợp với điều kiện lọc hiện tại."
+                title={employeeFilter && !rows.length ? 'Chưa có bảng công' : 'Không tìm thấy nhân sự'}
+                description={employeeFilter && !rows.length
+                  ? 'Nhân viên này chưa có bảng công trong kỳ đã chọn. Hãy chọn kỳ công khác để xem.'
+                  : 'Không có dữ liệu nhân sự phù hợp với điều kiện lọc hiện tại.'}
               />
               {(searchTerm || quickStatus !== 'ALL') && (
                 <button
@@ -999,10 +1074,8 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
       )}
 
       {/* 5. POP-UP MODAL CHI TIẾT CÔNG NHÂN VIÊN */}
-      {((detailEmployeeId !== null && !selectedEmployeeForDetail) || printEmployeeId !== null) && (
-        <p role="status">Đang tải chi tiết bảng công…</p>
-      )}
-      {selectedEmployeeForDetail && (
+      {((detailEmployeeId !== null && !selectedEmployeeForDetail) || printEmployeeId !== null) && attendanceDetailLoading}
+      {selectedEmployeeForDetail && <Suspense fallback={attendanceDetailLoading}>
         <EmployeeAttendanceDetailModal
           employee={selectedEmployeeForDetail}
           period={period}
@@ -1062,10 +1135,10 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
             setRefreshCount(c => c + 1)
           }}
         />
-      )}
+      </Suspense>}
 
       {/* 6. POP-UP XEM TRƯỚC & XUẤT BẢNG CÔNG PDF CÁ NHÂN CHUẨN HRM */}
-      {selectedEmployeeForPrint && (
+      {selectedEmployeeForPrint && <Suspense fallback={attendanceDetailLoading}>
         <EmployeeAttendancePrintModal
           employee={selectedEmployeeForPrint}
           period={period}
@@ -1074,7 +1147,7 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
           latePenaltyAmount={policySettings.penalty}
           onClose={() => setSelectedEmployeeForPrint(null)}
         />
-      )}
+      </Suspense>}
 
       {/* 7. MODAL CHI TIẾT PHIÊN CHẤM CÔNG - z-index: 1200 */}
       {selectedSession && (
@@ -1462,23 +1535,25 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
       )}
 
       {/* 8. Panel Đối soát OT Tháng */}
-      <div style={{ marginTop: 28 }}>
-        <MonthlyVerifiedOvertimePanel
-          period={period}
-          storeId={filters.store_id}
-          employeeId={filters.employee_id}
-          user={user}
-          attendanceSessions={rows.flatMap((p: any) =>
-            (p.session_refs || p.sessions || []).map((s: any) => ({
-              ...s,
-              employee_name: p.employee_name,
-              employee_code: p.employee_code,
-              store_name: p.store_name,
-              department_name: p.department_name,
-            }))
-          )}
-        />
-      </div>
+      {!calendarView && <div ref={overtimePanelRef} style={{ marginTop: 28 }}>
+        {overtimePanelRequested ? <Suspense fallback={overtimePanelPlaceholder}>
+          <MonthlyVerifiedOvertimePanel
+            period={period}
+            storeId={filters.store_id}
+            employeeId={employeeFilter}
+            user={user}
+            attendanceSessions={rows.flatMap((p: any) =>
+              (p.session_refs || p.sessions || []).map((s: any) => ({
+                ...s,
+                employee_name: p.employee_name,
+                employee_code: p.employee_code,
+                store_name: p.store_name,
+                department_name: p.department_name,
+              }))
+            )}
+          />
+        </Suspense> : overtimePanelPlaceholder}
+      </div>}
     </div>
   )
 }

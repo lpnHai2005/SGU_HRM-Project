@@ -1,13 +1,14 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
-import { createPortal } from 'react-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { Icons } from '../components/common/Icons'
 import { EmptyState } from '../components/common/EmptyState'
 import { TablePagination } from '../components/common/TablePagination'
 import { DatePicker } from '../components/common/DatePicker'
+import { EmployeeWorkHistory } from '../components/EmployeeWorkHistory'
+import { canAccessPath } from '../constants/navigation'
 import { ContractHistory } from '../components/ContractHistory'
 import { getInitials, getRoleFromUser, formatDate, formatCurrency } from '../utils/formatters'
-import type { Employee, EmployeeCreate, Lookups, Contract } from '../types'
+import type { Employee, EmployeeCreate, Lookups } from '../types'
 import { PromotionRequestForm } from '../components/PromotionRequestForm'
 import { DepartmentPositionPicker, rangeLabel } from '../components/DepartmentPositionPicker'
 import type { OrgCatalog, PositionSalaryRange, PromotionDepartment } from '../types/promotion'
@@ -36,24 +37,16 @@ export interface EmployeeListPageProps {
   user: any
 }
 
-type ModalMode = 'view' | 'add' | 'edit' | 'promote' | 'contract' | 'resign'
-type ConfirmAction = 'add' | 'edit' | 'contract' | 'resign' | null
-
-const isAssignableEmployeeStatus = (status: string | null | undefined) =>
-  status === 'ACTIVE' || status === 'PROBATION'
-
-const todayVietnam = () => new Intl.DateTimeFormat('en-CA', {
-  timeZone: 'Asia/Ho_Chi_Minh',
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-}).format(new Date())
+type ModalMode = 'add' | 'edit' | 'promote'
+type ConfirmAction = 'add' | 'edit' | null
 
 export function EmployeeListPage({ user }: EmployeeListPageProps) {
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   const role = getRoleFromUser(user)
   const canFilterStore = role !== 'STORE_MANAGER'
+  const canViewAttendance = canAccessPath('/attendance', user)
+  const canViewPayroll = canAccessPath('/payroll', user)
   const [employees, setEmployees] = useState<Employee[]>([])
   const [searchTerm, setSearchTerm] = useState(() => searchParams.get('search') || '')
   const [filterStatus, setFilterStatus] = useState('all')
@@ -72,21 +65,29 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
   })
   const [isLoading, setIsLoading] = useState(true)
 
-  // Modal state
-  const [showModal, setShowModal] = useState(false);
-
-
-  const [modalMode, setModalMode] = useState<ModalMode>('view')
+  const [profileId, setProfileId] = useState<number | null>(null)
+  const [profileSection, setProfileSection] = useState<'profile' | 'contracts' | 'history'>('profile')
+  const profileEmployee = employees.find(emp => emp.employee_id === profileId)
+  const profileHeadingRef = useRef<HTMLHeadingElement>(null)
+  const profileContentRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const returnFocusRef = useRef<number | null>(null)
+  const [modalMode, setModalMode] = useState<ModalMode | null>(null)
   const [selectedEmployee, setSelectedEmployee] = useState<Employee | null>(null)
 
+  useEffect(() => {
+    if (profileId !== null) {
+      profileHeadingRef.current?.focus({ preventScroll: true })
+      profileHeadingRef.current?.scrollIntoView({ block: 'nearest' })
+    } else if (returnFocusRef.current !== null) {
+      listRef.current?.querySelector<HTMLElement>(`[data-profile-trigger="${returnFocusRef.current}"]`)?.focus()
+      returnFocusRef.current = null
+    }
+  }, [profileId])
 
-  // Dropdown menu state
-  const [openMenuId, setOpenMenuId] = useState<number | null>(null)
-  const [menuPos, setMenuPos] = useState<{
-    top?: number
-    bottom?: number
-    right: number
-  } | null>(null)
+  useEffect(() => {
+    profileContentRef.current?.scrollTo({ top: 0 })
+  }, [profileId, profileSection])
 
   // Confirmation modal
   const [confirmAction, setConfirmAction] = useState<ConfirmAction>(null)
@@ -100,7 +101,7 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
   const [orgCatalogError, setOrgCatalogError] = useState('')
 
   useEffect(() => {
-    if (!showModal || modalMode !== 'add') return
+    if (modalMode !== 'add') return
     let cancelled = false
     setOrgCatalog(null)
     setOrgCatalogError('')
@@ -109,11 +110,7 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
       .then((catalog) => { if (!cancelled) setOrgCatalog(catalog) })
       .catch((err: any) => { if (!cancelled) setOrgCatalogError(err?.message || 'Không tải được danh mục phòng ban, chức vụ') })
     return () => { cancelled = true }
-  }, [showModal, modalMode])
-
-  // Contracts for selected employee
-  const [employeeContracts, setEmployeeContracts] = useState<Contract[]>([])
-  const [contractsLoading, setContractsLoading] = useState(false)
+  }, [modalMode])
 
   // Form state
   const [formData, setFormData] = useState<EmployeeCreate>({
@@ -139,18 +136,6 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
   })
 
 
-  // Contract form
-  const [editingContractId, setEditingContractId] = useState<number | null>(null)
-  const [contractForm, setContractForm] = useState({
-    contract_type: 'FIXED_1_YEAR',
-    start_date: new Date().toISOString().split('T')[0],
-    end_date: '',
-    basic_salary: 8000000,
-    insurance_salary: 5000000,
-    signed_date: new Date().toISOString().split('T')[0],
-    status: 'ACTIVE',
-  })
-
   // Error and loading states for forms
   const [formError, setFormError] = useState('')
   const [formLoading, setFormLoading] = useState(false)
@@ -166,57 +151,6 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
   }, [])
 
 
-  // Close menu when clicking outside, scrolling, resizing, or pressing Escape
-  useEffect(() => {
-    if (openMenuId === null) return
-
-    const handlePointerDown = (e: MouseEvent | TouchEvent) => {
-      const target = e.target as HTMLElement | null
-      if (!target) return
-      // Không đóng nếu click trúng vào bên trong dropdown hoặc nút 3 chấm
-      if (target.closest('.action-dropdown') || target.closest('.btn-icon')) {
-        return
-      }
-      setOpenMenuId(null)
-      setMenuPos(null)
-    }
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setOpenMenuId(null)
-        setMenuPos(null)
-      }
-    }
-
-    const handleScroll = (e: Event) => {
-      const target = e.target as HTMLElement | null
-      if (target && target.closest?.('.action-dropdown')) return
-      setOpenMenuId(null)
-      setMenuPos(null)
-    }
-
-    const handleResize = () => {
-      setOpenMenuId(null)
-      setMenuPos(null)
-    }
-
-    // Tránh việc chính cú click mở menu kích hoạt luôn lệnh đóng
-    const timer = setTimeout(() => {
-      document.addEventListener('pointerdown', handlePointerDown)
-      window.addEventListener('scroll', handleScroll, true)
-      window.addEventListener('resize', handleResize)
-      document.addEventListener('keydown', handleKeyDown)
-    }, 20)
-
-    return () => {
-      clearTimeout(timer)
-      document.removeEventListener('pointerdown', handlePointerDown)
-      window.removeEventListener('scroll', handleScroll, true)
-      window.removeEventListener('resize', handleResize)
-      document.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [openMenuId])
-
   const [pageSize, setPageSize] = useState(20)
   const [pagination, setPagination] = useState({ key: '', page: 1 })
   const [employeeTotal, setEmployeeTotal] = useState(0)
@@ -226,7 +160,7 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
   const filterKey = JSON.stringify([storeFilter, filterStatus, filterPosition, searchTerm, advancedSearch])
   const page = pagination.key === filterKey ? pagination.page : 1
 
-  const fetchEmployees = useCallback(async () => {
+  const fetchEmployees = useCallback(async (sharePending = false) => {
     const load = ++employeeLoad.current
     setIsLoading(true)
     try {
@@ -238,9 +172,11 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
         position_id: filterPosition || undefined,
         search: searchTerm || undefined,
         conditions: advancedSearch.length ? JSON.stringify(advancedSearch.map(toSearchPayload)) : undefined,
-      })
+      }, sharePending)
       if (load !== employeeLoad.current) return
-      setEmployees(result.data || [])
+      const nextEmployees = result.data || []
+      setEmployees(nextEmployees)
+      setProfileId(current => nextEmployees.some(emp => emp.employee_id === current) ? current : null)
       setEmployeeTotal(result.total)
       setResultPage(result.page)
     } catch (err: any) {
@@ -266,7 +202,7 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
   }, [])
 
   useEffect(() => {
-    void fetchEmployees()
+    void fetchEmployees(true)
     return () => { employeeLoad.current++ }
   }, [fetchEmployees])
 
@@ -279,11 +215,13 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
   }, [filterKey])
 
   useEffect(() => {
+    const needsAddressOptions = showAdvancedModal || modalMode === 'add' || modalMode === 'edit'
+    if (!needsAddressOptions || provinces.length) return
     fetch('/data/province.json')
       .then(response => { if (!response.ok) throw new Error('Không tải được dữ liệu địa chỉ'); return response.json() })
       .then((data: Province[]) => setProvinces(data))
       .catch(err => console.error('Error fetching provinces:', err))
-  }, [])
+  }, [showAdvancedModal, modalMode, provinces.length])
 
 
   const clearAdvancedSearch = () => {
@@ -298,22 +236,29 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
   // Chức vụ Giám đốc / phòng Ban Giám đốc: chỉ DIRECTOR được gán (backend cũng chặn)
   const canAssignBoard = role === 'DIRECTOR'
 
+  const openProfile = (employeeId: number) => {
+    if (employeeId === profileId) {
+      profileHeadingRef.current?.focus()
+      return
+    }
+    setProfileSection('profile')
+    setProfileId(employeeId)
+  }
+
+  const closeProfile = () => {
+    returnFocusRef.current = profileId
+    setProfileId(null)
+  }
+
   // Modal handlers
   const openModal = (mode: ModalMode, employee?: Employee) => {
     setModalMode(mode)
     setSelectedEmployee(employee || null)
     setFormError('')
-    setOpenMenuId(null)
-    setMenuPos(null)
     setAddressParts({
       permanent_address: mode === 'edit' && employee ? parseAddress(employee.permanent_address) : EMPTY_ADDRESS,
       current_address: mode === 'edit' && employee ? parseAddress(employee.current_address) : EMPTY_ADDRESS,
     })
-
-    if (mode === 'view') {
-      // Load contracts for view mode
-      if (employee) loadEmployeeContracts(employee.employee_id)
-    }
 
     if (mode === 'add') {
       setFormData({
@@ -359,48 +304,14 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
         bank_name: employee.bank_name || '',
         basic_salary: employee.basic_salary || 8000000,
       })
-    } else if (mode === 'contract' && employee) {
-      setEditingContractId(null)
-      loadEmployeeContracts(employee.employee_id)
-      setContractForm({
-        contract_type: 'FIXED_1_YEAR',
-        start_date: new Date().toISOString().split('T')[0],
-        end_date: '',
-        basic_salary: employee.basic_salary || 8000000,
-        insurance_salary: 5000000,
-        signed_date: new Date().toISOString().split('T')[0],
-        status: 'ACTIVE',
-      })
     }
-
-    setShowModal(true)
   }
 
   const closeModal = () => {
-    setShowModal(false)
+    setModalMode(null)
     setSelectedEmployee(null)
-    setEditingContractId(null)
     setFormError('')
-    setOpenMenuId(null)
-    setMenuPos(null)
-  }
-
-  const loadEmployeeContracts = async (employeeId: number) => {
-    setContractsLoading(true)
-    try {
-      const { employeeApi } = await import('../services/api')
-      console.log('[DEBUG] Loading contracts for employee_id:', employeeId)
-      const contracts = await employeeApi.getContracts(employeeId)
-      console.log('[DEBUG] Contracts response:', contracts)
-      console.log('[DEBUG] Contracts count:', (contracts || []).length)
-      setEmployeeContracts(contracts || [])
-    } catch (err) {
-      console.error('[DEBUG] Error loading contracts:', err)
-      setEmployeeContracts([])
-      showToast('error', 'Lỗi khi tải hợp đồng')
-    } finally {
-      setContractsLoading(false)
-    }
+    profileHeadingRef.current?.focus({ preventScroll: true })
   }
 
   // Confirmation handlers
@@ -486,10 +397,6 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
   }
 
 
-  const handleContractChange = (field: string, value: any) => {
-    setContractForm(prev => ({ ...prev, [field]: value }))
-  }
-
   // Direct submit (called after confirmation)
   const executeAdd = async () => {
     setFormLoading(true)
@@ -544,103 +451,6 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
   }
 
 
-  const handleEditContract = (contract: Contract) => {
-    setEditingContractId(contract.contract_id)
-    setContractForm({
-      contract_type: contract.contract_type || 'FIXED_1_YEAR',
-      start_date: contract.start_date ? contract.start_date.split('T')[0] : '',
-      end_date: contract.end_date ? contract.end_date.split('T')[0] : '',
-      basic_salary: contract.basic_salary || 8000000,
-      insurance_salary: contract.insurance_salary || 5000000,
-      signed_date: contract.signed_date ? contract.signed_date.split('T')[0] : '',
-      status: contract.status || 'ACTIVE',
-    })
-  }
-
-  const handleCancelEditContract = () => {
-    setEditingContractId(null)
-    setContractForm({
-      contract_type: 'FIXED_1_YEAR',
-      start_date: new Date().toISOString().split('T')[0],
-      end_date: '',
-      basic_salary: selectedEmployee?.basic_salary || 8000000,
-      insurance_salary: 5000000,
-      signed_date: new Date().toISOString().split('T')[0],
-      status: 'ACTIVE',
-    })
-  }
-
-  const executeContract = async () => {
-    if (!selectedEmployee) return
-
-    setFormLoading(true)
-    setFormError('')
-
-    try {
-      const { employeeApi } = await import('../services/api')
-      if (editingContractId) {
-        await employeeApi.updateContract(editingContractId, {
-          contract_type: contractForm.contract_type,
-          start_date: contractForm.start_date || undefined,
-          end_date: contractForm.end_date || undefined,
-          basic_salary: contractForm.basic_salary,
-          insurance_salary: contractForm.insurance_salary,
-          signed_date: contractForm.signed_date || undefined,
-          status: contractForm.status,
-        })
-        showToast('success', 'Cập nhật hợp đồng thành công!')
-      } else {
-        await employeeApi.createContract({
-          employee_id: selectedEmployee.employee_id,
-          contract_type: contractForm.contract_type,
-          start_date: contractForm.start_date,
-          end_date: contractForm.end_date || undefined,
-          basic_salary: contractForm.basic_salary,
-          insurance_salary: contractForm.insurance_salary,
-          signed_date: contractForm.signed_date,
-        })
-        showToast('success', 'Tạo hợp đồng thành công!')
-      }
-      cancelConfirm()
-      setEditingContractId(null)
-      await loadEmployeeContracts(selectedEmployee.employee_id)
-      setContractForm({
-        contract_type: 'FIXED_1_YEAR',
-        start_date: new Date().toISOString().split('T')[0],
-        end_date: '',
-        basic_salary: 8000000,
-        insurance_salary: 5000000,
-        signed_date: new Date().toISOString().split('T')[0],
-        status: 'ACTIVE',
-      })
-    } catch (err: any) {
-      setFormError(err.message || (editingContractId ? 'Lỗi khi cập nhật hợp đồng' : 'Lỗi khi tạo hợp đồng'))
-    } finally {
-      setFormLoading(false)
-    }
-  }
-
-  const executeResign = async () => {
-    if (!selectedEmployee) return
-
-    setFormLoading(true)
-    setFormError('')
-
-    try {
-      const { employeeApi } = await import('../services/api')
-      await employeeApi.delete(selectedEmployee.employee_id)
-      closeModal()
-      cancelConfirm()
-      fetchEmployees()
-      showToast('success', 'Đã cập nhật trạng thái thôi việc!')
-    } catch (err: any) {
-      setFormError(err.message || 'Lỗi khi cập nhật trạng thái thôi việc')
-    } finally {
-      setFormLoading(false)
-    }
-  }
-
-  // Chọn phòng ban trước; đổi phòng ban thì bỏ chức vụ không thuộc phòng ban mới
   const pickDepartment = (department: PromotionDepartment) => {
     setFormData(prev => {
       const keep = prev.position_id != null && department.position_ids.includes(prev.position_id)
@@ -706,27 +516,10 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
   }
 
 
-  const handleSubmitContract = () => {
-    if (!selectedEmployee) return
-    const msg = editingContractId
-      ? `Xác nhận cập nhật hợp đồng cho "${selectedEmployee.full_name}"?`
-      : `Xác nhận tạo hợp đồng mới cho "${selectedEmployee.full_name}"?`
-    requestConfirm('contract', msg)
-  }
-
-  const handleResign = (emp?: Employee) => {
-    const target = emp || selectedEmployee
-    if (!target) return
-    setSelectedEmployee(target)
-    requestConfirm('resign', `Xác nhận thôi việc cho nhân viên "${target.full_name || `${target.last_name} ${target.first_name}`}"? Hành động này sẽ chấm dứt hợp đồng hiện tại.`)
-  }
-
   const handleConfirm = () => {
     switch (confirmAction) {
       case 'add': executeAdd(); break
       case 'edit': executeEdit(); break
-      case 'contract': executeContract(); break
-      case 'resign': executeResign(); break
     }
   }
 
@@ -748,124 +541,6 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
       case 'RESIGNED': return 'Đã nghỉ việc'
       default: return status || 'N/A'
     }
-  }
-
-  const getContractStatusClass = (status: string) => {
-    switch (status) {
-      case 'ACTIVE': return 'running'
-      case 'EXPIRED': return 'rejected'
-      case 'TERMINATED': return 'rejected'
-      default: return 'paused'
-    }
-  }
-
-  // Render modal content based on mode
-  const renderModalContent = () => {
-    switch (modalMode) {
-      case 'view': return renderViewModal()
-      case 'add': return renderAddEditModal('add')
-      case 'edit': return renderAddEditModal('edit')
-      case 'promote': return renderPromoteModal()
-      case 'contract': return renderContractModal()
-      default: return null
-    }
-  }
-
-  const renderViewModal = () => {
-    if (!selectedEmployee) return null
-    const emp = selectedEmployee
-
-    return (
-      <div className="modal-body">
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
-          <div style={{ textAlign: 'center', padding: '20px', background: 'var(--surface-ground)', borderRadius: '8px' }}>
-            <div style={{
-              width: '80px', height: '80px', borderRadius: '50%',
-              background: 'var(--primary-color)', color: 'var(--action-primary-text)',
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              fontSize: '24px', fontWeight: 'bold', margin: '0 auto 12px', overflow: 'hidden'
-            }}>
-              {emp.avatar
-                ? <img src={emp.avatar} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                : getInitials(emp.full_name)}
-            </div>
-            <h3 style={{ margin: '0 0 4px' }}>{emp.full_name}</h3>
-            <p style={{ margin: '0', color: 'var(--text-secondary)', fontSize: '13px' }}>
-              {emp.employee_code}
-            </p>
-            <span className={`badge-status ${getStatusClass(emp.employment_status)}`} style={{ marginTop: '8px' }}>
-              {getStatusText(emp.employment_status)}
-            </span>
-          </div>
-
-          <div>
-            <h4 style={{ margin: '0 0 12px', fontSize: '14px', color: 'var(--text-secondary)' }}>THÔNG TIN LIÊN HỆ</h4>
-            <div style={{ fontSize: '13px' }}>
-              <p style={{ margin: '0 0 8px' }}><strong>Điện thoại:</strong> {emp.phone || '--'}</p>
-              <p style={{ margin: '0 0 8px' }}><strong>Email cá nhân:</strong> {emp.personal_email || '--'}</p>
-              <p style={{ margin: '0 0 8px' }}><strong>Email công ty:</strong> {emp.company_email || '--'}</p>
-              {canView ? (
-                <>
-                  <p style={{ margin: '0 0 8px' }}><strong>Địa chỉ thường trú:</strong> {emp.permanent_address || '--'}</p>
-                  <p style={{ margin: '0' }}><strong>Địa chỉ hiện tại:</strong> {emp.current_address || '--'}</p>
-                </>
-              ) : (
-                <p style={{ margin: '0' }}><strong>Địa chỉ:</strong> {emp.current_address || emp.permanent_address || '--'}</p>
-              )}
-            </div>
-          </div>
-        </div>
-
-        <div style={{ marginTop: '20px' }}>
-          <h4 style={{ margin: '0 0 12px', fontSize: '14px', color: 'var(--text-secondary)' }}>THÔNG TIN CÔNG VIỆC</h4>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '12px', fontSize: '13px' }}>
-            <div><strong>Cửa hàng:</strong> {emp.store_name || '--'}</div>
-            <div><strong>Phòng ban:</strong> {emp.department_name || '--'}</div>
-            <div><strong>Chức vụ:</strong> {emp.position_name || '--'}</div>
-            <div><strong>Trình độ:</strong> {emp.education_level_name || '--'}</div>
-            <div><strong>Ngày vào làm:</strong> {formatDate(emp.join_date)}</div>
-            <div><strong>Ngày sinh:</strong> {formatDate(emp.dob)}</div>
-            <div><strong>Giới tính:</strong> {emp.gender === 'MALE' ? 'Nam' : emp.gender === 'FEMALE' ? 'Nữ' : '--'}</div>
-            <div><strong>CMND/CCCD:</strong> {emp.identity_card || '--'}</div>
-            {canView && (
-              <>
-                <div><strong>Ngày cấp CCCD:</strong> {emp.identity_issued_date ? formatDate(emp.identity_issued_date) : '--'}</div>
-                <div><strong>Nơi cấp CCCD:</strong> {emp.identity_issued_place || '--'}</div>
-                <div><strong>Ngày thôi việc:</strong> {emp.resignation_date ? formatDate(emp.resignation_date) : '--'}</div>
-              </>
-            )}
-          </div>
-        </div>
-
-        <div style={{ marginTop: '20px' }}>
-          <h4 style={{ margin: '0 0 12px', fontSize: '14px', color: 'var(--text-secondary)' }}>{canView ? 'THANH TOÁN, THUẾ & BẢO HIỂM' : 'THÔNG TIN THANH TOÁN'}</h4>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '12px', fontSize: '13px' }}>
-            <div><strong>Ngân hàng:</strong> {emp.bank_name || '--'}</div>
-            <div><strong>Số TK:</strong> {emp.bank_account_number || '--'}</div>
-            {canView && (
-              <>
-                <div><strong>Mã số thuế:</strong> {emp.tax_code || '--'}</div>
-                <div><strong>Mã BHXH:</strong> {emp.insurance_code || '--'}</div>
-              </>
-            )}
-          </div>
-        </div>
-
-        {/* Contract History in view mode */}
-        <div style={{ marginTop: '20px' }}>
-          <ContractHistory
-            employeeId={emp.employee_id}
-            canSeeSalary={canView}
-          />
-        </div>
-
-        <div className="modal-footer" style={{ marginTop: '24px', padding: '12px 0 0', borderTop: '1px solid var(--border-default)', display: 'flex', justifyContent: 'flex-end' }}>
-          <button className="btn btn-secondary" onClick={closeModal}>
-            Đóng
-          </button>
-        </div>
-      </div>
-    )
   }
 
   const renderAddEditModal = (mode: 'add' | 'edit') => {
@@ -1100,447 +775,410 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
     )
   }
 
-  const renderContractModal = () => {
-    if (!selectedEmployee) return null
+  const renderProfile = (emp: Employee) => {
+    const canViewWork = canView || (role === 'STORE_MANAGER' && user?.store_id === emp.store_id)
+    const canPromote = canManage && emp.employee_id !== user?.employee_id &&
+      ['ACTIVE', 'PROBATION', 'ON_LEAVE'].includes(emp.employment_status || '')
+    const canIntakeResignation = canManage && !['RESIGNED', 'TERMINATED'].includes(emp.employment_status || '')
+    const fullName = emp.full_name || `${emp.last_name} ${emp.first_name}`
+    const sectionLabel = {
+      profile: 'Thông tin nhân viên',
+      contracts: 'Hợp đồng lao động',
+      history: 'Lịch sử công tác',
+    }[profileSection]
+    const groups: { title: string; fields: { label: string; value?: string | null; wide?: boolean }[] }[] = [
+      {
+        title: 'Công việc',
+        fields: [
+          { label: 'Cửa hàng', value: emp.store_name },
+          { label: 'Phòng ban', value: emp.department_name },
+          { label: 'Chức vụ', value: emp.position_name },
+          { label: 'Ngày vào làm', value: formatDate(emp.join_date) },
+          { label: 'Trình độ', value: emp.education_level_name },
+          ...(canView && emp.resignation_date ? [{ label: 'Ngày thôi việc', value: formatDate(emp.resignation_date) }] : []),
+        ],
+      },
+      {
+        title: 'Liên hệ',
+        fields: [
+          { label: 'Điện thoại', value: emp.phone },
+          { label: 'Email công ty', value: emp.company_email },
+          { label: 'Email cá nhân', value: emp.personal_email },
+          ...(canView
+            ? [
+                { label: 'Địa chỉ thường trú', value: emp.permanent_address, wide: true },
+                { label: 'Địa chỉ hiện tại', value: emp.current_address, wide: true },
+              ]
+            : [{ label: 'Địa chỉ', value: emp.current_address || emp.permanent_address, wide: true }]),
+        ],
+      },
+      {
+        title: 'Thông tin cá nhân',
+        fields: [
+          { label: 'Ngày sinh', value: formatDate(emp.dob) },
+          { label: 'Giới tính', value: emp.gender === 'MALE' ? 'Nam' : emp.gender === 'FEMALE' ? 'Nữ' : null },
+          { label: 'CMND/CCCD', value: emp.identity_card },
+          ...(canView ? [
+            { label: 'Ngày cấp CCCD', value: formatDate(emp.identity_issued_date) },
+            { label: 'Nơi cấp CCCD', value: emp.identity_issued_place },
+          ] : []),
+        ],
+      },
+      {
+        title: canView ? 'Thanh toán, thuế và bảo hiểm' : 'Thanh toán',
+        fields: [
+          { label: 'Ngân hàng', value: emp.bank_name },
+          { label: 'Số tài khoản', value: emp.bank_account_number },
+          ...(canView ? [
+            { label: 'Mã số thuế', value: emp.tax_code },
+            { label: 'Mã BHXH', value: emp.insurance_code },
+          ] : []),
+        ],
+      },
+    ]
 
     return (
-      <div className="modal-body">
-        <div className="alert alert-info" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-          <div>
-            <strong>Nhân viên:</strong> {selectedEmployee.full_name} ({selectedEmployee.employee_code})
-          </div>
-          {canView && (
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => {
-                closeModal()
-                navigate(`/contracts?search=${selectedEmployee.employee_code}`)
-              }}
-            >
-              Đi tới Quản lý hợp đồng ›
+      <section id="employee-profile" className="card employee-profile" aria-labelledby="employee-profile-title">
+        <header className="employee-profile-header">
+          <button type="button" className="btn btn-secondary employee-profile-back" onClick={closeProfile}>
+            {Icons.chevronLeft} Danh sách nhân viên
+          </button>
+          <div className="employee-profile-identity">
+            <div className="table-user-avatar employee-profile-avatar" aria-hidden="true">
+              {emp.avatar ? <img src={emp.avatar} alt="" /> : getInitials(fullName)}
+            </div>
+            <div className="employee-profile-person">
+              <h2 id="employee-profile-title" ref={profileHeadingRef} tabIndex={-1}>{fullName}</h2>
+              <div className="employee-profile-meta">
+                <span className="table-cell-mono">{emp.employee_code || `NV-${emp.employee_id}`}</span>
+                <span className={`badge-status ${getStatusClass(emp.employment_status)}`}>
+                  {getStatusText(emp.employment_status)}
+                </span>
+              </div>
+            </div>
+            <button type="button" className="btn btn-secondary btn-icon employee-profile-close"
+              onClick={closeProfile} aria-label="Đóng hồ sơ" title="Đóng hồ sơ">
+              {Icons.x}
             </button>
+          </div>
+          {(canManage || canViewWork) && (
+            <div className="employee-profile-actions">
+              {canManage && (
+                <button type="button" className="btn btn-primary btn-sm" onClick={() => openModal('edit', emp)}>
+                  {Icons.edit} Sửa thông tin
+                </button>
+              )}
+              {canPromote && (
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => openModal('promote', emp)}>
+                  {Icons.trendingUp} Thăng chức / điều chuyển
+                </button>
+              )}
+              {canViewWork && (
+                <Link className="btn btn-secondary btn-sm" to={`/work-schedules?employee_id=${emp.employee_id}`}>
+                  {Icons.calendar} Lịch làm việc
+                </Link>
+              )}
+              {canViewWork && canViewAttendance && (
+                <Link className="btn btn-secondary btn-sm" to={`/attendance?employee_id=${emp.employee_id}`}>
+                  {Icons.clock} Bảng công
+                </Link>
+              )}
+              {canViewWork && canViewPayroll && (
+                <Link className="btn btn-secondary btn-sm" to={`/payroll?employee_id=${emp.employee_id}`}>
+                  {Icons.wallet} Bảng lương
+                </Link>
+              )}
+              {canIntakeResignation && (
+                <Link className="btn btn-secondary btn-sm employee-profile-resignation" to="/resignations" state={{
+                  intakeEmployee: {
+                    employee_id: emp.employee_id,
+                    employee_code: emp.employee_code,
+                    full_name: emp.full_name,
+                    last_name: emp.last_name,
+                    first_name: emp.first_name,
+                  },
+                }}>
+                  {Icons.clipboardList} Tiếp nhận đơn thôi việc
+                </Link>
+              )}
+            </div>
+          )}
+        </header>
+
+        <div className="employee-profile-sections" role="group" aria-label="Nội dung hồ sơ">
+          <button type="button" aria-pressed={profileSection === 'profile'} aria-controls="employee-profile-content"
+            onClick={() => setProfileSection('profile')}>{Icons.user} Thông tin</button>
+          <button type="button" aria-pressed={profileSection === 'contracts'} aria-controls="employee-profile-content"
+            onClick={() => setProfileSection('contracts')}>{Icons.fileText} Hợp đồng</button>
+          <button type="button" aria-pressed={profileSection === 'history'} aria-controls="employee-profile-content"
+            onClick={() => setProfileSection('history')}>{Icons.briefcase} Lịch sử công tác</button>
+        </div>
+
+        <div id="employee-profile-content" className="employee-profile-content" ref={profileContentRef}
+          tabIndex={0} role="region" aria-label={sectionLabel}>
+          {profileSection === 'profile' && groups.map(({ title, fields }) => (
+            <section className="employee-profile-group" key={title}>
+              <h3>{title}</h3>
+              <dl>
+                {fields.map(({ label, value, wide }) => (
+                  <div key={label} className={wide ? 'employee-profile-address' : undefined}>
+                    <dt>{label}</dt>
+                    <dd>{value || '--'}</dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
+          ))}
+          {profileSection === 'contracts' && (
+            <>
+              {canManage && (
+                <Link className="btn btn-secondary btn-sm" to={`/contracts?search=${encodeURIComponent(emp.employee_code || '')}`}>
+                  {Icons.fileText} Quản lý hợp đồng {Icons.chevronRight}
+                </Link>
+              )}
+              <ContractHistory key={emp.employee_id} employeeId={emp.employee_id} canSeeSalary={canView} />
+            </>
+          )}
+          {profileSection === 'history' && (
+            <EmployeeWorkHistory key={emp.employee_id} employee={emp} canViewDecisions={canManage} />
           )}
         </div>
-
-        <ContractHistory
-          employeeId={selectedEmployee.employee_id}
-          canSeeSalary={canView}
-        />
-
-        <div className="modal-footer" style={{ marginTop: '24px', padding: '12px 0 0', borderTop: '1px solid var(--border-default)', display: 'flex', justifyContent: 'flex-end' }}>
-          <button className="btn btn-secondary" onClick={closeModal}>
-            Đóng
-          </button>
-        </div>
-      </div>
-    )
-  }
-
-  const getModalHeader = () => {
-    switch (modalMode) {
-      case 'view':
-        return {
-          icon: <span className="modal-title-icon icon-view">{Icons.eye}</span>,
-          title: `Hồ sơ: ${selectedEmployee?.full_name || ''}`
-        }
-      case 'add':
-        return {
-          icon: <span className="modal-title-icon icon-add">{Icons.plus}</span>,
-          title: 'Thêm nhân viên mới'
-        }
-      case 'edit':
-        return {
-          icon: <span className="modal-title-icon icon-edit">{Icons.edit}</span>,
-          title: `Sửa thông tin: ${selectedEmployee?.full_name || ''}`
-        }
-      case 'promote':
-        return {
-          icon: <span className="modal-title-icon icon-promote">{Icons.trendingUp}</span>,
-          title: `Đề xuất thăng chức / điều chuyển: ${selectedEmployee?.full_name || ''}`
-        }
-      case 'contract':
-        return {
-          icon: <span className="modal-title-icon icon-contract">{Icons.fileText}</span>,
-          title: `Hợp đồng lao động: ${selectedEmployee?.full_name || ''}`
-        }
-      default:
-        return { icon: null, title: '' }
-    }
-  }
-
-  // Dropdown menu for actions
-  const handleToggleMenu = (e: React.MouseEvent<HTMLButtonElement>, employeeId: number, index: number, total: number) => {
-    e.stopPropagation()
-    if (openMenuId === employeeId) {
-      setOpenMenuId(null)
-      setMenuPos(null)
-      return
-    }
-
-    const rect = e.currentTarget.getBoundingClientRect()
-    const spaceBelow = window.innerHeight - rect.bottom
-    const menuEstimatedHeight = 185
-
-    // Lật lên trên (drop-up) nếu gần đáy màn hình (< 190px) hoặc ở các dòng cuối của danh sách
-    // Đảm bảo menu nổi đè lên các dòng bảng thay vì làm mở rộng bảng ra
-    const isNearBottom = index >= Math.max(1, total - 2)
-    const openUp = (spaceBelow < menuEstimatedHeight || isNearBottom) && rect.top > menuEstimatedHeight
-
-    setMenuPos({
-      top: openUp ? undefined : rect.bottom + 4,
-      bottom: openUp ? window.innerHeight - rect.top + 4 : undefined,
-      right: window.innerWidth - rect.right,
-    })
-    setOpenMenuId(employeeId)
-  }
-
-  // Dropdown menu for actions (rendered via Portal into document.body to overlay on top of table)
-  const renderActionMenu = () => {
-    if (openMenuId === null || !menuPos) return null
-
-    const emp =
-      employees.find((e) => e.employee_id === openMenuId)
-    if (!emp) return null
-
-    const isManagerOfBranch = role === 'STORE_MANAGER' && user?.store_id === emp.store_id
-    if (!canView && !isManagerOfBranch) return null
-
-    const isDropup = menuPos.bottom !== undefined
-
-    return createPortal(
-      <div
-        className={`action-dropdown action-dropdown-fixed ${isDropup ? 'dropup' : 'dropdown'}`}
-        onClick={(e) => e.stopPropagation()}
-        style={{
-          position: 'fixed',
-          top: menuPos.top !== undefined ? `${menuPos.top}px` : 'auto',
-          bottom: menuPos.bottom !== undefined ? `${menuPos.bottom}px` : 'auto',
-          right: `${menuPos.right}px`,
-          zIndex: 99999,
-        }}
-      >
-        {canManage && (
-          <>
-            <button
-              className="action-dropdown-item"
-              onClick={() => {
-                setOpenMenuId(null)
-                setMenuPos(null)
-                openModal('edit', emp)
-              }}
-            >
-              <span className="action-icon icon-edit">{Icons.edit}</span>
-              <span>Sửa thông tin</span>
-            </button>
-            <button
-              className="action-dropdown-item"
-              onClick={() => {
-                setOpenMenuId(null)
-                setMenuPos(null)
-                openModal('contract', emp)
-              }}
-            >
-              <span className="action-icon icon-contract">{Icons.fileText}</span>
-              <span>Xem hợp đồng</span>
-            </button>
-            {emp.employee_id !== user?.employee_id && ['ACTIVE', 'PROBATION', 'ON_LEAVE'].includes(emp.employment_status || '') && (
-              <button
-                className="action-dropdown-item"
-                onClick={() => {
-                  setOpenMenuId(null)
-                  setMenuPos(null)
-                  openModal('promote', emp)
-                }}
-              >
-                <span className="action-icon icon-promote">{Icons.trendingUp}</span>
-                <span>Đề xuất thăng chức / điều chuyển</span>
-              </button>
-            )}
-            <div className="action-dropdown-divider"></div>
-          </>
-        )}
-        {(isManagerOfBranch || canView) && (
-          <button
-            className="action-dropdown-item"
-            onClick={() => {
-              setOpenMenuId(null)
-              setMenuPos(null)
-              navigate(`/work-schedules?employee_id=${emp.employee_id}`)
-            }}
-          >
-            <span className="action-icon">{Icons.calendar}</span>
-            <span>Xem lịch làm việc</span>
-          </button>
-        )}
-        {canManage && (
-          <button
-            className="action-dropdown-item danger"
-            onClick={() => {
-              setOpenMenuId(null)
-              setMenuPos(null)
-              handleResign(emp)
-            }}
-          >
-            <span className="action-icon icon-danger">{Icons.xCircle}</span>
-            <span>Thôi việc</span>
-          </button>
-        )}
-      </div>,
-      document.body
+      </section>
     )
   }
 
   return (
     <div className="page-container">
-      <div className="page-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <div>
-          <h1 className="page-title">Hồ sơ nhân sự</h1>
-        </div>
-        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-          <button className="btn btn-secondary btn-sm" onClick={() => fetchEmployees()}>
-            {Icons.refresh} Làm mới
-          </button>
-          {canManage && (
-            <button className="btn btn-primary btn-sm" onClick={() => openModal('add')}>
-              {Icons.plus} Thêm nhân viên
+      <div className={`employees-page${profileEmployee ? ' has-profile' : ''}`}>
+        <div className="page-header employees-page-header">
+          <div>
+            <h1 className="page-title">Hồ sơ nhân sự</h1>
+          </div>
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+            <button className="btn btn-secondary btn-sm" onClick={() => fetchEmployees()}>
+              {Icons.refresh} Làm mới
             </button>
-          )}
-        </div>
-      </div>
-
-      <div className="card">
-        <div className="card-header">
-          <div style={{ display: 'flex', gap: '12px', alignItems: 'center', flex: 1, flexWrap: 'wrap' }}>
-            <div className="search-box" style={{ flex: 1, minWidth: '220px' }}>
-              <span className="search-icon">{Icons.search}</span>
-              <input
-                type="text"
-                className="form-input"
-                placeholder="Tìm kiếm họ tên, mã NV, SĐT..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-              />
-            </div>
-            {canFilterStore && lookups?.stores && lookups.stores.length > 0 && (
-              <select
-                className="form-select"
-                value={filterStore || ''}
-                onChange={(e) => setFilterStore(e.target.value ? Number(e.target.value) : null)}
-                style={{ width: 'auto', minWidth: '160px' }}
-              >
-                <option value="">Tất cả cửa hàng</option>
-                {lookups.stores.map(store => (
-                  <option key={store.store_id} value={store.store_id}>
-                    {store.store_name}
-                  </option>
-                ))}
-              </select>
+            {canManage && (
+              <button className="btn btn-primary btn-sm" onClick={() => openModal('add')}>
+                {Icons.plus} Thêm nhân viên
+              </button>
             )}
-            <select
-              className="form-select"
-              value={filterStatus}
-              onChange={(e) => setFilterStatus(e.target.value)}
-              style={{ width: 'auto', minWidth: '160px' }}
-            >
-              <option value="all">Tất cả trạng thái</option>
-              <option value="ACTIVE">Đang làm việc</option>
-              <option value="PROBATION">Thử việc</option>
-              <option value="ON_LEAVE">Nghỉ thai sản</option>
-              <option value="RESIGNED">Đã nghỉ việc</option>
-            </select>
-            {/* Bộ lọc chức vụ */}
-            {lookups?.positions && lookups.positions.length > 0 && (
-              <select
-                className="form-select"
-                value={filterPosition || ''}
-                onChange={(e) => setFilterPosition(e.target.value ? Number(e.target.value) : null)}
-                style={{ width: 'auto', minWidth: '160px' }}
-              >
-                <option value="">Tất cả chức vụ</option>
-                {lookups.positions.map(pos => (
-                  <option key={pos.position_id} value={pos.position_id}>
-                    {pos.position_name}
-                  </option>
-                ))}
-              </select>
-            )}
-            <button
-              type="button"
-              className={`btn ${advancedSearch.length > 0 ? 'btn-primary' : 'btn-secondary'}`}
-              onClick={() => setShowAdvancedModal(true)}
-              title="Tìm kiếm nâng cao"
-            >
-              {Icons.search}
-              <span>Tìm kiếm nâng cao</span>
-              {advancedSearch.length > 0 && (
-                <span className="search-count-badge">
-                  {advancedSearch.length}
-                </span>
-              )}
-            </button>
           </div>
         </div>
 
-        <AdvancedSearchFilterBar
-          conditions={advancedSearch}
-          matchMode={searchMatchMode}
-          onEdit={() => setShowAdvancedModal(true)}
-          onClear={clearAdvancedSearch}
-        />
-
-        {isLoading ? (
-          <div className="card-body" style={{ textAlign: 'center', padding: '40px' }}>
-            <div style={{ marginBottom: '12px' }}>{Icons.loader}</div>
-            Đang tải dữ liệu nhân sự...
-          </div>
-        ) : (
-          <>
-            <div className="table-container">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>NHÂN SỰ</th>
-                    <th style={{ width: '85px' }}>MÃ NV</th>
-                    <th>CHỨC VỤ</th>
-                    <th>CỬA HÀNG / PHÒNG BAN</th>
-                    <th style={{ width: '160px' }}>LIÊN HỆ</th>
-                    <th style={{ width: '130px', textAlign: 'center' }}>TRẠNG THÁI</th>
-                    <th style={{ width: '105px' }}>NGÀY VÀO</th>
-                    <th style={{ width: '100px', textAlign: 'center' }}>HÀNH ĐỘNG</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {employees.length === 0 ? (
-                    <tr>
-                      <td colSpan={8} style={{ padding: '36px 16px', textAlign: 'center' }}>
-                        <EmptyState
-                          icon={Icons.users}
-                          title="Không tìm thấy nhân sự nào"
-                          description="Không có bản ghi nhân sự nào khớp với điều kiện tìm kiếm hoặc trong cơ sở dữ liệu."
-                        />
-                      </td>
-                    </tr>
-                  ) : (
-                    employees.map((emp, index) => (
-                      <tr key={emp.employee_id}>
-                        <td>
-                          <div className="table-user-cell">
-                            <div className="table-user-avatar">
-                              {getInitials(emp.full_name)}
-                            </div>
-                            <div className="table-user-details">
-                              <span className="table-user-name">
-                                {emp.full_name || `${emp.last_name} ${emp.first_name}`}
-                              </span>
-                              <span className="table-user-sub">
-                                {emp.gender === 'MALE' ? 'Nam' : emp.gender === 'FEMALE' ? 'Nữ' : '--'}
-                              </span>
-                            </div>
-                          </div>
-                        </td>
-                        <td>
-                          <span className="table-cell-mono">
-                            {emp.employee_code || `NV-${emp.employee_id}`}
-                          </span>
-                        </td>
-                        <td>
-                          <span style={{ fontSize: '12.5px', color: 'var(--text-secondary)' }}>
-                            {emp.position_name || 'Nhân viên'}
-                          </span>
-                        </td>
-                        <td>
-                          <div style={{ fontSize: '12px' }}>
-                            <div>{emp.store_name || 'Chưa phân công'}</div>
-                            <div style={{ color: 'var(--text-secondary)' }}>{emp.department_name || ''}</div>
-                          </div>
-                        </td>
-                        <td>
-                          <div style={{ fontSize: '12px' }}>
-                            <div>{emp.phone || '--'}</div>
-                            <div style={{ color: 'var(--text-secondary)' }}>
-                              {emp.company_email || emp.personal_email || '--'}
-                            </div>
-                          </div>
-                        </td>
-                        <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
-                          <span className={`badge-status ${getStatusClass(emp.employment_status)}`}>
-                            {getStatusText(emp.employment_status)}
-                          </span>
-                        </td>
-                        <td>
-                          <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
-                            {formatDate(emp.join_date ?? undefined)}
-                          </span>
-                        </td>
-                        <td>
-                          <div style={{ display: 'flex', gap: '4px' }}>
-                            <button
-                              className="btn btn-secondary btn-sm btn-icon"
-                              title="Xem chi tiết"
-                              onClick={() => openModal('view', emp)}
-                            >
-                              {Icons.eye}
-                            </button>
-                            {/* Nút xem lịch làm việc liên kết sang Calendar */}
-                            {(canView || (role === 'STORE_MANAGER' && user?.store_id === emp.store_id)) && (
-                              <button
-                                className="btn btn-secondary btn-sm btn-icon"
-                                title="Xem lịch làm việc"
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  navigate(`/work-schedules?employee_id=${emp.employee_id}`)
-                                }}
-                              >
-                                {Icons.calendar}
-                              </button>
-                            )}
-                            {(canView || (role === 'STORE_MANAGER' && user?.store_id === emp.store_id)) && (
-                              <button
-                                className={`btn btn-secondary btn-sm btn-icon ${openMenuId === emp.employee_id ? 'active' : ''}`}
-                                disabled={role === 'STORE_MANAGER' && emp.employee_id === user?.employee_id}
-                                  title={role === 'STORE_MANAGER' && emp.employee_id === user?.employee_id ? 'Bạn không thể tự quản lý hồ sơ/phân ca của chính mình.' : 'Tùy chọn'}
-                                onClick={(e) => handleToggleMenu(e, emp.employee_id, index, employees.length)}
-                              >
-                                {Icons.moreVertical}
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))
+        <div className="employees-layout">
+          <div ref={listRef} className="card employees-list">
+            <div className="card-header">
+              <div className="employees-filters">
+                <div className="search-box">
+                  <span className="search-icon">{Icons.search}</span>
+                  <input
+                    type="text"
+                    className="form-input"
+                    placeholder="Tìm kiếm họ tên, mã NV, SĐT..."
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                  />
+                </div>
+                {canFilterStore && lookups?.stores && lookups.stores.length > 0 && (
+                  <select
+                    className="form-select"
+                    value={filterStore || ''}
+                    onChange={(e) => setFilterStore(e.target.value ? Number(e.target.value) : null)}
+                    aria-label="Lọc theo cửa hàng"
+                  >
+                    <option value="">Tất cả cửa hàng</option>
+                    {lookups.stores.map(store => (
+                      <option key={store.store_id} value={store.store_id}>
+                        {store.store_name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <select
+                  className="form-select"
+                  value={filterStatus}
+                  onChange={(e) => setFilterStatus(e.target.value)}
+                  aria-label="Lọc theo trạng thái"
+                >
+                  <option value="all">Tất cả trạng thái</option>
+                  <option value="ACTIVE">Đang làm việc</option>
+                  <option value="PROBATION">Thử việc</option>
+                  <option value="ON_LEAVE">Nghỉ thai sản</option>
+                  <option value="RESIGNED">Đã nghỉ việc</option>
+                </select>
+                {/* Bộ lọc chức vụ */}
+                {lookups?.positions && lookups.positions.length > 0 && (
+                  <select
+                    className="form-select"
+                    value={filterPosition || ''}
+                    onChange={(e) => setFilterPosition(e.target.value ? Number(e.target.value) : null)}
+                    aria-label="Lọc theo chức vụ"
+                  >
+                    <option value="">Tất cả chức vụ</option>
+                    {lookups.positions.map(pos => (
+                      <option key={pos.position_id} value={pos.position_id}>
+                        {pos.position_name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <button
+                  type="button"
+                  className={`btn ${advancedSearch.length > 0 ? 'btn-primary' : 'btn-secondary'}`}
+                  onClick={() => setShowAdvancedModal(true)}
+                  title="Tìm kiếm nâng cao"
+                >
+                  {Icons.search}
+                  <span>Tìm kiếm nâng cao</span>
+                  {advancedSearch.length > 0 && (
+                    <span className="search-count-badge">
+                      {advancedSearch.length}
+                    </span>
                   )}
-                </tbody>
-              </table>
+                </button>
+              </div>
             </div>
-            <TablePagination
-              page={resultPage}
-              pageSize={pageSize}
-              total={employeeTotal}
-              onPageChange={next => setPagination({ key: filterKey, page: next })}
-              onPageSizeChange={size => { setPageSize(size); setPagination({ key: filterKey, page: 1 }) }}
+
+            <AdvancedSearchFilterBar
+              conditions={advancedSearch}
+              matchMode={searchMatchMode}
+              onEdit={() => setShowAdvancedModal(true)}
+              onClear={clearAdvancedSearch}
             />
-          </>
-        )}
+
+            {isLoading ? (
+              <div className="card-body" style={{ textAlign: 'center', padding: '40px' }}>
+                <div style={{ marginBottom: '12px' }}>{Icons.loader}</div>
+                Đang tải dữ liệu nhân sự...
+              </div>
+            ) : (
+              <>
+                <div className="table-container">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>NHÂN SỰ</th>
+                        <th className="employees-table-extra" style={{ width: '85px' }}>MÃ NV</th>
+                        <th className="employees-table-position">CHỨC VỤ</th>
+                        <th className="employees-table-extra">CỬA HÀNG / PHÒNG BAN</th>
+                        <th className="employees-table-extra" style={{ width: '160px' }}>LIÊN HỆ</th>
+                        <th style={{ width: '130px', textAlign: 'center' }}>TRẠNG THÁI</th>
+                        <th className="employees-table-extra" style={{ width: '105px' }}>NGÀY VÀO</th>
+                        <th className="employees-table-chevron" aria-label="Mở hồ sơ" />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {employees.length === 0 ? (
+                        <tr>
+                          <td colSpan={8} style={{ padding: '36px 16px', textAlign: 'center' }}>
+                            <EmptyState
+                              icon={Icons.users}
+                              title="Không tìm thấy nhân sự nào"
+                              description="Không có bản ghi nhân sự nào khớp với điều kiện tìm kiếm hoặc trong cơ sở dữ liệu."
+                            />
+                          </td>
+                        </tr>
+                      ) : (
+                        employees.map(emp => (
+                          <tr key={emp.employee_id} className="employee-row" data-selected={profileId === emp.employee_id}
+                            onClick={() => openProfile(emp.employee_id)}>
+                            <td>
+                              <button type="button" className="table-user-cell employee-row-trigger"
+                                data-profile-trigger={emp.employee_id}
+                                aria-expanded={profileId === emp.employee_id}
+                                aria-controls={profileId === emp.employee_id ? 'employee-profile' : undefined}
+                                onClick={event => {
+                                  event.stopPropagation()
+                                  openProfile(emp.employee_id)
+                                }}>
+                                <span className="table-user-avatar" aria-hidden="true">
+                                  {getInitials(emp.full_name)}
+                                </span>
+                                <span className="table-user-details">
+                                  <span className="table-user-name">
+                                    {emp.full_name || `${emp.last_name} ${emp.first_name}`}
+                                  </span>
+                                  <span className="table-user-sub employees-table-extra">
+                                    {emp.gender === 'MALE' ? 'Nam' : emp.gender === 'FEMALE' ? 'Nữ' : '--'}
+                                  </span>
+                                  <span className="table-user-sub employees-row-code">
+                                    {emp.employee_code || `NV-${emp.employee_id}`}
+                                  </span>
+                                </span>
+                              </button>
+                            </td>
+                            <td className="employees-table-extra">
+                              <span className="table-cell-mono">
+                                {emp.employee_code || `NV-${emp.employee_id}`}
+                              </span>
+                            </td>
+                            <td className="employees-table-position">
+                              <span style={{ fontSize: '12.5px', color: 'var(--text-secondary)' }}>
+                                {emp.position_name || 'Nhân viên'}
+                              </span>
+                            </td>
+                            <td className="employees-table-extra">
+                              <div style={{ fontSize: '12px' }}>
+                                <div>{emp.store_name || 'Chưa phân công'}</div>
+                                <div style={{ color: 'var(--text-secondary)' }}>{emp.department_name || ''}</div>
+                              </div>
+                            </td>
+                            <td className="employees-table-extra">
+                              <div style={{ fontSize: '12px' }}>
+                                <div>{emp.phone || '--'}</div>
+                                <div style={{ color: 'var(--text-secondary)' }}>
+                                  {emp.company_email || emp.personal_email || '--'}
+                                </div>
+                              </div>
+                            </td>
+                            <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
+                              <span className={`badge-status ${getStatusClass(emp.employment_status)}`}>
+                                {getStatusText(emp.employment_status)}
+                              </span>
+                            </td>
+                            <td className="employees-table-extra">
+                              <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+                                {formatDate(emp.join_date ?? undefined)}
+                              </span>
+                            </td>
+                            <td className="employees-table-chevron" aria-hidden="true">
+                              {Icons.chevronRight}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                <TablePagination
+                  page={resultPage}
+                  pageSize={pageSize}
+                  total={employeeTotal}
+                  onPageChange={next => setPagination({ key: filterKey, page: next })}
+                  onPageSizeChange={size => { setPageSize(size); setPagination({ key: filterKey, page: 1 }) }}
+                />
+              </>
+            )}
+          </div>
+          {profileEmployee && renderProfile(profileEmployee)}
+        </div>
       </div>
 
-      {/* Floating Action Menu rendered outside table container to overlay on top of table */}
-      {renderActionMenu()}
-
-      {/* Main Modal */}
-      {showModal && (
+      {modalMode && (
         <div className="modal-overlay" onClick={(e) => e.target === e.currentTarget && closeModal()}>
-          <div className="modal" style={{ maxWidth: modalMode === 'promote' ? '1000px' : (modalMode === 'add' || modalMode === 'edit') ? '900px' : modalMode === 'view' ? '700px' : '600px' }}>
+          <div className="modal" style={{ maxWidth: modalMode === 'promote' ? '1000px' : '900px' }}>
             <div className="modal-header">
               <h3 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                {getModalHeader().icon}
-                <span>{getModalHeader().title}</span>
+                {modalMode === 'add' && <><span className="modal-title-icon icon-add">{Icons.plus}</span> Thêm nhân viên mới</>}
+                {modalMode === 'edit' && <><span className="modal-title-icon icon-edit">{Icons.edit}</span> Sửa thông tin: {selectedEmployee?.full_name}</>}
+                {modalMode === 'promote' && <><span className="modal-title-icon icon-promote">{Icons.trendingUp}</span> Đề xuất thăng chức / điều chuyển: {selectedEmployee?.full_name}</>}
               </h3>
               <button className="modal-close" onClick={closeModal} title="Đóng">
                 {Icons.x}
               </button>
             </div>
-            {renderModalContent()}
+            {modalMode === 'promote' ? renderPromoteModal() : renderAddEditModal(modalMode)}
           </div>
         </div>
       )}
@@ -1560,13 +1198,13 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
               <div style={{ display: 'flex', gap: '16px', alignItems: 'flex-start' }}>
                 <div style={{
                   width: '48px', height: '48px', borderRadius: '50%',
-                  background: confirmAction === 'resign' ? 'var(--status-error-bg)' : 'var(--status-info-bg)',
-                  color: confirmAction === 'resign' ? 'var(--status-error)' : 'var(--status-info)',
-                  border: `1px solid ${confirmAction === 'resign' ? 'var(--status-error-border)' : 'var(--status-info-border)'}`,
+                  background: 'var(--status-info-bg)',
+                  color: 'var(--status-info)',
+                  border: '1px solid var(--status-info-border)',
                   display: 'flex', alignItems: 'center', justifyContent: 'center',
                   flexShrink: 0
                 }}>
-                  {confirmAction === 'resign' ? Icons.alertTriangle : Icons.alertCircle}
+                  {Icons.alertCircle}
                 </div>
                 <div style={{ flex: 1 }}>
                   <p style={{ margin: '0', fontSize: '14px', lineHeight: '1.5' }}>
@@ -1586,7 +1224,7 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
                   Hủy bỏ
                 </button>
                 <button
-                  className={confirmAction === 'resign' ? 'btn btn-danger' : 'btn btn-primary'}
+                  className="btn btn-primary"
                   onClick={handleConfirm}
                   disabled={formLoading}
                 >

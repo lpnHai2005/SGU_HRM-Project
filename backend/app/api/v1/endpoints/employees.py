@@ -274,12 +274,31 @@ async def list_employee_page(
     where, params, user_roles = _employee_list_scope(
         current_user, store_id, department_id, status, search, conditions, position_id
     )
-    source = EMPLOYEE_LIST_FROM + where
-    total = (await db.execute(text("SELECT count(*) " + source), params)).scalar_one()
-    page = min(page, max(1, (total + page_size - 1) // page_size))
-    query = _employee_list_select(user_roles) + source + " ORDER BY e.employee_id ASC LIMIT :limit OFFSET :offset"
-    rows = (await db.execute(text(query), {**params, "limit": page_size, "offset": (page - 1) * page_size})).mappings()
-    return {"data": [EmployeeOut.model_validate(dict(row)) for row in rows], "total": total, "page": page}
+    query = f"""
+        WITH matching AS MATERIALIZED (
+            SELECT e.employee_id {EMPLOYEE_LIST_FROM} {where}
+        ), page_info AS (
+            SELECT count(*) AS total,
+                   LEAST(:page, GREATEST(1, (count(*) + :page_size - 1) / :page_size)) AS page
+            FROM matching
+        ), page_ids AS (
+            SELECT employee_id FROM matching ORDER BY employee_id
+            LIMIT :page_size OFFSET (SELECT (page - 1) * :page_size FROM page_info)
+        )
+        SELECT page_info.total, page_info.page, employee.*
+        FROM page_info LEFT JOIN (
+            {_employee_list_select(user_roles)}
+            {EMPLOYEE_LIST_FROM}
+            JOIN page_ids ON page_ids.employee_id = e.employee_id
+        ) employee ON TRUE
+        ORDER BY employee.employee_id
+    """
+    rows = (await db.execute(text(query), {**params, "page": page, "page_size": page_size})).mappings().all()
+    return {
+        "data": [EmployeeOut.model_validate(dict(row)) for row in rows if row["employee_id"] is not None],
+        "total": rows[0]["total"],
+        "page": rows[0]["page"],
+    }
 
 
 @router.get("/metadata/options", summary="Danh sách rút gọn cho bộ chọn nhân viên")
@@ -301,19 +320,26 @@ async def list_employee_options(
 
 @router.get("/metadata/lookups", summary="Danh mục tham chiếu (phòng ban, cửa hàng, chức vụ, học vấn)")
 async def get_lookups(db: AsyncSession = Depends(get_db)):
-    depts = (await db.execute(text("SELECT department_id, department_code, department_name FROM departments WHERE is_active = TRUE"))).mappings().all()
-    stores = (await db.execute(text("SELECT store_id, store_code, store_name, district, city FROM stores WHERE is_active = TRUE"))).mappings().all()
-    positions = (await db.execute(text("SELECT position_id, position_code, position_name, position_allowance FROM positions"))).mappings().all()
-    edus = (await db.execute(text("SELECT education_level_id, level_code, level_name FROM education_levels"))).mappings().all()
-    shifts = (await db.execute(text("SELECT shift_id, shift_code, shift_name, start_time, end_time, work_hours FROM work_shifts WHERE is_active = TRUE"))).mappings().all()
-
-    return {
-        "departments": depts,
-        "stores": stores,
-        "positions": positions,
-        "education_levels": edus,
-        "work_shifts": shifts
-    }
+    rows = await db.execute(text("""
+        SELECT
+            ARRAY(SELECT row_to_json(d) FROM (
+                SELECT department_id, department_code, department_name FROM departments WHERE is_active = TRUE
+            ) d) AS departments,
+            ARRAY(SELECT row_to_json(s) FROM (
+                SELECT store_id, store_code, store_name, district, city FROM stores WHERE is_active = TRUE
+            ) s) AS stores,
+            ARRAY(SELECT row_to_json(p) FROM (
+                SELECT position_id, position_code, position_name, position_allowance FROM positions
+            ) p) AS positions,
+            ARRAY(SELECT row_to_json(e) FROM (
+                SELECT education_level_id, level_code, level_name FROM education_levels
+            ) e) AS education_levels,
+            ARRAY(SELECT row_to_json(ws) FROM (
+                SELECT shift_id, shift_code, shift_name, start_time, end_time, work_hours
+                FROM work_shifts WHERE is_active = TRUE
+            ) ws) AS work_shifts
+    """))
+    return dict(rows.mappings().one())
 
 @router.get("/metadata/org-catalog", summary="Danh mục phòng ban - chức vụ - khung lương cho form nhân sự")
 async def get_org_catalog(
@@ -378,6 +404,43 @@ async def get_employee_contracts(
     """
     from app.api.v1.endpoints.contracts import get_employee_contract_history
     return await get_employee_contract_history(employee_id, current_user, db)
+
+@router.get("/{employee_id}/work-history", summary="Xem lịch sử công tác của nhân viên")
+async def get_employee_work_history(
+    employee_id: int,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    where, params, user_roles = _employee_list_scope(current_user, None, None, None, None, None)
+    params.update(employee_id=employee_id, show_decision=bool(SENSITIVE_SEARCH_ROLES.intersection(user_roles)))
+    query = text(f"""
+        SELECT h.history_id, h.effective_date, r.request_type,
+               CASE WHEN :show_decision THEN h.decision_number END AS decision_number,
+               CASE WHEN :show_decision THEN h.reason END AS reason,
+               CASE WHEN :show_decision THEN h.promotion_request_id END AS promotion_request_id,
+               h.old_position_id IS DISTINCT FROM h.new_position_id AS position_changed,
+               h.old_department_id IS DISTINCT FROM h.new_department_id AS department_changed,
+               h.old_store_id IS DISTINCT FROM h.new_store_id AS store_changed,
+               op.position_name AS old_position_name, np.position_name AS new_position_name,
+               od.department_name AS old_department_name, nd.department_name AS new_department_name,
+               os.store_name AS old_store_name, ns.store_name AS new_store_name
+        FROM employees e
+        LEFT JOIN position_histories h ON h.employee_id = e.employee_id
+        LEFT JOIN promotion_requests r ON r.request_id = h.promotion_request_id
+        LEFT JOIN positions op ON op.position_id = h.old_position_id
+        LEFT JOIN positions np ON np.position_id = h.new_position_id
+        LEFT JOIN departments od ON od.department_id = h.old_department_id
+        LEFT JOIN departments nd ON nd.department_id = h.new_department_id
+        LEFT JOIN stores os ON os.store_id = h.old_store_id
+        LEFT JOIN stores ns ON ns.store_id = h.new_store_id
+        {where} AND e.employee_id = :employee_id
+        ORDER BY h.effective_date DESC, h.history_id DESC
+    """)
+    rows = (await db.execute(query, params)).mappings().all()
+    if not rows:
+        raise HTTPException(status_code=404, detail="Không tìm thấy nhân viên trong phạm vi quản lý")
+    return [dict(row) for row in rows if row["history_id"] is not None]
+
 
 @router.get("/{employee_id}", response_model=EmployeeOut, summary="Xem chi tiết 1 nhân sự")
 async def get_employee(

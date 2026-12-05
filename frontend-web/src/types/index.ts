@@ -84,6 +84,24 @@ export interface Employee {
   avatar?: string | null;
 }
 
+export interface EmployeeWorkHistoryEntry {
+  history_id: number;
+  effective_date: string;
+  request_type: import('./promotion').PromotionType | null;
+  decision_number: string | null;
+  reason: string | null;
+  promotion_request_id: number | null;
+  position_changed: boolean;
+  department_changed: boolean;
+  store_changed: boolean;
+  old_position_name: string | null;
+  new_position_name: string | null;
+  old_department_name: string | null;
+  new_department_name: string | null;
+  old_store_name: string | null;
+  new_store_name: string | null;
+}
+
 export type EmployeeOption = Pick<Employee,
   'employee_id' | 'employee_code' | 'first_name' | 'last_name' | 'full_name' |
   'store_id' | 'store_name' | 'department_id' | 'department_name' |

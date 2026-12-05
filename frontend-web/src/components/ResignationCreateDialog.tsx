@@ -7,6 +7,7 @@ import { DatePicker } from './common/DatePicker'
  */
 import { useState, useEffect } from 'react'
 import { resignationApi } from '../services/resignationService'
+import type { Employee } from '../types'
 import { RESIGNATION_REASON_PRESETS } from '../types/resignation'
 import { getContractTypeLabel } from '../types/contract'
 import { formatDate } from '../utils/formatters'
@@ -19,6 +20,7 @@ const DATE_RANGE_ERROR = 'Ngày dự kiến nghỉ việc không được trư�
 export interface ResignationCreateDialogProps {
   open: boolean
   employees: any[]
+  fixedEmployee?: Pick<Employee, 'employee_id' | 'employee_code' | 'full_name' | 'last_name' | 'first_name'>
   onClose: () => void
   onSuccess?: () => void
 }
@@ -26,10 +28,12 @@ export interface ResignationCreateDialogProps {
 export function ResignationCreateDialog({
   open,
   employees,
+  fixedEmployee,
   onClose,
   onSuccess,
 }: ResignationCreateDialogProps) {
-  const [employeeId, setEmployeeId] = useState<string>('')
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState('')
+  const employeeId = fixedEmployee ? String(fixedEmployee.employee_id) : selectedEmployeeId
   const [activeContracts, setActiveContracts] = useState<any[]>([])
   const [contractId, setContractId] = useState<string>('')
   const [loadingContracts, setLoadingContracts] = useState(false)
@@ -54,7 +58,7 @@ export function ResignationCreateDialog({
   // Reset when dialog opens
   useEffect(() => {
     if (open) {
-      setEmployeeId('')
+      setSelectedEmployeeId('')
       setActiveContracts([])
       setContractId('')
       setSubmittedDate(new Date().toISOString().split('T')[0])
@@ -70,16 +74,19 @@ export function ResignationCreateDialog({
 
   // Fetch active contracts when employee selected
   useEffect(() => {
-    if (!employeeId) {
-      setActiveContracts([])
-      setContractId('')
+    setActiveContracts([])
+    setContractId('')
+    if (!open || !employeeId) {
+      setLoadingContracts(false)
       return
     }
 
+    let cancelled = false
     setLoadingContracts(true)
     resignationApi
       .getEmployeeActiveContracts(parseInt(employeeId))
       .then((contracts) => {
+        if (cancelled) return
         setActiveContracts(contracts || [])
         if (contracts && contracts.length > 0) {
           setContractId(String(contracts[0].contract_id))
@@ -88,11 +95,15 @@ export function ResignationCreateDialog({
         }
       })
       .catch((err) => {
+        if (cancelled) return
         console.error('Error fetching contracts:', err)
         toast.error('Lỗi khi tải danh sách hợp đồng của nhân viên')
       })
-      .finally(() => setLoadingContracts(false))
-  }, [employeeId])
+      .finally(() => {
+        if (!cancelled) setLoadingContracts(false)
+      })
+    return () => { cancelled = true }
+  }, [open, employeeId])
 
   // Handle file select (lưu tạm vào state, chỉ upload khi nhấn Lưu hồ sơ)
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -232,16 +243,29 @@ export function ResignationCreateDialog({
               </div>
             </div>
 
-            {/* 1. Chọn Nhân viên bằng EmployeeSearchSelect */}
             <div className="form-group" style={{ marginBottom: '14px' }}>
-              <EmployeeSearchSelect
-                employees={employees}
-                value={employeeId}
-                onChange={(id) => setEmployeeId(id ? String(id) : '')}
-                placeholder="Tìm kiếm theo mã, họ tên, phòng ban..."
-                required
-                label="Chọn nhân viên nộp đơn"
-              />
+              {fixedEmployee ? (
+                <label className="form-label">
+                  Nhân viên nộp đơn
+                  <input
+                    className="form-input"
+                    value={[
+                      fixedEmployee.employee_code,
+                      fixedEmployee.full_name || `${fixedEmployee.last_name} ${fixedEmployee.first_name}`,
+                    ].filter(Boolean).join(' · ')}
+                    readOnly
+                  />
+                </label>
+              ) : (
+                <EmployeeSearchSelect
+                  employees={employees}
+                  value={employeeId}
+                  onChange={(id) => setSelectedEmployeeId(id ? String(id) : '')}
+                  placeholder="Tìm kiếm theo mã, họ tên, phòng ban..."
+                  required
+                  label="Chọn nhân viên nộp đơn"
+                />
+              )}
             </div>
 
             {/* 2. Chọn Hợp đồng đang ACTIVE */}

@@ -428,21 +428,6 @@ export function WorkSchedulesPage({ user }: { user: any }) {
           onChange={date => { setLoading(true); setSelectedDate(date) }}
         />
 
-        {/* View Mode Selector */}
-        <label className="form-group">
-          <span className="form-label">Chế độ xem</span>
-          <select
-            className="form-select"
-            value={view}
-            onChange={event => { setLoading(true); setView(event.target.value as ViewMode) }}
-          >
-            <option value="week">Tuần (Thời khóa biểu)</option>
-            <option value="month">Tháng</option>
-            <option value="day">Ngày (Chi tiết ca)</option>
-            <option value="table">Bảng danh sách</option>
-          </select>
-        </label>
-
         {/* Store Filter */}
         <label className="form-group">
           <span className="form-label">Cửa hàng</span>

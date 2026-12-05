@@ -374,6 +374,7 @@ import type {
   Employee,
   EmployeeCreate,
   EmployeeOption,
+  EmployeeWorkHistoryEntry,
   EmployeeUpdate,
   Contract,
   ContractCreate,
@@ -390,7 +391,11 @@ export const employeeApi = {
     position_id?: number
     search?: string
     conditions?: string
-  }) => api.get<{ data: Employee[]; total: number; page: number }>('/employees/metadata/page', params),
+  }, sharePending = false) => {
+    type EmployeePage = { data: Employee[]; total: number; page: number };
+    const endpoint = '/employees/metadata/page';
+    return sharePending ? api.getShared<EmployeePage>(endpoint, params) : api.get<EmployeePage>(endpoint, params);
+  },
 
   getOptions: (params?: { store_id?: number; status?: string }) =>
     api.getShared<EmployeeOption[]>('/employees/metadata/options', params),
@@ -408,6 +413,9 @@ export const employeeApi = {
   getById: async (employeeId: number): Promise<Employee> => {
     return api.get<Employee>(`/employees/${employeeId}`);
   },
+
+  getWorkHistory: (employeeId: number) =>
+    api.get<EmployeeWorkHistoryEntry[]>(`/employees/${employeeId}/work-history`),
 
   create: async (data: EmployeeCreate): Promise<Employee> => {
     return api.post<Employee>('/employees', data);

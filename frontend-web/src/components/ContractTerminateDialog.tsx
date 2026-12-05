@@ -15,9 +15,12 @@ import {
   TERMINATION_REASON_TYPE_LABELS,
 } from '../types/resignation'
 import { formatDate, getInitials } from '../utils/formatters'
+import { operationToday } from '../utils/operations'
 import { Icons } from './common/Icons'
 import { toast } from 'sonner'
 import { useNavigate } from 'react-router-dom'
+
+const FUTURE_DATE_ERROR = 'Chỉ có thể xác nhận chấm dứt khi đã đến ngày hiệu lực'
 
 export interface ContractTerminateDialogProps {
   open: boolean
@@ -34,72 +37,68 @@ export function ContractTerminateDialog({
 }: ContractTerminateDialogProps) {
   const navigate = useNavigate()
   const [terminationType, setTerminationType] = useState<TerminationReasonType>('EMPLOYEE_RESIGNATION')
-  const [terminationDate, setTerminationDate] = useState<string>(
-    new Date().toISOString().split('T')[0]
-  )
+  const [terminationDate, setTerminationDate] = useState(operationToday)
   const [terminationReason, setTerminationReason] = useState<string>('')
   const [decisionNumber, setDecisionNumber] = useState<string>('')
   const [docFile, setDocFile] = useState<File | null>(null)
-  const [docUrl, setDocUrl] = useState<string>('')
   const [uploadingDoc, setUploadingDoc] = useState(false)
   const [notes, setNotes] = useState<string>('')
   const [loading, setLoading] = useState(false)
 
   // Resignation check state
   const [checkingResignation, setCheckingResignation] = useState(false)
-  const [approvedResignations, setApprovedResignations] = useState<Resignation[]>([])
-  const [selectedResignationId, setSelectedResignationId] = useState<number | null>(null)
+  const [approvedResignation, setApprovedResignation] = useState<Resignation | null>(null)
+  const resignationForType = terminationType === 'EMPLOYEE_RESIGNATION' ? approvedResignation : null
+  const docUrl = resignationForType?.attachment_url
+  const hasProof = Boolean(docFile || docUrl || decisionNumber.trim())
+  const today = operationToday()
+  const isFutureDate = terminationDate > today
+  const isApprovedDateFuture = Boolean(resignationForType?.approved_last_working_date
+    && resignationForType.approved_last_working_date > today)
 
   // Reset and check approved resignation when dialog opens or contract changes
+  const employeeId = contract?.employee_id
+  const contractId = contract?.contract_id
   useEffect(() => {
-    if (open && contract?.employee_id) {
-      setTerminationType('EMPLOYEE_RESIGNATION')
-      setDecisionNumber('')
-      setDocFile(null)
-      setDocUrl('')
-      setNotes('')
-      setCheckingResignation(true)
-      resignationApi
-        .list({ employee_id: contract.employee_id, status: 'APPROVED' })
-        .then((res) => {
-          const list = res.items || []
-          setApprovedResignations(list)
-          if (list.length > 0) {
-            setSelectedResignationId(list[0].resignation_id)
-            if (list[0].approved_last_working_date) {
-              setTerminationDate(list[0].approved_last_working_date)
-            }
-            if (list[0].attachment_url) {
-              setDocUrl(list[0].attachment_url)
-            }
-            setTerminationReason(`Thôi việc theo đơn ngày ${list[0].submitted_date}: ${list[0].reason}`)
-          } else {
-            setSelectedResignationId(null)
-            setTerminationDate(new Date().toISOString().split('T')[0])
-            setTerminationReason('')
-          }
-        })
-        .catch(console.error)
-        .finally(() => setCheckingResignation(false))
-    }
-  }, [open, contract])
+    if (!open || !employeeId || !contractId) return
+
+    let cancelled = false
+    setTerminationType('EMPLOYEE_RESIGNATION')
+    setTerminationDate(operationToday())
+    setTerminationReason('')
+    setDecisionNumber('')
+    setDocFile(null)
+    setNotes('')
+    setApprovedResignation(null)
+    setCheckingResignation(true)
+    resignationApi
+      .list({ employee_id: employeeId, contract_id: contractId, status: 'APPROVED', page_size: 1 })
+      .then(({ items }) => {
+        if (cancelled) return
+          const item = items.find(item => item.contract_id === contractId)
+        if (item) {
+          setApprovedResignation(item)
+          setTerminationDate(item.approved_last_working_date || operationToday())
+          setTerminationReason(`Thôi việc theo đơn ngày ${item.submitted_date}: ${item.reason}`)
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) toast.error(err.message || 'Không tải được đơn thôi việc đã duyệt')
+      })
+      .finally(() => {
+        if (!cancelled) setCheckingResignation(false)
+      })
+    return () => { cancelled = true }
+  }, [open, employeeId, contractId])
 
   const handleTypeChange = (type: TerminationReasonType) => {
     setTerminationType(type)
+    setDecisionNumber('')
+    setDocFile(null)
+    const item = type === 'EMPLOYEE_RESIGNATION' ? approvedResignation : null
+    setTerminationDate(item?.approved_last_working_date || operationToday())
     if (type === 'EMPLOYEE_RESIGNATION') {
-      if (approvedResignations.length > 0) {
-        const item = approvedResignations[0]
-        setSelectedResignationId(item.resignation_id)
-        if (item.approved_last_working_date) {
-          setTerminationDate(item.approved_last_working_date)
-        }
-        if (item.attachment_url) {
-          setDocUrl(item.attachment_url)
-        }
-        setTerminationReason(`Thôi việc theo đơn ngày ${item.submitted_date}: ${item.reason}`)
-      } else {
-        setTerminationReason('')
-      }
+      setTerminationReason(item ? `Thôi việc theo đơn ngày ${item.submitted_date}: ${item.reason}` : '')
     } else if (type === 'MUTUAL_AGREEMENT') {
       setTerminationReason('Thỏa thuận chấm dứt hợp đồng lao động giữa hai bên theo thỏa thuận')
     } else if (type === 'EMPLOYER_TERMINATION') {
@@ -137,6 +136,13 @@ export function ContractTerminateDialog({
       return
     }
 
+    const currentDate = operationToday()
+    if (terminationDate > currentDate || (resignationForType?.approved_last_working_date
+      && resignationForType.approved_last_working_date > currentDate)) {
+      toast.error(FUTURE_DATE_ERROR)
+      return
+    }
+
     if (terminationReason.trim().length < 5) {
       toast.error('Lý do chấm dứt phải có ít nhất 5 ký tự')
       return
@@ -154,13 +160,12 @@ export function ContractTerminateDialog({
     }
 
     // If EMPLOYEE_RESIGNATION, enforce approved resignation
-    if (terminationType === 'EMPLOYEE_RESIGNATION' && approvedResignations.length === 0) {
+    if (terminationType === 'EMPLOYEE_RESIGNATION' && !resignationForType) {
       toast.error('Nhân viên chưa có đơn thôi việc đã duyệt. Vui lòng tạo và duyệt đơn thôi việc trước!')
       return
     }
 
     // Enforce documentation/proof constraint: must have chosen docFile OR existing docUrl OR decision number
-    const hasProof = Boolean(docFile || docUrl || decisionNumber.trim())
     if (!hasProof) {
       toast.error('Bắt buộc phải có tài liệu chứng từ kèm theo (Chọn file Quyết định/Biên bản hoặc nhập Số hiệu văn bản)!')
       return
@@ -168,7 +173,7 @@ export function ContractTerminateDialog({
 
     setLoading(true)
     try {
-      let finalDocUrl = docUrl || undefined
+      let finalDocUrl: string | undefined
 
       // Chỉ thực hiện lưu file vào Cloudinary khi người dùng bấm xác nhận!
       if (docFile) {
@@ -190,7 +195,7 @@ export function ContractTerminateDialog({
         termination_date: terminationDate,
         termination_reason: terminationReason.trim(),
         termination_type: terminationType,
-        resignation_id: selectedResignationId,
+        resignation_id: resignationForType?.resignation_id,
         document_url: finalDocUrl,
         decision_number: decisionNumber.trim() || undefined,
         notes: notes.trim() || undefined,
@@ -208,8 +213,8 @@ export function ContractTerminateDialog({
 
   if (!open || !contract) return null
 
-  const isResignationMissing = terminationType === 'EMPLOYEE_RESIGNATION' && approvedResignations.length === 0 && !checkingResignation
-  const hasProof = Boolean(docFile || docUrl || decisionNumber.trim())
+  const isResignationMissing = terminationType === 'EMPLOYEE_RESIGNATION' && !resignationForType
+  const maxTerminationDate = contract.end_date && contract.end_date < today ? contract.end_date : today
 
   return (
     <div
@@ -315,6 +320,7 @@ export function ContractTerminateDialog({
                 className="form-input"
                 value={terminationType}
                 onChange={(e) => handleTypeChange(e.target.value as TerminationReasonType)}
+                disabled={checkingResignation || loading}
                 style={{ width: '100%', height: '38px' }}
               >
                 {(Object.keys(TERMINATION_REASON_TYPE_LABELS) as TerminationReasonType[]).map((key) => (
@@ -332,7 +338,7 @@ export function ContractTerminateDialog({
                   <div style={{ fontSize: '12px', color: 'var(--text-secondary)', padding: '8px' }}>
                     Đang kiểm tra đơn thôi việc của nhân viên...
                   </div>
-                ) : approvedResignations.length > 0 ? (
+                ) : resignationForType ? (
                   <div
                     style={{
                       background: 'rgba(16, 185, 129, 0.1)',
@@ -348,8 +354,8 @@ export function ContractTerminateDialog({
                   >
                     <span>{Icons.checkCircle}</span>
                     <span>
-                      Đã xác nhận đơn thôi việc được duyệt (#{approvedResignations[0].resignation_id} - Ngày nghỉ:{' '}
-                      {formatDate(approvedResignations[0].approved_last_working_date)})
+                      Đã xác nhận đơn thôi việc được duyệt (#{resignationForType.resignation_id} - Ngày nghỉ:{' '}
+                      {formatDate(resignationForType.approved_last_working_date)})
                     </span>
                   </div>
                 ) : (
@@ -392,7 +398,10 @@ export function ContractTerminateDialog({
                 value={terminationDate}
                 onChange={value => setTerminationDate(value)}
                 min={contract.start_date}
-                max={contract.end_date || undefined}
+                max={maxTerminationDate}
+                disabled={isApprovedDateFuture}
+                error={isApprovedDateFuture ? FUTURE_DATE_ERROR : undefined}
+                rangeError="Chọn ngày trong thời hạn hợp đồng, từ hôm nay trở về trước"
                 required
               />
               <div style={{ fontSize: '11.5px', color: 'var(--text-tertiary)', marginTop: '4px' }}>
@@ -475,6 +484,7 @@ export function ContractTerminateDialog({
                   }}
                 >
                   <input
+                    key={terminationType}
                     type="file"
                     id="termination-doc-file"
                     style={{ display: 'none' }}
@@ -584,7 +594,7 @@ export function ContractTerminateDialog({
             <button
               type="submit"
               className="btn btn-danger"
-              disabled={loading || isResignationMissing || terminationReason.trim().length < 5 || !hasProof}
+              disabled={loading || isResignationMissing || isFutureDate || isApprovedDateFuture || terminationReason.trim().length < 5 || !hasProof}
               style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
             >
               {Icons.xCircle}

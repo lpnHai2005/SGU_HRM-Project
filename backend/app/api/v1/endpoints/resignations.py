@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import text
 
 from app.core.database import get_db
+from app.core.attendance import local_now
 from app.api.deps import get_current_user, require_roles, record_audit_log
 from app.core.resignation_service import ResignationService, ResignationStatus
 from app.schemas.schemas import (
@@ -203,6 +204,7 @@ async def cancel_my_resignation(
 async def list_resignations(
     status: Optional[str] = Query(None, description="Lọc theo trạng thái (PENDING, APPROVED, REJECTED, CANCELLED)"),
     employee_id: Optional[int] = Query(None, description="Lọc theo nhân viên"),
+    contract_id: Optional[int] = Query(None, description="Lọc theo hợp đồng"),
     store_id: Optional[int] = Query(None, description="Lọc theo cửa hàng"),
     department_id: Optional[int] = Query(None, description="Lọc theo phòng ban"),
     search: Optional[str] = Query(None, description="Tìm theo tên/mã NV hoặc số HĐ"),
@@ -224,6 +226,10 @@ async def list_resignations(
     if employee_id:
         conditions.append("r.employee_id = :employee_id")
         params["employee_id"] = employee_id
+
+    if contract_id:
+        conditions.append("r.contract_id = :contract_id")
+        params["contract_id"] = contract_id
 
     if store_id:
         conditions.append("e.store_id = :store_id")
@@ -597,7 +603,10 @@ async def finalize_resignation(
 
     user_id = current_user.get("user_id")
     eid = resignation["employee_id"]
-    last_date = resignation.get("approved_last_working_date") or date.today()
+    today = local_now().date()
+    last_date = resignation.get("approved_last_working_date") or today
+    if last_date > today:
+        raise HTTPException(status_code=400, detail="Chỉ có thể hoàn tất thôi việc khi đã đến ngày nghỉ đã duyệt")
 
     await db.execute(text("""
         UPDATE employees

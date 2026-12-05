@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { createPortal } from 'react-dom'
 import { Icons } from '../components/common/Icons'
 import { canAccessPath } from '../constants/navigation'
@@ -124,6 +124,9 @@ function parsePrintDate(dateStr?: string) {
 
 export function PayrollPage({ user }: PayrollPageProps) {
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const filterEmployeeId = Number(searchParams.get('employee_id'))
+  const selectedFilterEmployeeId = Number.isSafeInteger(filterEmployeeId) && filterEmployeeId > 0 ? filterEmployeeId : null
   const company = useCompanyProfile()
   const [payrolls, setPayrolls] = useState<Payroll[]>([])
   const [selectedPeriod, setSelectedPeriod] = useState<string>(() => {
@@ -139,7 +142,6 @@ export function PayrollPage({ user }: PayrollPageProps) {
   // 2 Balanced Tabs: 'monthly' (Theo Tháng) vs 'annual' (Theo Năm)
   const [activeTab, setActiveTab] = useState<'monthly' | 'annual'>('monthly')
   const [searchTerm, setSearchTerm] = useState('')
-  const [selectedFilterEmployeeId, setSelectedFilterEmployeeId] = useState<number | null>(null)
   const [storeFilter, setStoreFilter] = useState<string>('all')
   const [positionFilter, setPositionFilter] = useState<string>('all')
   const [statusFilter, setStatusFilter] = useState<'all' | 'DRAFT' | 'NEEDS_RECALCULATION' | 'CONFIRMED' | 'PAID'>('all')
@@ -967,6 +969,13 @@ export function PayrollPage({ user }: PayrollPageProps) {
     [annualEmployees],
   )
 
+  const setSelectedFilterEmployeeId = (id: number | null) => {
+    const next = new URLSearchParams(searchParams)
+    if (id === null) next.delete('employee_id')
+    else next.set('employee_id', String(id))
+    setSearchParams(next, { replace: true })
+  }
+
   const monthlyEmployeeOptions = useMemo(() => {
     if (payrolls.length > 0) {
       return payrolls.map(p => {
@@ -1756,9 +1765,8 @@ export function PayrollPage({ user }: PayrollPageProps) {
                         <EmployeeSearchSelect
                           employees={monthlyEmployeeOptions}
                           value={selectedFilterEmployeeId}
-                          onChange={(id) => {
-                            setSelectedFilterEmployeeId(id ? Number(id) : null)
-                          }}
+                          onChange={setSelectedFilterEmployeeId}
+                          fallbackEmployee={selectedFilterEmployeeId === null ? undefined : employeeLookupMap.get(selectedFilterEmployeeId)}
                           placeholder={
                             loadingAnnualEmployees && payrolls.length === 0
                               ? 'Đang tải nhân sự...'

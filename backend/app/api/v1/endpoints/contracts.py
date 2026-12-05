@@ -17,6 +17,7 @@ import logging
 from app.core.database import get_db
 from app.api.deps import get_current_user, require_roles, record_audit_log
 from app.core.company import get_company_profile
+from app.core.attendance import local_now
 from app.core.contract_service import (
     ContractService, ContractStatus, ContractType,
     VALID_TRANSITIONS
@@ -985,8 +986,11 @@ async def terminate_contract(
     # Validate state transition
     ContractService.check_state_transition(current_contract["status"], ContractStatus.TERMINATED)
 
-    # 2. Validate termination date
+    # Chỉ áp dụng chấm dứt trực tiếp khi đã tới ngày hiệu lực.
     term_date = terminate_data.termination_date
+    today = local_now().date()
+    if term_date > today:
+        raise HTTPException(status_code=400, detail="Chỉ có thể xác nhận chấm dứt khi đã đến ngày hiệu lực")
     if term_date < current_contract["start_date"]:
         raise HTTPException(
             status_code=400,
@@ -1001,13 +1005,10 @@ async def terminate_contract(
 
     # 3. Determine reason type and validate resignation requirement
     reason_raw = terminate_data.termination_reason.strip()
-    term_type = terminate_data.termination_type or "OTHER"
-    if "EMPLOYEE_RESIGNATION" in reason_raw or term_type == "EMPLOYEE_RESIGNATION":
-        term_type = "EMPLOYEE_RESIGNATION"
-    elif "MUTUAL_AGREEMENT" in reason_raw or term_type == "MUTUAL_AGREEMENT":
-        term_type = "MUTUAL_AGREEMENT"
-    elif "EMPLOYER_TERMINATION" in reason_raw or term_type == "EMPLOYER_TERMINATION":
-        term_type = "EMPLOYER_TERMINATION"
+    term_type = terminate_data.termination_type or next(
+        (kind for kind in ("EMPLOYEE_RESIGNATION", "MUTUAL_AGREEMENT", "EMPLOYER_TERMINATION") if kind in reason_raw),
+        "OTHER",
+    )
 
     approved_resignation = None
     if term_type == "EMPLOYEE_RESIGNATION":
@@ -1022,6 +1023,9 @@ async def terminate_contract(
                 status_code=400,
                 detail="Không tìm thấy đơn thôi việc đã được phê duyệt (APPROVED) cho nhân viên/hợp đồng này. Vui lòng tạo và duyệt đơn thôi việc trong mục 'Quản lý thôi việc' trước khi chấm dứt hợp đồng!"
             )
+        approved_date = approved_resignation["approved_last_working_date"]
+        if approved_date and approved_date > today:
+            raise HTTPException(status_code=400, detail="Chỉ có thể xác nhận chấm dứt khi đã đến ngày nghỉ đã duyệt")
 
     # 3b. Documentation constraint: Bắt buộc có giấy tờ/chứng từ kèm theo
     final_doc_url = terminate_data.document_url
@@ -1210,7 +1214,6 @@ async def sync_employee_statuses(
     Áp các quy tắc trong app.core.employee_status cho toàn bộ nhân viên, giống job đầu ngày,
     và khôi phục thêm người đã nghỉ nhưng vẫn còn hợp đồng ACTIVE.
     """
-    from app.core.attendance import local_now
     from app.core.employee_status import apply_status_rules
 
     updates = await apply_status_rules(
