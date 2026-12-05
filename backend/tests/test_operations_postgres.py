@@ -13,7 +13,7 @@ async def main():
         tx=await conn.begin()
         try:
             for ddl in [
-                'CREATE TEMP TABLE employees(employee_id int,full_name text,department_id int,store_id int,employment_status text,position_id int) ON COMMIT DROP',
+                "CREATE TEMP TABLE employees(employee_id int,full_name text,department_id int,store_id int,employment_status text,position_id int,join_date date NOT NULL DEFAULT '2026-01-01',resignation_date date) ON COMMIT DROP",
                 'CREATE TEMP TABLE positions(position_id int,position_name text) ON COMMIT DROP',
                 'CREATE TEMP TABLE departments(department_id int,department_name text) ON COMMIT DROP',
                 'CREATE TEMP TABLE stores(store_id int,store_name text,is_active bool) ON COMMIT DROP',

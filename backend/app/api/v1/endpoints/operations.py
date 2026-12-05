@@ -823,9 +823,14 @@ async def monthly_attendance(period:str=Query(...,pattern=r'^\d{4}-(0[1-9]|1[0-2
     people_sql = f'''
         SELECT e.employee_id,e.employee_code,e.full_name AS employee_name,d.department_name,s.store_name
         FROM employees e LEFT JOIN departments d USING(department_id) LEFT JOIN stores s USING(store_id)
-        WHERE (e.employment_status IN ('ACTIVE','PROBATION') OR EXISTS (
-            SELECT 1 FROM attendances a WHERE a.employee_id=e.employee_id AND a.work_date BETWEEN :start AND :end
-        ) {calendar_people}) {where}
+        WHERE e.join_date <= :end
+          AND (e.resignation_date >= :start OR (
+              e.resignation_date IS NULL AND (
+                  e.employment_status IN ('ACTIVE','PROBATION','ON_LEAVE') OR EXISTS (
+                      SELECT 1 FROM attendances a WHERE a.employee_id=e.employee_id AND a.work_date BETWEEN :start AND :end
+                  ) {calendar_people}
+              )
+          )) {where}
         ORDER BY s.store_name,d.department_name,e.full_name,e.employee_id
     '''
 
