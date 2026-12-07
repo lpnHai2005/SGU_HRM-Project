@@ -870,6 +870,8 @@ async def get_annual_salary(
         SELECT p.payroll_id, p.employee_id, p.salary_period,
                p.standard_working_days, p.actual_working_days, p.paid_leave_days,
                COALESCE(p.holiday_paid_days, 0) AS holiday_paid_days, p.unpaid_leave_days,
+               p.absent_days, COALESCE(p.daily_standard_hours, 8.00) AS daily_standard_hours,
+               p.unworked_hours,
                p.contract_salary,
                COALESCE(p.total_earnings, p.gross_income) AS total_earnings,
                COALESCE(p.total_allowances, 0) AS total_allowances,
@@ -877,10 +879,21 @@ async def get_annual_salary(
                COALESCE(p.total_insurance, 0) AS total_insurance,
                COALESCE(p.total_deductions, 0) AS total_deductions,
                p.gross_income, p.net_salary, p.payment_status, p.payment_date,
+               COALESCE(att.attendance_hours, 0) AS attendance_hours,
+               COALESCE(att.attendance_approved_overtime_hours, 0) AS attendance_approved_overtime_hours,
                COALESCE(adj.addition_amount, 0) AS manual_addition,
                COALESCE(adj.deduction_amount, 0) AS manual_deduction,
                adj.reason AS adjustment_reason
         FROM payrolls p
+        LEFT JOIN (
+            SELECT to_char(a.work_date, 'YYYY-MM') AS att_period,
+                   COALESCE(SUM(a.actual_work_hours), 0) AS attendance_hours,
+                   COALESCE(SUM(CASE WHEN ota.decision = 'APPROVED' THEN ota.approved_hours ELSE 0 END), 0) AS attendance_approved_overtime_hours
+            FROM attendances a
+            LEFT JOIN attendance_overtime_approvals ota USING(attendance_id)
+            WHERE a.employee_id = :eid AND to_char(a.work_date, 'YYYY-MM') LIKE :year_prefix
+            GROUP BY to_char(a.work_date, 'YYYY-MM')
+        ) att ON att.att_period = p.salary_period
         LEFT JOIN payroll_manual_adjustments adj USING(payroll_id)
         WHERE p.employee_id = :eid AND p.salary_period LIKE :year_prefix
           AND p.payment_status IN ('CONFIRMED','PAID')
@@ -888,6 +901,12 @@ async def get_annual_salary(
     """), {"eid": employee_id, "year_prefix": f"{year}-%"})
     monthly_rows = monthly_res.mappings().all()
     monthly_list = await attach_payroll_details_batch(db, monthly_rows)
+    for m in monthly_list:
+        m.setdefault("employee_code", emp_info["employee_code"])
+        m.setdefault("employee_name", emp_info["full_name"])
+        m.setdefault("position_name", emp_info["position_name"])
+        m.setdefault("store_name", emp_info["store_name"])
+        m.setdefault("join_date", emp_info["join_date"])
 
     if not monthly_list:
         return {
