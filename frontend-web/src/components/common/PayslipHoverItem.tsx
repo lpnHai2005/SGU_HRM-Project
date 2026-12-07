@@ -465,3 +465,212 @@ export function ManualAdjustmentRow({
     </tr>
   )
 }
+
+const NON_HOLIDAY_BONUS_CODES = new Set([
+  'PRODUCTIVITY_BONUS',
+  'COMMISSION',
+  'EXTRA_COMMISSION',
+  'EXTRA_BONUS',
+])
+
+function formatPeriodDisplay(period?: string | null): string {
+  if (!period) return ''
+  const parts = String(period).split('-')
+  if (parts.length === 2) return `${parts[1]}/${parts[0]}`
+  return String(period)
+}
+
+function formatFormulaNumbers(formula: string): string {
+  return formula
+    .replace(/\b(\d{5,})\b/g, (m) => Number(m).toLocaleString('vi-VN'))
+    .replace(/\s\*\s/g, ' × ')
+}
+
+function computeTenureDuration(joinDateStr?: string | null, salaryPeriod?: string | null): {
+  years: number
+  months: number
+  text: string
+} | null {
+  if (!joinDateStr) return null
+  const iso = String(joinDateStr).slice(0, 10)
+  const [jy, jm, jd] = iso.split('-').map(Number)
+  if (!jy || !jm || !jd) return null
+
+  let refY: number
+  let refM: number
+  let refD: number
+  if (salaryPeriod && /^\d{4}-\d{2}$/.test(salaryPeriod)) {
+    const [py, pm] = salaryPeriod.split('-').map(Number)
+    refY = py
+    refM = pm
+    refD = 1
+  } else {
+    const now = new Date()
+    refY = now.getFullYear()
+    refM = now.getMonth() + 1
+    refD = now.getDate()
+  }
+
+  let years = refY - jy
+  let months = refM - jm
+  let days = refD - jd
+  if (days < 0) {
+    months -= 1
+  }
+  if (months < 0) {
+    years -= 1
+    months += 12
+  }
+  if (years < 0) return { years: 0, months: 0, text: 'Dưới 1 tháng' }
+
+  let text = ''
+  if (years > 0 && months > 0) text = `${years} năm ${months} tháng`
+  else if (years > 0) text = `${years} năm`
+  else if (months > 0) text = `${months} tháng`
+  else text = 'Dưới 1 tháng'
+
+  return { years, months, text }
+}
+
+export function buildPositionAllowanceTooltipLines(payroll: any): PayslipHoverItemProps['tooltipLines'] {
+  const detail = payroll?.details?.find((d: any) => d.item_code === 'POSITION_ALLOWANCE')
+  let positionName = payroll?.position_name || ''
+  if (detail?.calculation_formula) {
+    const match = String(detail.calculation_formula).match(/Định mức chức danh:\s*(.+)$/i)
+    if (match?.[1]?.trim()) {
+      positionName = match[1].trim()
+    }
+  }
+  return [
+    { label: 'Chức vụ:', value: positionName || 'Theo chức danh HĐLĐ' },
+    { label: 'Căn cứ:', value: 'Định mức phụ cấp trách nhiệm chức vụ theo quy chế' },
+    {
+      label: 'Mức phụ cấp:',
+      value: '+' + formatCurrency(payroll?.position_allowance),
+      isHighlight: true,
+      color: 'var(--status-success)',
+    },
+  ]
+}
+
+export function buildSeniorityAllowanceTooltipLines(
+  payroll: any,
+  fallbackJoinDate?: string | null,
+): PayslipHoverItemProps['tooltipLines'] {
+  const joinDate = payroll?.join_date || fallbackJoinDate || null
+  const tenure = computeTenureDuration(joinDate, payroll?.salary_period)
+  const detail = payroll?.details?.find((d: any) => d.item_code === 'SENIORITY_ALLOWANCE')
+  const periodLabel = formatPeriodDisplay(payroll?.salary_period)
+
+  let tierLabel = ''
+  if (detail?.calculation_formula) {
+    const raw = String(detail.calculation_formula)
+    tierLabel = raw.includes(':') ? raw.split(':')[0].trim() : raw.trim()
+  } else if (tenure) {
+    if (tenure.years >= 5) tierLabel = 'Thâm niên ≥ 5 năm'
+    else if (tenure.years >= 3) tierLabel = 'Thâm niên ≥ 3 năm'
+    else if (tenure.years >= 1) tierLabel = 'Thâm niên ≥ 1 năm'
+  }
+
+  const lines: PayslipHoverItemProps['tooltipLines'] = []
+  if (joinDate) {
+    lines.push({ label: 'Ngày vào làm:', value: formatDate(joinDate) })
+  }
+  if (tenure) {
+    lines.push({
+      label: 'Thời gian công tác:',
+      value: periodLabel ? `${tenure.text} (tính đến ${periodLabel})` : tenure.text,
+    })
+  }
+  lines.push({
+    label: 'Mốc áp dụng:',
+    value: tierLabel || 'Theo thời gian công tác tại công ty',
+  })
+  lines.push({
+    label: 'Mức phụ cấp:',
+    value: '+' + formatCurrency(payroll?.seniority_allowance),
+    isHighlight: true,
+    color: 'var(--status-success)',
+  })
+  return lines
+}
+
+export function buildHolidayBonusTooltip(payroll: any): {
+  tooltipTitle: string
+  tooltipLines: PayslipHoverItemProps['tooltipLines']
+} {
+  const details: any[] = Array.isArray(payroll?.details) ? payroll.details : []
+  const bonusItems = details.filter(
+    (d) =>
+      d?.item_type === 'BONUS' &&
+      !NON_HOLIDAY_BONUS_CODES.has(d?.item_code) &&
+      Number(d?.amount || 0) > 0,
+  )
+  const periodLabel = formatPeriodDisplay(payroll?.salary_period)
+
+  if (bonusItems.length === 1) {
+    const item = bonusItems[0]
+    const bonusName = item.item_name || item.item_code || 'Thưởng Lễ / Tết'
+    const lines: PayslipHoverItemProps['tooltipLines'] = [
+      { label: 'Tên khoản thưởng:', value: bonusName },
+    ]
+    if (periodLabel) {
+      lines.push({ label: 'Kỳ áp dụng:', value: `Tháng ${periodLabel}` })
+    }
+    if (item.calculation_formula) {
+      lines.push({
+        label: 'Cách tính:',
+        value: formatFormulaNumbers(String(item.calculation_formula)),
+      })
+    }
+    lines.push({
+      label: 'Mức tiền thưởng:',
+      value: '+' + formatCurrency(payroll?.holiday_bonus ?? item.amount),
+      isHighlight: true,
+      color: 'var(--status-success)',
+    })
+    return {
+      tooltipTitle: bonusName,
+      tooltipLines: lines,
+    }
+  }
+
+  if (bonusItems.length > 1) {
+    const lines: PayslipHoverItemProps['tooltipLines'] = []
+    for (const item of bonusItems) {
+      lines.push({
+        label: `• ${item.item_name || item.item_code}:`,
+        value: '+' + formatCurrency(item.amount),
+      })
+      if (item.calculation_formula) {
+        lines.push({
+          label: formatFormulaNumbers(String(item.calculation_formula)),
+          isSub: true,
+        })
+      }
+    }
+    lines.push({
+      label: 'Tổng thưởng Lễ / Tết:',
+      value: '+' + formatCurrency(payroll?.holiday_bonus),
+      isHighlight: true,
+      color: 'var(--status-success)',
+    })
+    return {
+      tooltipTitle: `Chi tiết thưởng Lễ / Tết (${bonusItems.length} khoản)`,
+      tooltipLines: lines,
+    }
+  }
+
+  return {
+    tooltipTitle: 'Thưởng Lễ / Tết chính thức',
+    tooltipLines: [
+      { label: 'Tên khoản thưởng:', value: 'Thưởng Lễ / Tết theo chính sách kỳ lương' },
+      {
+        label: 'Mức tiền thưởng:',
+        value: '+' + formatCurrency(payroll?.holiday_bonus),
+        isHighlight: true,
+        color: 'var(--status-success)',
+      },
+    ],
+  }
+}

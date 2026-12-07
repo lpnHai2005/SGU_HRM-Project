@@ -105,8 +105,13 @@ function makeIdempotencyKey() {
 
 export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequestsPageProps) {
   const navigate = useNavigate()
-  const [searchParams] = useSearchParams()
+  const [searchParams, setSearchParams] = useSearchParams()
   const notificationCaseId = Number(searchParams.get('case_id')) || undefined
+  const deepLinkPeriod = searchParams.get('period')
+  const deepLinkEmployeeId = searchParams.get('employee_id')
+  const deepLinkSearch = searchParams.get('search')
+  const deepLinkVerified = searchParams.get('verified') === '1' || searchParams.get('verified') === 'true'
+  const deepLinkTab = searchParams.get('tab')
   const userRoles: string[] = user?.roles || []
   const isReviewer = userRoles.includes('ADMIN') || userRoles.includes('HR_MANAGER') || userRoles.includes('DIRECTOR')
   const canReviewLifecycle = userRoles.includes('HR_MANAGER') || userRoles.includes('DIRECTOR')  // ADMIN chỉ xem
@@ -116,27 +121,62 @@ export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequest
 
   const today = todayInVietnam()
   const initialRange = monthRange(today)
+  const deepLinkRange =
+    deepLinkPeriod && /^\d{4}-(0[1-9]|1[0-2])$/.test(deepLinkPeriod)
+      ? monthRange(`${deepLinkPeriod}-01`)
+      : null
 
-  const [dateFrom, setDateFrom] = useState(initialRange.from)
-  const [dateTo, setDateTo] = useState(initialRange.to)
-  const [draftDateFrom, setDraftDateFrom] = useState(initialRange.from)
-  const [draftDateTo, setDraftDateTo] = useState(initialRange.to)
+  const [dateFrom, setDateFrom] = useState(deepLinkRange?.from || initialRange.from)
+  const [dateTo, setDateTo] = useState(deepLinkRange?.to || initialRange.to)
+  const [draftDateFrom, setDraftDateFrom] = useState(deepLinkRange?.from || initialRange.from)
+  const [draftDateTo, setDraftDateTo] = useState(deepLinkRange?.to || initialRange.to)
   const [statusFilter, setStatusFilter] = useState<string>('all')
   const [storeId, setStoreId] = useState<string>('')
   const [draftStoreId, setDraftStoreId] = useState<string>('')
-  const [searchTerm, setSearchTerm] = useState('')
-  const [activeTab, setActiveTab] = useState<'all' | 'pending_confirm' | 'pending_hr' | 'approved' | 'rejected_cancelled'>('all')
-  const [filterVerifiedOnly, setFilterVerifiedOnly] = useState(false)
-  const [reconFilterVerified, setReconFilterVerified] = useState(false)
+  const [searchTerm, setSearchTerm] = useState(() => deepLinkSearch || '')
+  const [employeeIdFilter, setEmployeeIdFilter] = useState<number | null>(() => {
+    const parsed = deepLinkEmployeeId ? Number(deepLinkEmployeeId) : NaN
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null
+  })
+  const [activeTab, setActiveTab] = useState<'all' | 'pending_confirm' | 'pending_hr' | 'approved' | 'rejected_cancelled'>(() =>
+    deepLinkVerified ? 'approved' : 'all'
+  )
+  const [filterVerifiedOnly, setFilterVerifiedOnly] = useState(() => deepLinkVerified)
+  const [reconFilterVerified, setReconFilterVerified] = useState(() => deepLinkVerified)
 
   const [requests, setRequests] = useState<OvertimeRequest[]>([])
   const [reconciliations, setReconciliations] = useState<OvertimeReconciliation[]>([])
   const [reconciliationError, setReconciliationError] = useState('')
   const [workspaceTab, setWorkspaceTab] = useState<'requests' | 'reconciliation' | 'history'>(() =>
-    searchParams.get('tab') === 'reconciliation' && canManageOvertime && isReviewer
+    deepLinkTab === 'reconciliation' && canManageOvertime && isReviewer
       ? 'reconciliation'
       : 'requests'
   )
+
+  useEffect(() => {
+    if (deepLinkPeriod && /^\d{4}-(0[1-9]|1[0-2])$/.test(deepLinkPeriod)) {
+      const range = monthRange(`${deepLinkPeriod}-01`)
+      setDateFrom(range.from)
+      setDateTo(range.to)
+      setDraftDateFrom(range.from)
+      setDraftDateTo(range.to)
+    }
+    if (deepLinkSearch !== null) {
+      setSearchTerm(deepLinkSearch)
+    }
+    if (deepLinkEmployeeId) {
+      const parsed = Number(deepLinkEmployeeId)
+      if (Number.isFinite(parsed) && parsed > 0) setEmployeeIdFilter(parsed)
+    }
+    if (deepLinkVerified) {
+      setFilterVerifiedOnly(true)
+      setReconFilterVerified(true)
+      setActiveTab('approved')
+    }
+    if (deepLinkTab === 'reconciliation' && canManageOvertime && isReviewer) {
+      setWorkspaceTab('reconciliation')
+    }
+  }, [deepLinkPeriod, deepLinkEmployeeId, deepLinkSearch, deepLinkVerified, deepLinkTab, canManageOvertime, isReviewer])
   const [stores, setStores] = useState<Array<{ store_id: number; store_name: string }>>([])
   const [employees, setEmployees] = useState<Employee[]>([])
   const [loading, setLoading] = useState(true)
@@ -292,6 +332,7 @@ export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequest
   const filteredRequests = useMemo(() => {
     return requests.filter(req => {
       if (req.work_date < dateFrom || req.work_date > dateTo) return false
+      if (!isPersonalView && employeeIdFilter && req.employee_id !== employeeIdFilter) return false
       // Tab filter
       if (activeTab === 'pending_confirm' && req.status !== 'PENDING_EMPLOYEE_CONFIRMATION') return false
       if (activeTab === 'pending_hr' && req.status !== 'PENDING_HR') return false
@@ -320,9 +361,9 @@ export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequest
 
       return true
     })
-  }, [requests, activeTab, filterVerifiedOnly, reconciliationByRequest, dateFrom, dateTo, statusFilter, searchTerm])
+  }, [requests, activeTab, filterVerifiedOnly, reconciliationByRequest, dateFrom, dateTo, statusFilter, searchTerm, isPersonalView, employeeIdFilter])
 
-  const { pageItems: pagedRequests, paginationProps } = useClientPagination(filteredRequests, `${activeTab}|${filterVerifiedOnly}|${dateFrom}|${dateTo}|${statusFilter}|${searchTerm}`)
+  const { pageItems: pagedRequests, paginationProps } = useClientPagination(filteredRequests, `${activeTab}|${filterVerifiedOnly}|${dateFrom}|${dateTo}|${statusFilter}|${searchTerm}|${employeeIdFilter || ''}`)
 
   // Calculate Stat counts
   const statCounts = useMemo(() => {
@@ -375,6 +416,7 @@ export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequest
   const reconciliationRows = useMemo(() => {
     let rows = requests.filter(request => request.status === 'APPROVED'
       && request.work_date >= dateFrom && request.work_date <= dateTo
+      && (!employeeIdFilter || isPersonalView || request.employee_id === employeeIdFilter)
       && matchesRequestQuery(request, searchTerm))
       .map(request => ({ request, reconciliation: reconciliationByRequest.get(request.request_id) }))
     if (reconFilterVerified) {
@@ -384,12 +426,13 @@ export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequest
         && ['VERIFIED', 'REJECTED', 'NEEDS_REVIEW'].includes(reconciliation.effective_status))
     }
     return rows
-  }, [dateFrom, dateTo, reconciliationByRequest, reconFilterVerified, requests, searchTerm, workspaceTab])
+  }, [dateFrom, dateTo, employeeIdFilter, isPersonalView, reconciliationByRequest, reconFilterVerified, requests, searchTerm, workspaceTab])
 
   const historicalRequests = useMemo(() => requests.filter(request =>
     ['APPROVED', 'REJECTED', 'EMPLOYEE_DECLINED', 'CANCELLED', 'REVOKED', 'REPLACED'].includes(request.status)
       && request.work_date >= dateFrom && request.work_date <= dateTo
-      && matchesRequestQuery(request, searchTerm)), [dateFrom, dateTo, requests, searchTerm])
+      && (!employeeIdFilter || isPersonalView || request.employee_id === employeeIdFilter)
+      && matchesRequestQuery(request, searchTerm)), [dateFrom, dateTo, employeeIdFilter, isPersonalView, requests, searchTerm])
 
   // Estimated hours for create modal
   const estimatedCreateHours = useMemo(() => {
@@ -587,7 +630,7 @@ export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequest
 
   const hasCustomDateRange = dateFrom !== initialRange.from || dateTo !== initialRange.to
   const activeAdvancedFilterCount = Number(hasCustomDateRange) + Number(Boolean(storeId))
-  const hasActiveFilters = hasCustomDateRange || Boolean(storeId) || Boolean(searchTerm.trim())
+  const hasActiveFilters = hasCustomDateRange || Boolean(storeId) || Boolean(searchTerm.trim()) || Boolean(employeeIdFilter)
     || (workspaceTab === 'requests' && (activeTab !== 'all' || filterVerifiedOnly))
     || (workspaceTab === 'reconciliation' && reconFilterVerified)
   const clearAdvancedFilters = () => {
@@ -609,10 +652,20 @@ export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequest
   const resetAllFilters = () => {
     clearAdvancedFilters()
     setSearchTerm('')
+    setEmployeeIdFilter(null)
     setActiveTab('all')
     setStatusFilter('all')
     setFilterVerifiedOnly(false)
     setReconFilterVerified(false)
+    if (deepLinkPeriod || deepLinkEmployeeId || deepLinkSearch || deepLinkVerified || deepLinkTab) {
+      const next = new URLSearchParams(searchParams)
+      next.delete('period')
+      next.delete('employee_id')
+      next.delete('search')
+      next.delete('verified')
+      next.delete('tab')
+      setSearchParams(next, { replace: true })
+    }
   }
   const statusTabLabels: Record<typeof activeTab, string> = {
     all: 'Tất cả',

@@ -763,6 +763,7 @@ class PayrollOut(BaseModel):
     employee_name: Optional[str] = None
     store_name: Optional[str] = None
     position_name: Optional[str] = None
+    join_date: Optional[date] = None
     salary_period: str
     standard_working_days: Optional[float] = 26.0
     actual_working_days: Optional[float] = 0.0

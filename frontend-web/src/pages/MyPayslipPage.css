@@ -557,7 +557,17 @@
   display: flex;
   justify-content: space-between;
   align-items: baseline;
-  gap: 8px;
+  gap: 10px;
+}
+
+.payslip-tooltip-row-label {
+  flex-shrink: 0;
+  color: var(--text-secondary, #52525b);
+}
+
+.payslip-tooltip-row-val {
+  text-align: right;
+  word-break: break-word;
 }
 
 .payslip-tooltip-section-title {
@@ -839,4 +849,155 @@
   text-decoration-style: solid;
   text-decoration-color: var(--color-primary, #2563eb);
   outline: none;
+}
+
+/* Structured Attendance & Timekeeping Summary Card in Payroll Subform */
+.payslip-stats-card {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.payslip-stats-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.payslip-stats-title {
+  font-weight: 700;
+  font-size: 11px;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+  letter-spacing: 0.5px;
+}
+
+.payslip-stats-contract-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--surface-card);
+  border: 1px solid var(--border-default);
+  color: var(--text-secondary);
+}
+
+.payslip-stats-contract-chip .payslip-stat-link {
+  padding: 0;
+  margin: 0;
+}
+
+.payslip-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.payslip-stats-cell {
+  background: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.payslip-stats-cell.is-clickable {
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  transition: border-color 0.15s ease, background-color 0.15s ease, transform 0.12s ease;
+}
+
+.payslip-stats-cell.is-clickable:hover,
+.payslip-stats-cell.is-clickable:focus-visible {
+  border-color: var(--primary-color, #2563eb);
+  background: rgba(37, 99, 235, 0.04);
+  outline: none;
+}
+
+[data-theme="dark"] .payslip-stats-cell.is-clickable:hover,
+[data-theme="dark"] .payslip-stats-cell.is-clickable:focus-visible {
+  background: rgba(56, 189, 248, 0.09);
+  border-color: #38bdf8;
+}
+
+.payslip-stats-cell-label {
+  font-size: 11px;
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.payslip-stats-cell-arrow {
+  font-size: 10.5px;
+  color: var(--primary-color, #2563eb);
+  opacity: 0.7;
+  flex-shrink: 0;
+}
+
+.payslip-stats-cell.is-clickable:hover .payslip-stats-cell-arrow {
+  opacity: 1;
+}
+
+.payslip-stats-cell-value {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+  font-family: var(--font-mono, monospace);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.payslip-stats-cell-unit {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  font-family: var(--font-sans, inherit);
+}
+
+.payslip-stats-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-default);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.payslip-stats-footer-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.payslip-stats-footer-item strong {
+  color: var(--text-primary);
+  font-family: var(--font-mono, monospace);
+}
+
+@media (max-width: 560px) {
+  .payslip-stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }

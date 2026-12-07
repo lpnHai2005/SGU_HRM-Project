@@ -704,6 +704,7 @@ export interface LeaveRequest {
   leave_type_id: number;
   leave_type_name?: string | null;
   leave_type_code?: string | null;
+  is_paid?: boolean | null;
   start_date: string;
   end_date: string;
   total_days?: number;
@@ -768,6 +769,7 @@ export interface Payroll {
   employee_name?: string | null;
   store_name?: string | null;
   position_name?: string | null;
+  join_date?: string | null;
   salary_period: string;
   standard_working_days?: number;
   actual_working_days?: number;

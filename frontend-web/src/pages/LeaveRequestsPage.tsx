@@ -3,17 +3,18 @@ import { toast } from 'sonner'
 import { confirmAction } from '../components/common/ConfirmDialog'
 import { useCompanyProfile } from '../hooks/useCompanyProfile'
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
+import { createPortal } from 'react-dom'
 import { useSearchParams } from 'react-router-dom'
 import { Icons } from '../components/common/Icons'
 import { StatCard } from '../components/common/StatCard'
 import { EmptyState } from '../components/common/EmptyState'
 import { EmployeeSearchSelect } from '../components/common/EmployeeSearchSelect'
+import { useA4PortraitPrintPage } from '../components/common/PayslipHoverItem'
 import { LEAVE_STATUS_LABELS } from '../constants/navigation'
 import { formatDate } from '../utils/formatters'
 import type { LeaveRequest, LeaveBalance, LeaveType, LeaveRequestCreate, EmployeeOption, PublicHoliday } from '../types'
 import { leaveApi, employeeApi, payrollApi } from '../services/api'
 import { TablePagination, useClientPagination } from '../components/common/TablePagination'
-import './PayslipPrint.css'
 import './LeavePrint.css'
 
 export interface LeaveRequestsPageProps {
@@ -236,6 +237,7 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false)
   const [detailModalRequest, setDetailModalRequest] = useState<LeaveRequest | null>(null)
   const [printModalRequest, setPrintModalRequest] = useState<LeaveRequest | null>(null)
+  useA4PortraitPrintPage(Boolean(printModalRequest))
   const [selectedDayLeavesModal, setSelectedDayLeavesModal] = useState<{ dateStr: string; leaves: LeaveRequest[] } | null>(null)
   const [storeApproveModalRequest, setStoreApproveModalRequest] = useState<LeaveRequest | null>(null)
   const [hrApproveModalRequest, setHrApproveModalRequest] = useState<LeaveRequest | null>(null)
@@ -3964,17 +3966,25 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
       {/* ========================================================================= */}
       {printModalRequest && (() => {
         const isRejected = printModalRequest.status === 'REJECTED'
-        const wasHrApprovedBeforeReject = isRejected && Boolean(printModalRequest.hr_approved_at)
+        const finalApprovedAt = printModalRequest.director_approved_at || printModalRequest.hr_approved_at
+        const finalApproverName = printModalRequest.director_approver_name || printModalRequest.hr_approver_name
+        const wasHrApprovedBeforeReject = isRejected && Boolean(finalApprovedAt)
         const isHrApproved = printModalRequest.status === 'HR_APPROVED'
         const isStoreApproved = Boolean(printModalRequest.store_approved_at)
         const isResignation = isResignationRecord(printModalRequest)
+        const matchedLeaveType = leaveTypes.find(t => t.leave_type_id === printModalRequest.leave_type_id)
+        const isUnpaidLeave =
+          printModalRequest.is_paid === false ||
+          matchedLeaveType?.is_paid === false ||
+          printModalRequest.leave_type_code === 'KHONG_LUONG' ||
+          printModalRequest.leave_type_code === 'NGHI_KHONG_LUONG'
 
         const reqDate = new Date(printModalRequest.created_at || printModalRequest.start_date)
         const dayStr = String(isNaN(reqDate.getDate()) ? new Date().getDate() : reqDate.getDate()).padStart(2, '0')
         const monthStr = String(isNaN(reqDate.getMonth()) ? new Date().getMonth() + 1 : reqDate.getMonth() + 1).padStart(2, '0')
         const yearStr = isNaN(reqDate.getFullYear()) ? new Date().getFullYear() : reqDate.getFullYear()
 
-        return (
+        return createPortal(
           <div className="modal-overlay print-active-overlay" onClick={() => setPrintModalRequest(null)}>
             <div className="modal print-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '860px', padding: '0', maxHeight: '94vh' }}>
               {/* Modal Header (Hidden on print) */}
@@ -4067,7 +4077,7 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
                         ✕ LƯU Ý: ĐƠN NÀY ĐÃ BỊ HỦY PHÊ DUYỆT & TỪ CHỐI
                       </div>
                       <div style={{ color: '#991b1b' }}>
-                        Đơn từng được phê duyệt ngày <strong>{formatDate(printModalRequest.hr_approved_at)}</strong>, sau đó đã bị hủy duyệt bởi{' '}
+                        Đơn từng được phê duyệt ngày <strong>{formatDate(finalApprovedAt)}</strong>, sau đó đã bị hủy duyệt bởi{' '}
                         <strong>{printModalRequest.rejected_by_name || 'Phòng Nhân sự'}</strong>
                         {printModalRequest.rejected_at ? ` ngày ${formatDate(printModalRequest.rejected_at)}` : ''}.
                         {printModalRequest.rejection_reason && ` (Lý do: ${printModalRequest.rejection_reason})`}
@@ -4093,7 +4103,7 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
                         <td style={{ width: '72%' }}>
                           <strong style={{ color: '#1e3a8a' }}>{printModalRequest.leave_type_name || 'Nghỉ phép'}</strong>
                           <span style={{ color: '#64748b', fontSize: '10.5px', marginLeft: '8px' }}>
-                            ({printModalRequest.leave_type_code === 'NGHI_KHONG_LUONG' ? 'Nghỉ không hưởng lương' : 'Nghỉ hưởng nguyên lương theo chế độ'})
+                            ({isUnpaidLeave ? 'Nghỉ không hưởng lương' : 'Nghỉ hưởng nguyên lương theo chế độ'})
                           </span>
                         </td>
                       </tr>
@@ -4196,9 +4206,9 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
                                   <strong style={{ fontSize: '12px' }}>[{(isRejected || wasHrApprovedBeforeReject) ? ' ✓ ' : '\u00A0\u00A0\u00A0'}]</strong> Không đồng ý
                                 </span>
                               </div>
-                              {((isHrApproved && printModalRequest.hr_approved_at) || ((isRejected || wasHrApprovedBeforeReject) && printModalRequest.rejected_at)) && (
+                              {((isHrApproved && finalApprovedAt) || ((isRejected || wasHrApprovedBeforeReject) && printModalRequest.rejected_at)) && (
                                 <div style={{ fontSize: '10.5px', color: '#64748b', fontStyle: 'italic' }}>
-                                  Ngày: {formatDate(isHrApproved ? printModalRequest.hr_approved_at : printModalRequest.rejected_at)}
+                                  Ngày: {formatDate(isHrApproved ? finalApprovedAt : printModalRequest.rejected_at)}
                                 </div>
                               )}
                             </div>
@@ -4255,7 +4265,7 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
                       <div className="leave-sign-col-sub">(Ký tên, đóng dấu)</div>
                       <div className="leave-sign-space" style={{ height: '60px' }}></div>
                       <div className="leave-sign-name">
-                        {isHrApproved ? (printModalRequest.hr_approver_name || 'Trưởng phòng Nhân sự') : ''}
+                        {isHrApproved ? (finalApproverName || (printModalRequest.director_approved_at ? 'Ban Giám đốc' : 'Trưởng phòng Nhân sự')) : ''}
                       </div>
                     </div>
                   </div>
@@ -4279,7 +4289,8 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
                 </button>
               </div>
             </div>
-          </div>
+          </div>,
+          document.body
         )
       })()}
     </div>

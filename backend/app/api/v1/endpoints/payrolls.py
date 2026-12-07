@@ -289,7 +289,16 @@ def populate_payroll_breakdown_from_details(pr_dict: dict, details_list: list):
     pr_dict["commission_amount"] = det_map.get("COMMISSION", 0.0)
     pr_dict["extra_commission_amount"] = det_map.get("EXTRA_COMMISSION", 0.0)
     pr_dict["extra_bonus_amount"] = det_map.get("EXTRA_BONUS", 0.0)
-    pr_dict["holiday_bonus"] = det_map.get("HOLIDAY_BONUS", det_map.get("TET_BONUS", 0.0))
+    non_holiday_bonus_codes = {"PRODUCTIVITY_BONUS", "COMMISSION", "EXTRA_COMMISSION", "EXTRA_BONUS"}
+    holiday_bonus_items = [
+        d for d in details_list
+        if d.get("item_type") == "BONUS" and d.get("item_code") not in non_holiday_bonus_codes
+    ]
+    pr_dict["holiday_bonus"] = (
+        sum(float(d.get("amount") or 0) for d in holiday_bonus_items)
+        if holiday_bonus_items
+        else det_map.get("HOLIDAY_BONUS", det_map.get("TET_BONUS", 0.0))
+    )
     pr_dict["productivity_bonus"] = det_map.get("PRODUCTIVITY_BONUS", 0.0)
     # Tổng hợp toàn bộ các khoản bonus (kể cả TET_BONUS, HOLIDAY_BONUS, KPI, EXTRA_BONUS, COMMISSION...)
     total_bonus_val = sum(float(d.get("amount") or 0) for d in details_list if d.get("item_type") == "BONUS")
@@ -485,7 +494,7 @@ async def list_payrolls(
     """
     query = """
         SELECT p.payroll_id, p.employee_id, e.employee_code, e.full_name as employee_name,
-               s.store_name, pos.position_name, p.salary_period,
+               s.store_name, pos.position_name, e.join_date, p.salary_period,
                p.standard_working_days, p.actual_working_days, p.paid_leave_days,
                COALESCE(p.holiday_paid_days, 0) AS holiday_paid_days, p.unpaid_leave_days,
                p.absent_days, COALESCE(p.daily_standard_hours, 8.00) AS daily_standard_hours,
@@ -3349,7 +3358,7 @@ async def get_payroll_detail(
 ):
     query = text("""
         SELECT p.payroll_id, p.employee_id, e.employee_code, e.full_name as employee_name,
-               s.store_name, pos.position_name, p.salary_period,
+               s.store_name, pos.position_name, e.join_date, p.salary_period,
                p.standard_working_days, p.actual_working_days, p.paid_leave_days,
                COALESCE(p.holiday_paid_days, 0) AS holiday_paid_days, p.unpaid_leave_days,
                p.absent_days, COALESCE(p.daily_standard_hours, 8.00) AS daily_standard_hours,

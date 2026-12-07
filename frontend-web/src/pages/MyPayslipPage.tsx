@@ -16,7 +16,15 @@ import { MonthPicker } from '../components/common/MonthPicker'
 import './PayslipPrint.css'
 import './MyPayslipPage.css'
 import { PayrollRegulationDialog } from './PayrollRegulationDialog'
-import { PayslipHoverItem, ActualBaseSalaryHoverItem, ManualAdjustmentRow, useA4PortraitPrintPage } from '../components/common/PayslipHoverItem'
+import {
+  PayslipHoverItem,
+  ActualBaseSalaryHoverItem,
+  ManualAdjustmentRow,
+  useA4PortraitPrintPage,
+  buildPositionAllowanceTooltipLines,
+  buildSeniorityAllowanceTooltipLines,
+  buildHolidayBonusTooltip,
+} from '../components/common/PayslipHoverItem'
 
 export interface MyPayslipPageProps {
   user?: any
@@ -1008,10 +1016,7 @@ export function MyPayslipPage({ user, employeeId, initialTab = 'monthly' }: MyPa
                                   <PayslipHoverItem
                                     label="Phụ cấp chức vụ"
                                     tooltipTitle="Phụ cấp trách nhiệm chức vụ"
-                                    tooltipLines={[
-                                      { label: 'Căn cứ:', value: 'Định mức chức danh công việc theo HĐLĐ' },
-                                      { label: 'Mức phụ cấp:', value: '+' + formatCurrency(displayPayroll.position_allowance), isHighlight: true, color: 'var(--status-success)' }
-                                    ]}
+                                    tooltipLines={buildPositionAllowanceTooltipLines(displayPayroll)}
                                   />
                                 </td>
                                 <td style={{ padding: '8px 12px', textAlign: 'right', fontFamily: 'var(--font-mono)' }}>
@@ -1025,10 +1030,7 @@ export function MyPayslipPage({ user, employeeId, initialTab = 'monthly' }: MyPa
                                   <PayslipHoverItem
                                     label="Phụ cấp thâm niên"
                                     tooltipTitle="Phụ cấp thâm niên công tác"
-                                    tooltipLines={[
-                                      { label: 'Căn cứ:', value: 'Thời gian cống hiến thực tế tại công ty' },
-                                      { label: 'Mức phụ cấp:', value: '+' + formatCurrency(displayPayroll.seniority_allowance), isHighlight: true, color: 'var(--status-success)' }
-                                    ]}
+                                    tooltipLines={buildSeniorityAllowanceTooltipLines(displayPayroll)}
                                   />
                                 </td>
                                 <td style={{ padding: '8px 12px', textAlign: 'right', fontFamily: 'var(--font-mono)' }}>
@@ -1121,23 +1123,23 @@ export function MyPayslipPage({ user, employeeId, initialTab = 'monthly' }: MyPa
                                 </td>
                               </tr>
                             )}
-                            {(displayPayroll.holiday_bonus || 0) > 0 && (
-                              <tr>
-                                <td style={{ padding: '8px 12px' }}>
-                                  <PayslipHoverItem
-                                    label="Thưởng Lễ / Tết"
-                                    tooltipTitle="Thưởng Lễ / Tết chính thức"
-                                    tooltipLines={[
-                                      { label: 'Căn cứ:', value: 'Chính sách tiền thưởng Lễ/Tết của công ty' },
-                                      { label: 'Mức tiền thưởng:', value: '+' + formatCurrency(displayPayroll.holiday_bonus), isHighlight: true, color: 'var(--status-success)' }
-                                    ]}
-                                  />
-                                </td>
-                                <td style={{ padding: '8px 12px', textAlign: 'right', fontFamily: 'var(--font-mono)' }}>
-                                  +{formatCurrency(displayPayroll.holiday_bonus)}
-                                </td>
-                              </tr>
-                            )}
+                            {(displayPayroll.holiday_bonus || 0) > 0 && (() => {
+                              const holidayTooltip = buildHolidayBonusTooltip(displayPayroll)
+                              return (
+                                <tr>
+                                  <td style={{ padding: '8px 12px' }}>
+                                    <PayslipHoverItem
+                                      label="Thưởng Lễ / Tết"
+                                      tooltipTitle={holidayTooltip.tooltipTitle}
+                                      tooltipLines={holidayTooltip.tooltipLines}
+                                    />
+                                  </td>
+                                  <td style={{ padding: '8px 12px', textAlign: 'right', fontFamily: 'var(--font-mono)' }}>
+                                    +{formatCurrency(displayPayroll.holiday_bonus)}
+                                  </td>
+                                </tr>
+                              )
+                            })()}
                             <ManualAdjustmentRow
                               kind="addition"
                               amount={displayPayroll.manual_addition}

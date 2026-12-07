@@ -13,7 +13,16 @@ import { PayrollImportDialog } from './PayrollImportDialog'
 import { payrollApi, attendanceApi, employeeApi } from '../services/api'
 import './PayslipPrint.css'
 import './MyPayslipPage.css'
-import { PayslipHoverItem, ActualBaseSalaryHoverItem, ManualAdjustmentRow, useA4PortraitPrintPage } from '../components/common/PayslipHoverItem'
+import {
+  PayslipHoverItem,
+  ActualBaseSalaryHoverItem,
+  ManualAdjustmentRow,
+  useA4PortraitPrintPage,
+  buildPositionAllowanceTooltipLines,
+  buildSeniorityAllowanceTooltipLines,
+  buildHolidayBonusTooltip,
+} from '../components/common/PayslipHoverItem'
+import { MonthPicker } from '../components/common/MonthPicker'
 import { EmployeeSearchSelect } from '../components/common/EmployeeSearchSelect'
 import {
   AdvancedSearchFilterBar,
@@ -1209,33 +1218,17 @@ export function PayrollPage({ user }: PayrollPageProps) {
           {/* Sub Toolbar: Month Selector & Batch Actions */}
           <div className="card" style={{ padding: '12px 18px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
             {/* Left Zone: Period Selector & Regulation Settings */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-secondary)' }}>
-                {Icons.calendar}
-                <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-primary)' }}>Kỳ tính lương:</span>
-              </div>
-              <select
-                className="form-select"
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+              <MonthPicker
                 value={selectedPeriod}
-                onChange={(e) => {
-                  setSelectedPeriod(e.target.value)
+                label="Kỳ tính lương"
+                inline
+                onChange={(value) => {
+                  setSelectedPeriod(value)
                   setSelectedPayroll(null)
                   setSkippedEmployees([])
                 }}
-                style={{ width: 'auto', minWidth: '150px', height: '32px', fontSize: '12.5px', padding: '0 10px' }}
-              >
-                {Array.from({ length: 12 }, (_, i) => {
-                  const d = new Date()
-                  d.setDate(1)
-                  d.setMonth(d.getMonth() - i)
-                  const val = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
-                  return (
-                    <option key={val} value={val}>
-                      Tháng {d.getMonth() + 1}/{d.getFullYear()}
-                    </option>
-                  )
-                })}
-              </select>
+              />
 
               {lastCalculatedAt ? (
                 <div
@@ -2243,126 +2236,305 @@ export function PayrollPage({ user }: PayrollPageProps) {
 
                     <div className="mypayslip-detail-body">
                       {/* Thống kê ngày công & Chấm công Callout */}
-                      <div style={{ background: 'var(--surface-subtle)', padding: '12px 14px', borderRadius: '6px', border: '1px solid var(--border-default)', fontSize: '12.5px' }}>
-                        <div style={{ fontWeight: 700, fontSize: '11px', textTransform: 'uppercase', color: 'var(--text-secondary)', marginBottom: '6px', letterSpacing: '0.5px' }}>
-                          Thống kê ngày công & Chấm công
-                        </div>
-                        <div style={{ display: 'flex', gap: '10px 16px', flexWrap: 'wrap' }}>
-                          <div>Lương hợp đồng: <strong style={{ color: "var(--color-primary, #2563eb)" }}>{formatCurrency(selectedPayroll.contract_salary)}</strong></div>
-                          <div>Công chuẩn: <strong>{selectedPayroll.standard_working_days ?? 26}</strong> ngày</div>
-                          {(() => {
-                            const canOpenAttMgmt = canAccessPath('/attendance', user)
-                            const canOpenAttPersonal = canAccessPath('/my-attendance', user)
-                            const canJumpAtt = canOpenAttMgmt || canOpenAttPersonal
-                            const attTargetLabel = canOpenAttMgmt ? 'Quản lý công' : 'Bảng công cá nhân'
+                      {(() => {
+                        const canOpenAttMgmt = canAccessPath('/attendance', user)
+                        const canOpenAttPersonal = canAccessPath('/my-attendance', user)
+                        const canJumpAtt = canOpenAttMgmt || canOpenAttPersonal
+                        const attTargetLabel = canOpenAttMgmt ? 'Quản lý công' : 'Bảng công cá nhân'
 
-                            const canOpenLeaveMgmt = canAccessPath('/leave', user)
-                            const canOpenLeavePersonal = canAccessPath('/my-leave', user)
-                            const canJumpLeave = canOpenLeaveMgmt || canOpenLeavePersonal
-                            const leaveTargetLabel = canOpenLeaveMgmt ? 'Quản lý nghỉ phép' : 'Nghỉ phép cá nhân'
+                        const canOpenLeaveMgmt = canAccessPath('/leave', user)
+                        const canOpenLeavePersonal = canAccessPath('/my-leave', user)
+                        const canJumpLeave = canOpenLeaveMgmt || canOpenLeavePersonal
+                        const leaveTargetLabel = canOpenLeaveMgmt ? 'Quản lý nghỉ phép' : 'Nghỉ phép cá nhân'
 
-                            const periodVal = selectedPayroll.salary_period || selectedPeriod
+                        const canOpenOtMgmt = canAccessPath('/overtime', user)
+                        const canOpenOtPersonal = canAccessPath('/my-overtime', user)
+                        const canJumpOt = canOpenOtMgmt || canOpenOtPersonal
+                        const otTargetLabel = canOpenOtMgmt ? 'Quản lý đơn OT' : 'Đơn OT cá nhân'
 
-                            const jumpToAttendance = () => {
-                              if (!canJumpAtt) return
-                              const params = new URLSearchParams()
-                              if (periodVal) params.set('period', periodVal)
-                              if (canOpenAttMgmt && selectedPayroll.employee_id) {
-                                params.set('employee_id', String(selectedPayroll.employee_id))
-                              }
-                              setSelectedPayroll(null)
-                              navigate(`${canOpenAttMgmt ? '/attendance' : '/my-attendance'}?${params.toString()}`)
+                        const canOpenContractMgmt = canAccessPath('/contracts', user)
+                        const canOpenContractPersonal = canAccessPath('/my-payroll', user)
+                        const canJumpContract = canOpenContractMgmt || canOpenContractPersonal
+                        const contractTargetLabel = canOpenContractMgmt ? 'Quản lý hợp đồng' : 'Hợp đồng cá nhân'
+
+                        const periodVal = selectedPayroll.salary_period || selectedPeriod
+
+                        const jumpToAttendance = () => {
+                          if (!canJumpAtt) return
+                          const params = new URLSearchParams()
+                          if (periodVal) params.set('period', periodVal)
+                          if (canOpenAttMgmt && selectedPayroll.employee_id) {
+                            params.set('employee_id', String(selectedPayroll.employee_id))
+                          }
+                          setSelectedPayroll(null)
+                          navigate(`${canOpenAttMgmt ? '/attendance' : '/my-attendance'}?${params.toString()}`)
+                        }
+
+                        const jumpToLeave = (kind: 'paid' | 'unpaid') => {
+                          if (!canJumpLeave) return
+                          const params = new URLSearchParams()
+                          if (periodVal) params.set('period', periodVal)
+                          params.set('leave_kind', kind)
+                          params.set('tab', 'approved')
+                          if (canOpenLeaveMgmt && selectedPayroll.employee_id) {
+                            params.set('employee_id', String(selectedPayroll.employee_id))
+                            if (selectedPayroll.employee_code) {
+                              params.set('search', selectedPayroll.employee_code)
                             }
+                          }
+                          setSelectedPayroll(null)
+                          navigate(`${canOpenLeaveMgmt ? '/leave' : '/my-leave'}?${params.toString()}`)
+                        }
 
-                            const jumpToLeave = (kind: 'paid' | 'unpaid') => {
-                              if (!canJumpLeave) return
-                              const params = new URLSearchParams()
-                              if (periodVal) params.set('period', periodVal)
-                              params.set('leave_kind', kind)
-                              params.set('tab', 'approved')
-                              if (canOpenLeaveMgmt && selectedPayroll.employee_id) {
-                                params.set('employee_id', String(selectedPayroll.employee_id))
-                                if (selectedPayroll.employee_code) {
-                                  params.set('search', selectedPayroll.employee_code)
-                                }
-                              }
-                              setSelectedPayroll(null)
-                              navigate(`${canOpenLeaveMgmt ? '/leave' : '/my-leave'}?${params.toString()}`)
+                        const jumpToOvertime = () => {
+                          if (!canJumpOt) return
+                          const params = new URLSearchParams()
+                          if (periodVal) params.set('period', periodVal)
+                          params.set('verified', '1')
+                          if (canOpenOtMgmt) {
+                            if (isAdmin || isDirector || isHrManager) {
+                              params.set('tab', 'reconciliation')
                             }
+                            if (selectedPayroll.employee_id) {
+                              params.set('employee_id', String(selectedPayroll.employee_id))
+                            }
+                            if (selectedPayroll.employee_code) {
+                              params.set('search', selectedPayroll.employee_code)
+                            }
+                          }
+                          setSelectedPayroll(null)
+                          navigate(`${canOpenOtMgmt ? '/overtime' : '/my-overtime'}?${params.toString()}`)
+                        }
 
-                            return (
-                              <>
-                                <div>
-                                  {canJumpAtt ? (
-                                    <button
-                                      type="button"
-                                      className="payslip-stat-link"
-                                      onClick={jumpToAttendance}
-                                      title={`Bấm để xem bảng công thực tế tại ${attTargetLabel} (Kỳ ${periodVal})`}
-                                    >
-                                      Công thực tế: <strong style={{ color: 'var(--status-success)' }}>{selectedPayroll.actual_working_days ?? 0}</strong> ngày
-                                    </button>
-                                  ) : (
-                                    <>Công thực tế: <strong style={{ color: 'var(--status-success)' }}>{selectedPayroll.actual_working_days ?? 0}</strong> ngày</>
-                                  )}
+                        const jumpToContract = () => {
+                          if (!canJumpContract) return
+                          setSelectedPayroll(null)
+                          if (canOpenContractMgmt) {
+                            const params = new URLSearchParams()
+                            if (selectedPayroll.employee_id) {
+                              params.set('employee_id', String(selectedPayroll.employee_id))
+                            }
+                            if (selectedPayroll.employee_code) {
+                              params.set('search', selectedPayroll.employee_code)
+                            }
+                            navigate(`/contracts?${params.toString()}`)
+                          } else {
+                            navigate('/my-payroll?tab=contracts')
+                          }
+                        }
+
+                        const lates = lateAttendances.filter(a => (a.late_minutes || 0) > 0)
+                        const earlies = lateAttendances.filter(a => (a.early_minutes || 0) > 0)
+                        const lateMin = lates.reduce((s, a) => s + (a.late_minutes || 0), 0)
+                        const earlyMin = earlies.reduce((s, a) => s + (a.early_minutes || 0), 0)
+                        const otHours = Number(selectedPayroll.attendance_approved_overtime_hours || 0)
+
+                        return (
+                          <div className="payslip-stats-card">
+                            <div className="payslip-stats-header">
+                              <span className="payslip-stats-title">Thống kê ngày công &amp; Chấm công</span>
+                              <div className="payslip-stats-contract-chip">
+                                {canJumpContract ? (
+                                  <button
+                                    type="button"
+                                    className="payslip-stat-link"
+                                    onClick={jumpToContract}
+                                    title={`Bấm để xem hợp đồng lao động của ${selectedPayroll.employee_name || 'nhân sự'} tại ${contractTargetLabel}`}
+                                  >
+                                    <span>Lương hợp đồng:</span>
+                                    <strong style={{ color: 'var(--color-primary, #2563eb)', fontFamily: 'var(--font-mono)' }}>
+                                      {formatCurrency(selectedPayroll.contract_salary)}
+                                    </strong>
+                                    <span className="payslip-stats-cell-arrow" aria-hidden="true">↗</span>
+                                  </button>
+                                ) : (
+                                  <>
+                                    <span>Lương hợp đồng:</span>
+                                    <strong style={{ color: 'var(--color-primary, #2563eb)', fontFamily: 'var(--font-mono)' }}>
+                                      {formatCurrency(selectedPayroll.contract_salary)}
+                                    </strong>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="payslip-stats-grid">
+                              {/* Công chuẩn */}
+                              <div className="payslip-stats-cell">
+                                <span className="payslip-stats-cell-label">Công chuẩn</span>
+                                <span className="payslip-stats-cell-value">
+                                  {selectedPayroll.standard_working_days ?? 26}{' '}
+                                  <span className="payslip-stats-cell-unit">ngày · {selectedPayroll.daily_standard_hours ?? 8}h/ca</span>
+                                </span>
+                              </div>
+
+                              {/* Công thực tế -> Quản lý công */}
+                              {canJumpAtt ? (
+                                <button
+                                  type="button"
+                                  className="payslip-stats-cell is-clickable"
+                                  onClick={jumpToAttendance}
+                                  title={`Bấm để xem bảng công thực tế tại ${attTargetLabel} (Kỳ ${periodVal})`}
+                                >
+                                  <span className="payslip-stats-cell-label">
+                                    <span>Công thực tế</span>
+                                    <span className="payslip-stats-cell-arrow" aria-hidden="true">↗</span>
+                                  </span>
+                                  <span className="payslip-stats-cell-value" style={{ color: 'var(--status-success)' }}>
+                                    {selectedPayroll.actual_working_days ?? 0} <span className="payslip-stats-cell-unit">ngày</span>
+                                  </span>
+                                </button>
+                              ) : (
+                                <div className="payslip-stats-cell">
+                                  <span className="payslip-stats-cell-label">Công thực tế</span>
+                                  <span className="payslip-stats-cell-value" style={{ color: 'var(--status-success)' }}>
+                                    {selectedPayroll.actual_working_days ?? 0} <span className="payslip-stats-cell-unit">ngày</span>
+                                  </span>
                                 </div>
-                                <div>
-                                  {canJumpLeave ? (
-                                    <button
-                                      type="button"
-                                      className="payslip-stat-link"
-                                      onClick={() => jumpToLeave('paid')}
-                                      title={`Bấm để xem đơn nghỉ phép có lương tại ${leaveTargetLabel} (Kỳ ${periodVal})`}
-                                    >
-                                      Phép có lương: <strong>{selectedPayroll.paid_leave_days ?? 0}</strong> ngày
-                                    </button>
-                                  ) : (
-                                    <>Phép có lương: <strong>{selectedPayroll.paid_leave_days ?? 0}</strong> ngày</>
-                                  )}
+                              )}
+
+                              {/* OT duyệt -> Quản lý OT */}
+                              {canJumpOt ? (
+                                <button
+                                  type="button"
+                                  className="payslip-stats-cell is-clickable"
+                                  onClick={jumpToOvertime}
+                                  title={`Bấm để xem giờ OT đã duyệt tại ${otTargetLabel} (Kỳ ${periodVal})`}
+                                >
+                                  <span className="payslip-stats-cell-label">
+                                    <span>OT duyệt</span>
+                                    <span className="payslip-stats-cell-arrow" aria-hidden="true">↗</span>
+                                  </span>
+                                  <span
+                                    className="payslip-stats-cell-value"
+                                    style={{ color: otHours > 0 ? 'var(--primary-color, #2563eb)' : 'inherit' }}
+                                  >
+                                    {otHours.toFixed(1)} <span className="payslip-stats-cell-unit">giờ</span>
+                                  </span>
+                                </button>
+                              ) : (
+                                <div className="payslip-stats-cell">
+                                  <span className="payslip-stats-cell-label">OT duyệt</span>
+                                  <span
+                                    className="payslip-stats-cell-value"
+                                    style={{ color: otHours > 0 ? 'var(--primary-color, #2563eb)' : 'inherit' }}
+                                  >
+                                    {otHours.toFixed(1)} <span className="payslip-stats-cell-unit">giờ</span>
+                                  </span>
                                 </div>
-                                <div>Nghỉ Lễ/Tết có lương: <strong style={{ color: (selectedPayroll.holiday_paid_days || 0) > 0 ? 'var(--primary-color, #2563eb)' : 'inherit' }}>{selectedPayroll.holiday_paid_days ?? 0}</strong> ngày</div>
-                                <div>
-                                  {canJumpLeave ? (
-                                    <button
-                                      type="button"
-                                      className="payslip-stat-link"
-                                      onClick={() => jumpToLeave('unpaid')}
-                                      title={`Bấm để xem đơn nghỉ không lương tại ${leaveTargetLabel} (Kỳ ${periodVal})`}
-                                    >
-                                      Nghỉ không lương: <strong style={{ color: (selectedPayroll.unpaid_leave_days || 0) > 0 ? 'var(--status-error)' : 'inherit' }}>{selectedPayroll.unpaid_leave_days ?? 0}</strong> ngày
-                                    </button>
-                                  ) : (
-                                    <>Nghỉ không lương: <strong style={{ color: (selectedPayroll.unpaid_leave_days || 0) > 0 ? 'var(--status-error)' : 'inherit' }}>{selectedPayroll.unpaid_leave_days ?? 0}</strong> ngày</>
-                                  )}
+                              )}
+
+                              {/* Phép có lương -> Nghỉ phép */}
+                              {canJumpLeave ? (
+                                <button
+                                  type="button"
+                                  className="payslip-stats-cell is-clickable"
+                                  onClick={() => jumpToLeave('paid')}
+                                  title={`Bấm để xem đơn nghỉ phép có lương tại ${leaveTargetLabel} (Kỳ ${periodVal})`}
+                                >
+                                  <span className="payslip-stats-cell-label">
+                                    <span>Phép có lương</span>
+                                    <span className="payslip-stats-cell-arrow" aria-hidden="true">↗</span>
+                                  </span>
+                                  <span className="payslip-stats-cell-value">
+                                    {selectedPayroll.paid_leave_days ?? 0} <span className="payslip-stats-cell-unit">ngày</span>
+                                  </span>
+                                </button>
+                              ) : (
+                                <div className="payslip-stats-cell">
+                                  <span className="payslip-stats-cell-label">Phép có lương</span>
+                                  <span className="payslip-stats-cell-value">
+                                    {selectedPayroll.paid_leave_days ?? 0} <span className="payslip-stats-cell-unit">ngày</span>
+                                  </span>
                                 </div>
-                              </>
-                            )
-                          })()}
-                          <div>Vắng không phép: <strong style={{ color: (selectedPayroll.absent_days || 0) > 0 ? 'var(--status-error)' : 'inherit' }}>{selectedPayroll.absent_days ?? 0}</strong> ngày</div>
-                          <div>Định mức ca: <strong>{selectedPayroll.daily_standard_hours ?? 8}h/ngày</strong></div>
-                          {timeBreakdown?.payroll_id === selectedPayroll.payroll_id ? (
-                            <div>Giờ tính lương: <strong>{timeBreakdown.payable_hours}h</strong> / phải làm {timeBreakdown.required_hours}h (có mặt {timeBreakdown.present_hours}h)</div>
-                          ) : (
-                            <div>Giờ có mặt: <strong>{Number(selectedPayroll.attendance_hours || 0).toFixed(2)}h</strong></div>
-                          )}
-                          {(() => {
-                            const lates = lateAttendances.filter(a => (a.late_minutes || 0) > 0)
-                            const earlies = lateAttendances.filter(a => (a.early_minutes || 0) > 0)
-                            const lateMin = lates.reduce((s, a) => s + (a.late_minutes || 0), 0)
-                            const earlyMin = earlies.reduce((s, a) => s + (a.early_minutes || 0), 0)
-                            return (
-                              <>
-                                <div>Đi trễ: <strong style={{ color: lateMin > 0 ? 'var(--status-error)' : 'inherit' }}>{lates.length} lần · {lateMin}p</strong></div>
-                                <div>Về sớm: <strong style={{ color: earlyMin > 0 ? 'var(--status-error)' : 'inherit' }}>{earlies.length} lần · {earlyMin}p</strong></div>
-                              </>
-                            )
-                          })()}
-                          <div>OT duyệt: <strong style={{ color: 'var(--primary-color, #2563eb)' }}>{Number(selectedPayroll.attendance_approved_overtime_hours || 0).toFixed(1)}h</strong></div>
-                          {(selectedPayroll.unworked_hours || 0) > 0 && (
-                            <div>Giờ thiếu: <strong style={{ color: 'var(--status-error)' }}>{selectedPayroll.unworked_hours}h</strong></div>
-                          )}
-                        </div>
-                      </div>
+                              )}
+
+                              {/* Nghỉ không lương -> Nghỉ phép */}
+                              {canJumpLeave ? (
+                                <button
+                                  type="button"
+                                  className="payslip-stats-cell is-clickable"
+                                  onClick={() => jumpToLeave('unpaid')}
+                                  title={`Bấm để xem đơn nghỉ không lương tại ${leaveTargetLabel} (Kỳ ${periodVal})`}
+                                >
+                                  <span className="payslip-stats-cell-label">
+                                    <span>Nghỉ không lương</span>
+                                    <span className="payslip-stats-cell-arrow" aria-hidden="true">↗</span>
+                                  </span>
+                                  <span
+                                    className="payslip-stats-cell-value"
+                                    style={{ color: (selectedPayroll.unpaid_leave_days || 0) > 0 ? 'var(--status-error)' : 'inherit' }}
+                                  >
+                                    {selectedPayroll.unpaid_leave_days ?? 0} <span className="payslip-stats-cell-unit">ngày</span>
+                                  </span>
+                                </button>
+                              ) : (
+                                <div className="payslip-stats-cell">
+                                  <span className="payslip-stats-cell-label">Nghỉ không lương</span>
+                                  <span
+                                    className="payslip-stats-cell-value"
+                                    style={{ color: (selectedPayroll.unpaid_leave_days || 0) > 0 ? 'var(--status-error)' : 'inherit' }}
+                                  >
+                                    {selectedPayroll.unpaid_leave_days ?? 0} <span className="payslip-stats-cell-unit">ngày</span>
+                                  </span>
+                                </div>
+                              )}
+
+                              {/* Nghỉ Lễ/Tết có lương */}
+                              <div className="payslip-stats-cell">
+                                <span className="payslip-stats-cell-label">Nghỉ Lễ/Tết</span>
+                                <span
+                                  className="payslip-stats-cell-value"
+                                  style={{ color: (selectedPayroll.holiday_paid_days || 0) > 0 ? 'var(--primary-color, #2563eb)' : 'inherit' }}
+                                >
+                                  {selectedPayroll.holiday_paid_days ?? 0} <span className="payslip-stats-cell-unit">ngày</span>
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="payslip-stats-footer">
+                              <span className="payslip-stats-footer-item">
+                                <span>Vắng không phép:</span>
+                                <strong style={{ color: (selectedPayroll.absent_days || 0) > 0 ? 'var(--status-error)' : undefined }}>
+                                  {selectedPayroll.absent_days ?? 0} ngày
+                                </strong>
+                              </span>
+                              <span className="payslip-stats-footer-item">
+                                {timeBreakdown?.payroll_id === selectedPayroll.payroll_id ? (
+                                  <>
+                                    <span>Giờ tính lương:</span>
+                                    <strong>{timeBreakdown.payable_hours}h</strong>
+                                    <span>/ {timeBreakdown.required_hours}h (có mặt {timeBreakdown.present_hours}h)</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <span>Giờ có mặt:</span>
+                                    <strong>{Number(selectedPayroll.attendance_hours || 0).toFixed(2)}h</strong>
+                                  </>
+                                )}
+                              </span>
+                              <span className="payslip-stats-footer-item">
+                                <span>Đi trễ:</span>
+                                <strong style={{ color: lateMin > 0 ? 'var(--status-error)' : undefined }}>
+                                  {lates.length} lần · {lateMin}p
+                                </strong>
+                              </span>
+                              <span className="payslip-stats-footer-item">
+                                <span>Về sớm:</span>
+                                <strong style={{ color: earlyMin > 0 ? 'var(--status-error)' : undefined }}>
+                                  {earlies.length} lần · {earlyMin}p
+                                </strong>
+                              </span>
+                              {(selectedPayroll.unworked_hours || 0) > 0 && (
+                                <span className="payslip-stats-footer-item">
+                                  <span>Giờ thiếu:</span>
+                                  <strong style={{ color: 'var(--status-error)' }}>{selectedPayroll.unworked_hours}h</strong>
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        )
+                      })()}
 
 
 
@@ -2377,7 +2549,31 @@ export function PayrollPage({ user }: PayrollPageProps) {
                           <table className="table" style={{ width: '100%', fontSize: '12.5px', margin: 0 }}>
                             <tbody>
                                 <tr>
-                                  <td style={{ padding: '8px 12px' }}>Lương hợp đồng (thỏa thuận)</td>
+                                  <td style={{ padding: '8px 12px' }}>
+                                    {canAccessPath('/contracts', user) || canAccessPath('/my-payroll', user) ? (
+                                      <button
+                                        type="button"
+                                        className="payslip-stat-link"
+                                        onClick={() => {
+                                          setSelectedPayroll(null)
+                                          if (canAccessPath('/contracts', user)) {
+                                            const params = new URLSearchParams()
+                                            if (selectedPayroll.employee_id) params.set('employee_id', String(selectedPayroll.employee_id))
+                                            if (selectedPayroll.employee_code) params.set('search', selectedPayroll.employee_code)
+                                            navigate(`/contracts?${params.toString()}`)
+                                          } else {
+                                            navigate('/my-payroll?tab=contracts')
+                                          }
+                                        }}
+                                        title="Bấm để xem hợp đồng lao động thực tế"
+                                      >
+                                        <span>Lương hợp đồng (thỏa thuận)</span>
+                                        <span className="payslip-stats-cell-arrow" aria-hidden="true">↗</span>
+                                      </button>
+                                    ) : (
+                                      'Lương hợp đồng (thỏa thuận)'
+                                    )}
+                                  </td>
                                   <td style={{ padding: '8px 12px', textAlign: 'right', fontFamily: 'var(--font-mono)' }}>
                                     {formatCurrency(selectedPayroll.contract_salary)}
                                   </td>
@@ -2396,10 +2592,7 @@ export function PayrollPage({ user }: PayrollPageProps) {
                                       <PayslipHoverItem
                                         label="Phụ cấp chức vụ"
                                         tooltipTitle="Phụ cấp trách nhiệm chức vụ"
-                                        tooltipLines={[
-                                          { label: 'Căn cứ:', value: 'Định mức chức danh công việc theo HĐLĐ' },
-                                          { label: 'Mức phụ cấp:', value: '+' + formatCurrency(selectedPayroll.position_allowance), isHighlight: true, color: 'var(--status-success)' }
-                                        ]}
+                                        tooltipLines={buildPositionAllowanceTooltipLines(selectedPayroll)}
                                       />
                                     </td>
                                     <td style={{ padding: '8px 12px', textAlign: 'right', fontFamily: 'var(--font-mono)' }}>
@@ -2413,10 +2606,10 @@ export function PayrollPage({ user }: PayrollPageProps) {
                                       <PayslipHoverItem
                                         label="Phụ cấp thâm niên"
                                         tooltipTitle="Phụ cấp thâm niên công tác"
-                                        tooltipLines={[
-                                          { label: 'Căn cứ:', value: 'Thời gian cống hiến thực tế tại công ty' },
-                                          { label: 'Mức phụ cấp:', value: '+' + formatCurrency(selectedPayroll.seniority_allowance), isHighlight: true, color: 'var(--status-success)' }
-                                        ]}
+                                        tooltipLines={buildSeniorityAllowanceTooltipLines(
+                                          selectedPayroll,
+                                          employeeLookupMap.get(selectedPayroll.employee_id)?.join_date,
+                                        )}
                                       />
                                     </td>
                                     <td style={{ padding: '8px 12px', textAlign: 'right', fontFamily: 'var(--font-mono)' }}>
@@ -2509,23 +2702,23 @@ export function PayrollPage({ user }: PayrollPageProps) {
                                     </td>
                                   </tr>
                                 )}
-                                {(selectedPayroll.holiday_bonus || 0) > 0 && (
-                                  <tr>
-                                    <td style={{ padding: '8px 12px' }}>
-                                      <PayslipHoverItem
-                                        label="Thưởng Lễ / Tết"
-                                        tooltipTitle="Thưởng Lễ / Tết chính thức"
-                                        tooltipLines={[
-                                          { label: 'Căn cứ:', value: 'Chính sách tiền thưởng Lễ/Tết của công ty' },
-                                          { label: 'Mức tiền thưởng:', value: '+' + formatCurrency(selectedPayroll.holiday_bonus), isHighlight: true, color: 'var(--status-success)' }
-                                        ]}
-                                      />
-                                    </td>
-                                    <td style={{ padding: '8px 12px', textAlign: 'right', fontFamily: 'var(--font-mono)' }}>
-                                      +{formatCurrency(selectedPayroll.holiday_bonus)}
-                                    </td>
-                                  </tr>
-                                )}
+                                {(selectedPayroll.holiday_bonus || 0) > 0 && (() => {
+                                  const holidayTooltip = buildHolidayBonusTooltip(selectedPayroll)
+                                  return (
+                                    <tr>
+                                      <td style={{ padding: '8px 12px' }}>
+                                        <PayslipHoverItem
+                                          label="Thưởng Lễ / Tết"
+                                          tooltipTitle={holidayTooltip.tooltipTitle}
+                                          tooltipLines={holidayTooltip.tooltipLines}
+                                        />
+                                      </td>
+                                      <td style={{ padding: '8px 12px', textAlign: 'right', fontFamily: 'var(--font-mono)' }}>
+                                        +{formatCurrency(selectedPayroll.holiday_bonus)}
+                                      </td>
+                                    </tr>
+                                  )
+                                })()}
                                 <ManualAdjustmentRow
                                   kind="addition"
                                   amount={selectedPayroll.manual_addition}
