@@ -363,7 +363,126 @@ async def attach_payroll_details_batch(db: AsyncSession, payroll_rows: list) -> 
         pr_dict["details"] = details_list
         populate_payroll_breakdown_from_details(pr_dict, details_list)
 
+    await attach_project_allowance_items_batch(db, result)
+
     return result
+
+
+async def attach_project_allowance_items_batch(db: AsyncSession, payroll_dicts: list[dict]) -> None:
+    """Attach per-project allowance breakdown matching sp_generate_monthly_payroll tier rules."""
+    if not payroll_dicts:
+        return
+    for pr_dict in payroll_dicts:
+        pr_dict["project_allowance_items"] = []
+
+    pids: list[int] = []
+    eids: list[int] = []
+    pstarts: list[date] = []
+    for pr_dict in payroll_dicts:
+        pid = pr_dict.get("payroll_id")
+        eid = pr_dict.get("employee_id")
+        period = str(pr_dict.get("salary_period") or "").strip()
+        if not pid or not eid or float(pr_dict.get("project_allowance") or 0) <= 0:
+            continue
+        pstart: Optional[date] = None
+        m_iso = re.match(r"^(\d{4})-(\d{1,2})$", period)
+        if m_iso:
+            yr, mo = int(m_iso.group(1)), int(m_iso.group(2))
+            if 1 <= mo <= 12:
+                pstart = date(yr, mo, 1)
+        else:
+            m_vn = re.match(r"^(\d{1,2})-(\d{4})$", period)
+            if m_vn:
+                mo, yr = int(m_vn.group(1)), int(m_vn.group(2))
+                if 1 <= mo <= 12:
+                    pstart = date(yr, mo, 1)
+        if pstart is None:
+            continue
+        pids.append(int(pid))
+        eids.append(int(eid))
+        pstarts.append(pstart)
+
+    if not pids:
+        return
+
+    res = await db.execute(
+        text("""
+            SELECT
+                t.payroll_id,
+                prj.project_id,
+                prj.project_code,
+                prj.project_name,
+                pm.project_role,
+                COALESCE(pr_role.role_name, pm.project_role) AS project_role_name,
+                prj.status AS project_status,
+                calc.eff_start,
+                calc.eff_end,
+                calc.active_days,
+                calc.month_days,
+                CASE
+                    WHEN calc.active_days = calc.month_days THEN 100
+                    WHEN calc.active_days * 2 >= calc.month_days THEN 50
+                    ELSE 0
+                END AS tier_pct,
+                calc.monthly_allowance,
+                CASE
+                    WHEN calc.active_days = calc.month_days THEN calc.monthly_allowance
+                    WHEN calc.active_days * 2 >= calc.month_days THEN ROUND(calc.monthly_allowance * 0.5, 0)
+                    ELSE 0
+                END AS earned_amount
+            FROM UNNEST(
+                CAST(:pids AS int[]),
+                CAST(:eids AS int[]),
+                CAST(:pstarts AS date[])
+            ) AS t(payroll_id, employee_id, period_start)
+            CROSS JOIN LATERAL (
+                SELECT
+                    t.period_start::date AS period_start,
+                    (DATE_TRUNC('month', t.period_start) + INTERVAL '1 month - 1 day')::date AS period_end
+            ) AS p
+            JOIN project_members pm
+                ON pm.employee_id = t.employee_id
+               AND (pm.is_active = TRUE OR pm.left_date IS NOT NULL)
+            JOIN projects prj
+                ON prj.project_id = pm.project_id
+               AND prj.status IN ('IN_PROGRESS', 'ACTIVE', 'COMPLETED')
+            LEFT JOIN project_role_allowances pra
+                ON pra.project_id = pm.project_id
+               AND pra.role_code = pm.project_role
+            LEFT JOIN project_roles pr_role
+                ON pr_role.role_code = pm.project_role
+            CROSS JOIN LATERAL (
+                SELECT
+                    GREATEST(p.period_start, COALESCE(prj.start_date, p.period_start), COALESCE(pm.joined_date, p.period_start)) AS eff_start,
+                    LEAST(p.period_end, COALESCE(prj.end_date, p.period_end), COALESCE(pm.left_date, p.period_end)) AS eff_end,
+                    ((LEAST(p.period_end, COALESCE(prj.end_date, p.period_end), COALESCE(pm.left_date, p.period_end))
+                      - GREATEST(p.period_start, COALESCE(prj.start_date, p.period_start), COALESCE(pm.joined_date, p.period_start))) + 1)::int AS active_days,
+                    ((p.period_end - p.period_start) + 1)::int AS month_days,
+                    COALESCE(NULLIF(pm.project_allowance, 0), pra.allowance_amount, 0)::numeric AS monthly_allowance
+            ) AS calc
+            WHERE calc.eff_end >= calc.eff_start
+              AND (
+                  CASE
+                      WHEN calc.active_days = calc.month_days THEN calc.monthly_allowance
+                      WHEN calc.active_days * 2 >= calc.month_days THEN ROUND(calc.monthly_allowance * 0.5, 0)
+                      ELSE 0
+                  END
+              ) > 0
+            ORDER BY t.payroll_id ASC, earned_amount DESC, prj.project_id ASC
+        """),
+        {"pids": pids, "eids": eids, "pstarts": pstarts},
+    )
+
+    items_by_pid: Dict[int, list] = {}
+    for row in res.mappings().all():
+        item = dict(row)
+        pid = item.pop("payroll_id")
+        item["monthly_allowance"] = float(item.get("monthly_allowance") or 0)
+        item["earned_amount"] = float(item.get("earned_amount") or 0)
+        items_by_pid.setdefault(pid, []).append(item)
+
+    for pr_dict in payroll_dicts:
+        pr_dict["project_allowance_items"] = items_by_pid.get(pr_dict["payroll_id"], [])
 
 async def reapply_payroll_adjustments(db, period, adjustments):
     """Carry audited draft adjustments across recalculation, keyed by employee."""
@@ -3435,6 +3554,7 @@ async def get_payroll_detail(
     details_list = [dict(d) for d in det_res.mappings().all()]
     pr_dict["details"] = details_list
     populate_payroll_breakdown_from_details(pr_dict, details_list)
+    await attach_project_allowance_items_batch(db, [pr_dict])
 
     return pr_dict
 

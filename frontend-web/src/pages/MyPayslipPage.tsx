@@ -22,6 +22,7 @@ import {
   PenaltyDeductionHoverItem,
   HolidayPaidDaysStatCell,
   AttendanceViolationHoverItem,
+  ProjectAllowanceHoverItem,
   ManualAdjustmentRow,
   useA4PortraitPrintPage,
   buildPositionAllowanceTooltipLines,
@@ -1250,14 +1251,7 @@ export function MyPayslipPage({ user, employeeId, initialTab = 'monthly' }: MyPa
                             {(displayPayroll.project_allowance || 0) > 0 && (
                               <tr>
                                 <td style={{ padding: '8px 12px' }}>
-                                  <PayslipHoverItem
-                                    label="Phụ cấp dự án"
-                                    tooltipTitle="Phụ cấp tham gia dự án & chiến dịch"
-                                    tooltipLines={[
-                                      { label: 'Căn cứ:', value: 'Vai trò thành viên dự án đang hoạt động' },
-                                      { label: 'Mức phụ cấp:', value: '+' + formatCurrency(displayPayroll.project_allowance), isHighlight: true, color: 'var(--status-success)' }
-                                    ]}
-                                  />
+                                  <ProjectAllowanceHoverItem payroll={displayPayroll} preferPersonal />
                                 </td>
                                 <td style={{ padding: '8px 12px', textAlign: 'right', fontFamily: 'var(--font-mono)' }}>
                                   +{formatCurrency(displayPayroll.project_allowance)}

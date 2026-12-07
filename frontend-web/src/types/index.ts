@@ -762,6 +762,22 @@ export interface PayrollDetail {
   notes?: string | null;
 }
 
+export interface PayrollProjectAllowanceItem {
+  project_id: number;
+  project_code?: string | null;
+  project_name: string;
+  project_role: string;
+  project_role_name?: string | null;
+  project_status?: string | null;
+  eff_start?: string | null;
+  eff_end?: string | null;
+  active_days: number;
+  month_days: number;
+  tier_pct: number;
+  monthly_allowance: number;
+  earned_amount: number;
+}
+
 export interface Payroll {
   payroll_id: number;
   employee_id: number;
@@ -819,6 +835,7 @@ export interface Payroll {
   payment_status?: string;
   payment_date?: string | null;
   details?: PayrollDetail[];
+  project_allowance_items?: PayrollProjectAllowanceItem[];
 }
 
 export interface SalesRecordCreate {

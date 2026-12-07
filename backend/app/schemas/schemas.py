@@ -756,6 +756,22 @@ class PayrollDetailOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class PayrollProjectAllowanceItemOut(BaseModel):
+    project_id: int
+    project_code: Optional[str] = None
+    project_name: str
+    project_role: str
+    project_role_name: Optional[str] = None
+    project_status: Optional[str] = None
+    eff_start: Optional[date] = None
+    eff_end: Optional[date] = None
+    active_days: int = 0
+    month_days: int = 0
+    tier_pct: int = 0
+    monthly_allowance: float = 0
+    earned_amount: float = 0
+
+
 class PayrollOut(BaseModel):
     payroll_id: int
     employee_id: int
@@ -816,6 +832,7 @@ class PayrollOut(BaseModel):
     payment_status: Optional[str] = "DRAFT"
     payment_date: Optional[date] = None
     details: List[PayrollDetailOut] = Field(default_factory=list)
+    project_allowance_items: List[PayrollProjectAllowanceItemOut] = Field(default_factory=list)
 
     model_config = ConfigDict(from_attributes=True)
 

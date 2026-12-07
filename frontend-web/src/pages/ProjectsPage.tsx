@@ -1,6 +1,7 @@
 import { DatePicker } from '../components/common/DatePicker'
 import { confirmAction } from '../components/common/ConfirmDialog'
 import { useState, useEffect, useMemo, useCallback } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { payrollApi, employeeApi } from '../services/api'
 import { formatCurrency, formatDate } from '../utils/formatters'
 import { Icons } from '../components/common/Icons'
@@ -37,6 +38,12 @@ export function ProjectsPage({ personal = false }: { personal?: boolean }) {
     return () => document.removeEventListener('click', handleGlobalClick)
   }, [])
 
+  const [searchParams] = useSearchParams()
+  const deepLinkProjectId = useMemo(() => {
+    const raw = Number(searchParams.get('project_id'))
+    return Number.isFinite(raw) && raw > 0 ? raw : null
+  }, [searchParams])
+
   // Main state
   const [projects, setProjects] = useState<Project[]>([])
   const [projectRoles, setProjectRoles] = useState<ProjectRole[]>([])
@@ -44,7 +51,15 @@ export function ProjectsPage({ personal = false }: { personal?: boolean }) {
   const [loading, setLoading] = useState(true)
   const [searchTerm, setSearchTerm] = useState('')
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'IN_PROGRESS' | 'PLANNING' | 'COMPLETED'>('ALL')
-  const [selectedProjectId, setSelectedProjectId] = useState<number | null>(null)
+  const [selectedProjectId, setSelectedProjectId] = useState<number | null>(deepLinkProjectId)
+
+  useEffect(() => {
+    if (deepLinkProjectId) {
+      setSelectedProjectId(deepLinkProjectId)
+      setStatusFilter('ALL')
+      setSearchTerm('')
+    }
+  }, [deepLinkProjectId])
 
   // Modals state
   const [isCreateProjectOpen, setIsCreateProjectOpen] = useState(false)
@@ -112,7 +127,7 @@ export function ProjectsPage({ personal = false }: { personal?: boolean }) {
       setProjects(projList || [])
       setProjectRoles(rolesList || [])
       setEmployees(empList || [])
-      if (projList && projList.length > 0 && selectedProjectId === null) {
+      if (projList && projList.length > 0 && selectedProjectId === null && !deepLinkProjectId) {
         setSelectedProjectId(projList[0].project_id)
       }
     } catch (err: any) {
@@ -121,11 +136,20 @@ export function ProjectsPage({ personal = false }: { personal?: boolean }) {
     } finally {
       setLoading(false)
     }
-  }, [hasManagementView, selectedProjectId])
+  }, [hasManagementView, selectedProjectId, deepLinkProjectId])
 
   useEffect(() => {
     fetchData()
   }, [])
+
+  useEffect(() => {
+    if (!loading && deepLinkProjectId) {
+      const el = document.querySelector(`[data-project-id="${deepLinkProjectId}"]`)
+      if (el instanceof HTMLElement) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      }
+    }
+  }, [loading, deepLinkProjectId, activeTab, projects.length])
 
   // Dự án của cá nhân nhân sự đang đăng nhập
   const myProjects = useMemo(() => {
@@ -629,7 +653,16 @@ export function ProjectsPage({ personal = false }: { personal?: boolean }) {
                 const teamMembers = proj.members || []
 
                 return (
-                  <div key={proj.project_id} className="card" style={{ padding: '24px' }}>
+                  <div
+                    key={proj.project_id}
+                    data-project-id={proj.project_id}
+                    className="card"
+                    style={{
+                      padding: '24px',
+                      border: selectedProjectId === proj.project_id ? '1.5px solid var(--accent-primary)' : undefined,
+                      boxShadow: selectedProjectId === proj.project_id ? '0 0 0 3px var(--accent-primary-alpha, rgba(59,130,246,0.14))' : undefined,
+                    }}
+                  >
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '12px', marginBottom: '16px' }}>
                       <div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>

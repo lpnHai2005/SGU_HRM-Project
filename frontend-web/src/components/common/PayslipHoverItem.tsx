@@ -5,7 +5,12 @@ import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../../contexts/AuthContext'
 import { canAccessPath } from '../../constants/navigation'
 import { formatCurrency, formatDate, formatTime } from '../../utils/formatters'
-import type { PayrollTimeBreakdown, PayrollTimeSession, PublicHoliday } from '../../types'
+import type {
+  PayrollTimeBreakdown,
+  PayrollTimeSession,
+  PayrollProjectAllowanceItem,
+  PublicHoliday,
+} from '../../types'
 
 // Khớp LATE_TOLERANCE_MINUTES mặc định của sp_generate_monthly_payroll.
 const LATE_GRACE_MINUTES = 15
@@ -1391,6 +1396,192 @@ export function AttendanceViolationHoverItem({
         </div>,
         document.body
       )}
+    </div>
+  )
+}
+
+const PROJECT_STATUS_LABEL_MAP: Record<string, string> = {
+  IN_PROGRESS: 'Đang thực hiện',
+  ACTIVE: 'Đang thực hiện',
+  PLANNING: 'Đang lên kế hoạch',
+  COMPLETED: 'Hoàn thành',
+  CANCELLED: 'Đã hủy',
+}
+
+export function ProjectAllowanceHoverItem({
+  payroll,
+  preferPersonal = false,
+}: {
+  payroll: any
+  preferPersonal?: boolean
+}) {
+  const navigate = useNavigate()
+  const { user } = useAuth()
+  const [isPinned, setIsPinned] = useState(false)
+  const wrapRef = useRef<HTMLDivElement>(null)
+
+  const canOpenManageProjects = canAccessPath('/projects', user)
+  const canOpenMyProjects = canAccessPath('/my-projects', user)
+  const targetBase = preferPersonal
+    ? (canOpenMyProjects ? '/my-projects' : (canOpenManageProjects ? '/projects' : null))
+    : (canOpenManageProjects ? '/projects' : (canOpenMyProjects ? '/my-projects' : null))
+  const targetLabel = targetBase === '/projects' ? 'Quản lý dự án' : 'Dự án của tôi'
+
+  useEffect(() => {
+    if (!isPinned) return
+    const handleClickOutside = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setIsPinned(false)
+      }
+    }
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsPinned(false)
+    }
+    document.addEventListener('mousedown', handleClickOutside)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [isPinned])
+
+  const projectAllowance = Number(payroll?.project_allowance) || 0
+  const items: PayrollProjectAllowanceItem[] = Array.isArray(payroll?.project_allowance_items)
+    ? payroll.project_allowance_items
+    : []
+  const projectDetailNote = Array.isArray(payroll?.details)
+    ? payroll.details.find((d: any) => d.item_code === 'PROJECT_ALLOWANCE')?.calculation_formula
+    : null
+
+  const handleJumpToProject = (e: React.MouseEvent, projectId?: number) => {
+    e.stopPropagation()
+    if (!targetBase) return
+    setIsPinned(false)
+    navigate(projectId ? `${targetBase}?project_id=${projectId}` : targetBase)
+  }
+
+  return (
+    <div
+      ref={wrapRef}
+      className={`payslip-item-hover-wrap ${isPinned ? 'is-pinned' : ''}`}
+      onClick={() => setIsPinned((prev) => !prev)}
+    >
+      <span
+        className="payslip-item-hover-label"
+        title="Di chuột hoặc nhấp để ghim chi tiết dự án & chuyển sang trang dự án"
+      >
+        Phụ cấp dự án
+      </span>
+      <div className="payslip-item-tooltip-bridge" />
+      <div
+        className={`payslip-item-tooltip-box payslip-item-tooltip-large ${isPinned ? 'is-pinned' : ''}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div
+          className="payslip-item-tooltip-header"
+          style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
+        >
+          <span>Chi tiết phụ cấp tham gia dự án</span>
+          {isPinned ? (
+            <button
+              type="button"
+              className="payslip-tooltip-close-btn"
+              onClick={(e) => {
+                e.stopPropagation()
+                setIsPinned(false)
+              }}
+              title="Đóng bảng giải trình (Esc)"
+              aria-label="Đóng"
+            >
+              {Icons.x}
+            </button>
+          ) : (
+            <span className="payslip-tooltip-pin-hint">Nhấp để ghim</span>
+          )}
+        </div>
+
+        <div className="payslip-item-tooltip-body">
+          <div className="payslip-item-tooltip-row">
+            <span className="payslip-tooltip-row-label">Tổng phụ cấp dự án:</span>
+            <span className="payslip-tooltip-row-val" style={{ color: 'var(--status-success)', fontWeight: 700 }}>
+              +{formatCurrency(projectAllowance)}
+            </span>
+          </div>
+
+          {items.length > 0 ? (
+            <>
+              <div className="payslip-calc-tooltip-divider" />
+              <div className="payslip-tooltip-late-box">
+                <div className="payslip-tooltip-late-header">
+                  <span>Dự án tham gia & chức vụ trong kỳ:</span>
+                  <span className="payslip-tooltip-late-badge">{items.length} dự án</span>
+                </div>
+                <div className="payslip-tooltip-late-list">
+                  {items.map((item) => {
+                    const statusText = item.project_status
+                      ? (PROJECT_STATUS_LABEL_MAP[item.project_status] || item.project_status)
+                      : null
+                    return (
+                      <button
+                        key={`${item.project_id}-${item.project_role}`}
+                        type="button"
+                        className={`payslip-tooltip-late-row ${targetBase ? 'payslip-tooltip-late-row-link' : ''}`}
+                        onClick={(e) => handleJumpToProject(e, item.project_id)}
+                        disabled={!targetBase}
+                        title={targetBase ? `Bấm để mở dự án "${item.project_name}" bên ${targetLabel}` : undefined}
+                      >
+                        <span className="payslip-tooltip-late-top">
+                          <span className="payslip-tooltip-late-date">
+                            • <strong>{item.project_code ? `[${item.project_code}] ` : ''}{item.project_name}</strong>
+                            {statusText ? ` · ${statusText}` : ''}
+                          </span>
+                          {targetBase && (
+                            <span className="payslip-tooltip-late-jump">Xem dự án ↗</span>
+                          )}
+                        </span>
+                        <span className="payslip-tooltip-late-val">
+                          Chức vụ: <strong>{item.project_role_name || item.project_role}</strong>
+                          {' · '}
+                          Mức hưởng: +{formatCurrency(item.earned_amount)} ({item.tier_pct}% của {formatCurrency(item.monthly_allowance)})
+                        </span>
+                        {item.eff_start && item.eff_end && (
+                          <span className="payslip-tooltip-late-val">
+                            Hiệu lực trong kỳ: {formatDate(item.eff_start)} – {formatDate(item.eff_end)} ({item.active_days}/{item.month_days} ngày)
+                          </span>
+                        )}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="payslip-item-tooltip-row">
+                <span className="payslip-tooltip-row-label">Căn cứ:</span>
+                <span className="payslip-tooltip-row-val">
+                  {projectDetailNote || 'Vai trò thành viên dự án đang hoạt động'}
+                </span>
+              </div>
+              {targetBase && (
+                <div className="payslip-tooltip-late-box">
+                  <button
+                    type="button"
+                    className="payslip-tooltip-late-row payslip-tooltip-late-row-link"
+                    onClick={(e) => handleJumpToProject(e)}
+                    title={`Bấm để mở trang ${targetLabel}`}
+                  >
+                    <span className="payslip-tooltip-late-top">
+                      <span className="payslip-tooltip-late-date">Đi tới trang {targetLabel}</span>
+                      <span className="payslip-tooltip-late-jump">Mở trang ↗</span>
+                    </span>
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
     </div>
   )
 }
