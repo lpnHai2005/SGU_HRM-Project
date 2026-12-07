@@ -6,6 +6,7 @@ import { TablePagination, useClientPagination } from '../components/common/Table
 import { overtimeReconciliationApi, overtimeRequestApi } from '../services/api'
 import type { OvertimeReconciliation, OvertimeRequest } from '../types'
 import { formatDate, formatDateTime, formatTime } from '../utils/formatters'
+import { fetchAllPages } from '../utils/fetchAllPages'
 
 interface Props {
   period: string
@@ -13,18 +14,6 @@ interface Props {
   employeeId?: string | number
   user?: any
   attendanceSessions?: any[]
-}
-
-async function fetchAllPages<T>(fetchPage: (limit: number, offset: number) => Promise<T[]>, pageSize: number) {
-  const rows: T[] = []
-  const maxPages = 25
-  for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
-    const offset = pageIndex * pageSize
-    const page = await fetchPage(pageSize, offset)
-    rows.push(...page)
-    if (page.length < pageSize) return rows
-  }
-  throw new Error('Danh sách vượt giới hạn tải an toàn; hãy thu hẹp bộ lọc.')
 }
 
 export interface VerifiedOvertimeItem {
@@ -215,8 +204,8 @@ export function MonthlyVerifiedOvertimePanel({ period, storeId, employeeId, atte
       }
 
       const [reconciliations, requests] = await Promise.all([
-        fetchAllPages((limit, offset) => overtimeReconciliationApi.list({ ...recParams, limit, offset }), 100),
-        fetchAllPages((limit, offset) => overtimeRequestApi.list({ ...reqFilterParams, limit, offset }), 200),
+        fetchAllPages((limit, offset) => overtimeReconciliationApi.list({ ...recParams, limit, offset }), 100, 25),
+        fetchAllPages((limit, offset) => overtimeRequestApi.list({ ...reqFilterParams, limit, offset }), 200, 25),
       ])
 
       const requestMap = new Map<number, OvertimeRequest>()

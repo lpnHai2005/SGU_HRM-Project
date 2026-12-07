@@ -472,9 +472,14 @@ class ReconciliationPostgresTests(unittest.IsolatedAsyncioTestCase):
         manager = self.user
         hr = {"user_id": 4, "employee_id": 22, "store_id": 1, "roles": ["HR_MANAGER"]}
         path = f"/overtime-reconciliations/{request_id}"
+        await self.conn.execute(text("SET LOCAL TIME ZONE 'Asia/Ho_Chi_Minh'"))
         await self.as_user(hr, "post", path + "/preview")
         self.assertEqual((await self.as_user(hr, "post", path + "/verify",
                                              json={"expected_version": 1})).status_code, 200)
+        await self.conn.execute(text("SET LOCAL TIME ZONE 'UTC'"))
+        current = (await self.as_user(hr, "get", path)).json()
+        self.assertTrue(current["source_current"])
+        self.assertEqual(current["payable_microseconds"], 7_200_000_000)
         await self.conn.execute(text("""UPDATE attendances SET check_out_time='2026-10-25 18:00+07',
             updated_at=clock_timestamp() WHERE attendance_id=:id"""), {"id": attendance_id})
         stale = await self.as_user(hr, "get", path)

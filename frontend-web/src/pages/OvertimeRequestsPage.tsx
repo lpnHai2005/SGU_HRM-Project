@@ -1,12 +1,13 @@
 import { DatePicker } from '../components/common/DatePicker'
 import { confirmAction } from '../components/common/ConfirmDialog'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Icons } from '../components/common/Icons'
 import { StatCard } from '../components/common/StatCard'
 import { EmptyState } from '../components/common/EmptyState'
 import { EmployeeSearchSelect } from '../components/common/EmployeeSearchSelect'
 import { formatDate } from '../utils/formatters'
+import { fetchAllPages } from '../utils/fetchAllPages'
 import type { Employee, Lookups, OvertimeReconciliation, OvertimeRequest, OvertimeRequestStatus } from '../types'
 import { employeeApi, overtimeReconciliationApi, overtimeRequestApi } from '../services/api'
 import { OVERTIME_REQUEST_STATUS_OPTIONS, overtimeStatusClass, overtimeStatusLabel } from '../components/schedule/overtimeDisplay'
@@ -120,16 +121,20 @@ export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequest
   const isPersonalView = personal || !canManageOvertime
 
   const today = todayInVietnam()
-  const initialRange = monthRange(today)
+  const currentMonth = monthRange(today)
   const deepLinkRange =
     deepLinkPeriod && /^\d{4}-(0[1-9]|1[0-2])$/.test(deepLinkPeriod)
       ? monthRange(`${deepLinkPeriod}-01`)
       : null
 
-  const [dateFrom, setDateFrom] = useState(deepLinkRange?.from || initialRange.from)
-  const [dateTo, setDateTo] = useState(deepLinkRange?.to || initialRange.to)
-  const [draftDateFrom, setDraftDateFrom] = useState(deepLinkRange?.from || initialRange.from)
-  const [draftDateTo, setDraftDateTo] = useState(deepLinkRange?.to || initialRange.to)
+  const [dateFrom, setDateFrom] = useState(deepLinkRange?.from ?? '')
+  const [dateTo, setDateTo] = useState(deepLinkRange?.to ?? '')
+  const verifiedPeriodFrom = dateFrom || currentMonth.from
+  const verifiedPeriodTo = dateTo || currentMonth.to
+
+  const [filterOpen, setFilterOpen] = useState(false)
+  const [draftDateFrom, setDraftDateFrom] = useState(deepLinkRange?.from ?? '')
+  const [draftDateTo, setDraftDateTo] = useState(deepLinkRange?.to ?? '')
   const [statusFilter, setStatusFilter] = useState<string>('all')
   const [storeId, setStoreId] = useState<string>('')
   const [draftStoreId, setDraftStoreId] = useState<string>('')
@@ -180,6 +185,7 @@ export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequest
   const [stores, setStores] = useState<Array<{ store_id: number; store_name: string }>>([])
   const [employees, setEmployees] = useState<Employee[]>([])
   const [loading, setLoading] = useState(true)
+  const [refreshVersion, reloadRequests] = useReducer((version: number) => version + 1, 0)
   const [actionLoading, setActionLoading] = useState(false)
   const [selectedRequest, setSelectedRequest] = useState<OvertimeRequest | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
@@ -234,55 +240,48 @@ export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequest
   }, [isPersonalView, isStoreManager, user?.store_id])
 
   // Load Overtime list
-  const loadRequests = useCallback(async () => {
-    setLoading(true)
-    try {
-      const params: any = {
-        // Include the prior local date so an overnight OT interval crossing into the selected period is available for verified-hour allocation.
-        date_from: isPersonalView ? shiftDate(dateFrom, -1) : dateFrom,
-        date_to: dateTo,
-        limit: 200,
-      }
-      if (isPersonalView && user?.employee_id) {
-        params.employee_id = Number(user.employee_id)
-      } else if (isStoreManager && user?.store_id) {
-        params.store_id = Number(user.store_id)
-      } else if (storeId) {
-        params.store_id = Number(storeId)
-      }
-
-      const [list, reconciliationList] = await Promise.all([
-        overtimeRequestApi.list(params),
-        overtimeReconciliationApi.list({
-          date_from: isPersonalView ? shiftDate(dateFrom, -1) : dateFrom,
-          date_to: dateTo,
-          ...(storeId && isReviewer ? { store_id: Number(storeId) } : {}),
-          limit: 100,
-        }).catch(err => {
-          setReconciliationError(err?.message || 'Không tải được dữ liệu đối soát OT')
-          return null
-        }),
-      ])
-      setRequests(list)
-      if (reconciliationList) {
-        setReconciliations(reconciliationList)
-        setReconciliationError('')
-      } else {
-        setReconciliations([])
-      }
-    } catch (err: any) {
-      toast.error(err.message || 'Không thể tải danh sách đăng ký OT')
-      setRequests([])
-      setReconciliations([])
-      setReconciliationError(err.message || 'Không tải được dữ liệu đối soát OT')
-    } finally {
-      setLoading(false)
-    }
-  }, [dateFrom, dateTo, isPersonalView, isReviewer, isStoreManager, storeId, user?.employee_id, user?.store_id])
-
   useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    const employeeId = isPersonalView && user?.employee_id ? Number(user.employee_id) : undefined
+    const requestStoreId = Number((isStoreManager && user?.store_id) || storeId) || undefined
+    const rangeParams = {
+      // Include OT started the night before so verified hours can be allocated to the selected period.
+      date_from: isPersonalView && dateFrom > '0001-01-01' ? shiftDate(dateFrom, -1) : dateFrom || undefined,
+      date_to: dateTo || undefined,
+    }
+
+    setLoading(true)
+    const loadRequests = async () => {
+      try {
+        const [list, reconciliationResult] = await Promise.all([
+          fetchAllPages((limit, offset) => overtimeRequestApi.list({
+            ...rangeParams, employee_id: employeeId, store_id: employeeId ? undefined : requestStoreId, limit, offset,
+          }, signal), 200),
+          fetchAllPages((limit, offset) => overtimeReconciliationApi.list({
+            ...rangeParams, employee_id: employeeId, store_id: isReviewer ? Number(storeId) || undefined : undefined, limit, offset,
+          }, signal), 100).then(
+            rows => ({ rows, error: '' }),
+            err => ({ rows: [], error: err?.message || 'Không tải được dữ liệu đối soát OT' }),
+          ),
+        ])
+        if (signal.aborted) return
+        setRequests(list)
+        setReconciliations(reconciliationResult.rows)
+        setReconciliationError(reconciliationResult.error)
+      } catch (err: any) {
+        if (signal.aborted) return
+        toast.error(err.message || 'Không thể tải danh sách đăng ký OT')
+        setRequests([])
+        setReconciliations([])
+        setReconciliationError(err.message || 'Không tải được dữ liệu đối soát OT')
+      } finally {
+        if (!signal.aborted) setLoading(false)
+      }
+    }
     void loadRequests()
-  }, [loadRequests])
+    return () => controller.abort()
+  }, [dateFrom, dateTo, isPersonalView, isReviewer, isStoreManager, refreshVersion, storeId, user?.employee_id, user?.store_id])
 
   // Open detail modal directly if requestId in URL
   const openDetail = useCallback(async (id: number) => {
@@ -312,26 +311,29 @@ export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequest
   }, [])
 
   useEffect(() => {
-    const closeFilterOnOutsideClick = (event: MouseEvent) => {
+    if (!filterOpen) return
+    const closeFilterOnOutsideClick = (event: PointerEvent) => {
       const disclosure = filterDisclosureRef.current
-      if (disclosure?.open && event.target instanceof Node && !disclosure.contains(event.target)) {
-        disclosure.open = false
-      }
+      if (!disclosure || !(event.target instanceof Element) || disclosure.contains(event.target)) return
+      const calendar = event.target.closest('[role="dialog"]')
+      if (calendar?.id && [...disclosure.querySelectorAll('input[aria-controls]')]
+        .some(input => input.getAttribute('aria-controls') === calendar.id)) return
+      setFilterOpen(false)
     }
-    document.addEventListener('click', closeFilterOnOutsideClick)
-    return () => document.removeEventListener('click', closeFilterOnOutsideClick)
-  }, [])
-
-
+    document.addEventListener('pointerdown', closeFilterOnOutsideClick)
+    return () => document.removeEventListener('pointerdown', closeFilterOnOutsideClick)
+  }, [filterOpen])
 
   const reconciliationByRequest = useMemo(
     () => new Map(reconciliations.map(item => [item.request_id, item])), [reconciliations],
   )
+  const periodRequests = useMemo(() => requests.filter(request =>
+    (!dateFrom || request.work_date >= dateFrom) && (!dateTo || request.work_date <= dateTo),
+  ), [dateFrom, dateTo, requests])
 
   // Filter requests by activeTab and search
   const filteredRequests = useMemo(() => {
-    return requests.filter(req => {
-      if (req.work_date < dateFrom || req.work_date > dateTo) return false
+    return periodRequests.filter(req => {
       if (!isPersonalView && employeeIdFilter && req.employee_id !== employeeIdFilter) return false
       // Tab filter
       if (activeTab === 'pending_confirm' && req.status !== 'PENDING_EMPLOYEE_CONFIRMATION') return false
@@ -343,6 +345,7 @@ export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequest
       if (filterVerifiedOnly) {
         const rec = reconciliationByRequest.get(req.request_id)
         if (!rec || rec.effective_status !== 'VERIFIED') return false
+        if (isPersonalView && (req.work_date < verifiedPeriodFrom || req.work_date > verifiedPeriodTo)) return false
       }
 
       // Status dropdown filter
@@ -361,13 +364,12 @@ export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequest
 
       return true
     })
-  }, [requests, activeTab, filterVerifiedOnly, reconciliationByRequest, dateFrom, dateTo, statusFilter, searchTerm, isPersonalView, employeeIdFilter])
+  }, [periodRequests, activeTab, filterVerifiedOnly, reconciliationByRequest, statusFilter, searchTerm, isPersonalView, verifiedPeriodFrom, verifiedPeriodTo, employeeIdFilter])
 
-  const { pageItems: pagedRequests, paginationProps } = useClientPagination(filteredRequests, `${activeTab}|${filterVerifiedOnly}|${dateFrom}|${dateTo}|${statusFilter}|${searchTerm}|${employeeIdFilter || ''}`)
+  const { pageItems: pagedRequests, paginationProps } = useClientPagination(filteredRequests, `${activeTab}|${filterVerifiedOnly}|${dateFrom}|${dateTo}|${statusFilter}|${searchTerm}|${storeId}|${employeeIdFilter || ''}`)
 
   // Calculate Stat counts
   const statCounts = useMemo(() => {
-    const periodRequests = requests.filter(request => request.work_date >= dateFrom && request.work_date <= dateTo)
     const total = periodRequests.length
     const pendingConfirm = periodRequests.filter(r => r.status === 'PENDING_EMPLOYEE_CONFIRMATION').length
     const pendingHr = periodRequests.filter(r => r.status === 'PENDING_HR').length
@@ -386,13 +388,13 @@ export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequest
     }).length
 
     return { total, pendingConfirm, pendingHr, approved, rejected, verified, pendingReconciliation }
-  }, [dateFrom, dateTo, reconciliations, requests])
+  }, [periodRequests, reconciliationByRequest])
 
   const personalVerifiedHours = useMemo(() => {
-    if (reconciliationError) return null
+    if (!isPersonalView || reconciliationError) return null
     const requestMap = new Map(requests.map(request => [request.request_id, request]))
-    const start = new Date(`${dateFrom}T00:00:00+07:00`).getTime()
-    const end = new Date(`${dateTo}T23:59:59.999+07:00`).getTime()
+    const start = new Date(`${verifiedPeriodFrom}T00:00:00+07:00`).getTime()
+    const end = new Date(`${verifiedPeriodTo}T23:59:59.999+07:00`).getTime()
     let microseconds = 0
     for (const reconciliation of reconciliations) {
       const request = requestMap.get(reconciliation.request_id)
@@ -405,17 +407,16 @@ export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequest
           const right = Math.min(end, new Date(interval.ends_at).getTime())
           if (right > left) microseconds += (right - left) * 1000
         }
-      } else {
+      } else if (request.work_date >= verifiedPeriodFrom && request.work_date <= verifiedPeriodTo) {
         microseconds += reconciliation.payable_microseconds
       }
     }
     return microseconds / 3_600_000_000
-  }, [dateFrom, dateTo, reconciliationError, reconciliations, requests])
+  }, [isPersonalView, reconciliationError, reconciliations, requests, verifiedPeriodFrom, verifiedPeriodTo])
 
 
   const reconciliationRows = useMemo(() => {
-    let rows = requests.filter(request => request.status === 'APPROVED'
-      && request.work_date >= dateFrom && request.work_date <= dateTo
+    let rows = periodRequests.filter(request => request.status === 'APPROVED'
       && (!employeeIdFilter || isPersonalView || request.employee_id === employeeIdFilter)
       && matchesRequestQuery(request, searchTerm))
       .map(request => ({ request, reconciliation: reconciliationByRequest.get(request.request_id) }))
@@ -426,13 +427,12 @@ export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequest
         && ['VERIFIED', 'REJECTED', 'NEEDS_REVIEW'].includes(reconciliation.effective_status))
     }
     return rows
-  }, [dateFrom, dateTo, employeeIdFilter, isPersonalView, reconciliationByRequest, reconFilterVerified, requests, searchTerm, workspaceTab])
+  }, [periodRequests, employeeIdFilter, isPersonalView, reconciliationByRequest, reconFilterVerified, searchTerm, workspaceTab])
 
-  const historicalRequests = useMemo(() => requests.filter(request =>
+  const historicalRequests = useMemo(() => periodRequests.filter(request =>
     ['APPROVED', 'REJECTED', 'EMPLOYEE_DECLINED', 'CANCELLED', 'REVOKED', 'REPLACED'].includes(request.status)
-      && request.work_date >= dateFrom && request.work_date <= dateTo
       && (!employeeIdFilter || isPersonalView || request.employee_id === employeeIdFilter)
-      && matchesRequestQuery(request, searchTerm)), [dateFrom, dateTo, employeeIdFilter, isPersonalView, requests, searchTerm])
+      && matchesRequestQuery(request, searchTerm)), [periodRequests, employeeIdFilter, isPersonalView, searchTerm])
 
   // Estimated hours for create modal
   const estimatedCreateHours = useMemo(() => {
@@ -450,7 +450,7 @@ export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequest
     try {
       await overtimeRequestApi.employeeConfirm(requestId)
       toast.success('Đã xác nhận đề xuất tăng ca thành công!')
-      await loadRequests()
+      reloadRequests()
       if (selectedRequest?.request_id === requestId) void openDetail(requestId)
     } catch (err: any) {
       toast.error(err.message || 'Xác nhận thất bại')
@@ -465,7 +465,7 @@ export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequest
     try {
       await overtimeRequestApi.approve(requestId)
       toast.success('Đã phê duyệt đơn tăng ca (Cấp 2) thành công!')
-      await loadRequests()
+      reloadRequests()
       if (selectedRequest?.request_id === requestId) void openDetail(requestId)
     } catch (err: any) {
       toast.error(err.message || 'Phê duyệt thất bại')
@@ -480,7 +480,7 @@ export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequest
     try {
       await overtimeRequestApi.approveAmendment(requestId)
       toast.success('Đã duyệt bản OT thay thế; đơn gốc được lưu trong lịch sử.')
-      await loadRequests()
+      reloadRequests()
       if (selectedRequest?.request_id === requestId) void openDetail(requestId)
     } catch (err: any) {
       toast.error(err.message || 'Duyệt bản OT thay thế thất bại')
@@ -495,7 +495,7 @@ export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequest
     try {
       await overtimeRequestApi.approveRevocation(requestId)
       toast.success('Đã duyệt thu hồi đơn OT.')
-      await loadRequests()
+      reloadRequests()
       if (selectedRequest?.request_id === requestId) void openDetail(requestId)
     } catch (err: any) {
       toast.error(err.message || 'Duyệt thu hồi đơn OT thất bại')
@@ -533,7 +533,7 @@ export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequest
         toast.success('Đã từ chối đơn tăng ca.')
       }
       setRejectModalOpen(false)
-      await loadRequests()
+      reloadRequests()
       if (selectedRequest?.request_id === rejectTargetId) void openDetail(rejectTargetId)
     } catch (err: any) {
       toast.error(err.message || 'Thao tác thất bại')
@@ -548,7 +548,7 @@ export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequest
     try {
       await overtimeRequestApi.cancel(requestId)
       toast.success('Đã hủy đơn OT thành công.')
-      await loadRequests()
+      reloadRequests()
       if (selectedRequest?.request_id === requestId) void openDetail(requestId)
     } catch (err: any) {
       toast.error(err.message || 'Lỗi khi hủy đơn')
@@ -595,7 +595,7 @@ export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequest
         toast.success('Đã lưu bản nháp đăng ký OT thành công!')
       }
       setCreateModalOpen(false)
-      await loadRequests()
+      reloadRequests()
     } catch (err: any) {
       toast.error(err.message || 'Lỗi khi tạo đăng ký OT')
     } finally {
@@ -619,7 +619,7 @@ export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequest
       })
       toast.success('Đã gửi đề xuất điều chỉnh đơn OT!')
       setAmendModalOpen(false)
-      await loadRequests()
+      reloadRequests()
       void openDetail(selectedRequest.request_id)
     } catch (err: any) {
       toast.error(err.message || 'Không thể điều chỉnh đơn')
@@ -628,26 +628,28 @@ export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequest
     }
   }
 
-  const hasCustomDateRange = dateFrom !== initialRange.from || dateTo !== initialRange.to
-  const activeAdvancedFilterCount = Number(hasCustomDateRange) + Number(Boolean(storeId))
-  const hasActiveFilters = hasCustomDateRange || Boolean(storeId) || Boolean(searchTerm.trim()) || Boolean(employeeIdFilter)
+  const hasDateRange = Boolean(dateFrom && dateTo)
+  const activeAdvancedFilterCount = Number(hasDateRange) + Number(Boolean(storeId))
+  const hasActiveFilters = hasDateRange || Boolean(storeId) || Boolean(searchTerm.trim()) || Boolean(employeeIdFilter)
     || (workspaceTab === 'requests' && (activeTab !== 'all' || filterVerifiedOnly))
     || (workspaceTab === 'reconciliation' && reconFilterVerified)
+  const maxRangeDays = isPersonalView ? 366 : 367
+  const draftRangeDays = (Date.parse(draftDateTo) - Date.parse(draftDateFrom)) / 86_400_000 + 1
+  const draftRangeError = draftRangeDays < 1 ? 'Đến ngày phải bằng hoặc sau Từ ngày.'
+    : draftRangeDays > maxRangeDays ? `Chọn khoảng thời gian tối đa ${maxRangeDays} ngày.` : ''
   const clearAdvancedFilters = () => {
-    setDateFrom(initialRange.from)
-    setDateTo(initialRange.to)
+    setDateFrom('')
+    setDateTo('')
     setStoreId('')
-    setDraftDateFrom(initialRange.from)
-    setDraftDateTo(initialRange.to)
-    setDraftStoreId('')
-    if (filterDisclosureRef.current) filterDisclosureRef.current.open = false
+    setFilterOpen(false)
   }
   const applyAdvancedFilters = () => {
-    if (draftDateFrom && draftDateTo && draftDateFrom > draftDateTo) return
+    if (draftRangeError) return
     setDateFrom(draftDateFrom)
     setDateTo(draftDateTo)
     setStoreId(draftStoreId)
-    if (filterDisclosureRef.current) filterDisclosureRef.current.open = false
+    setFilterOpen(false)
+    filterDisclosureRef.current?.querySelector('summary')?.focus()
   }
   const resetAllFilters = () => {
     clearAdvancedFilters()
@@ -855,42 +857,50 @@ export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequest
             </span>
           </label>
           <div className="overtime-toolbar-actions">
-            <details ref={filterDisclosureRef} className="overtime-filter-disclosure" onKeyDown={event => {
+            <details ref={filterDisclosureRef} open={filterOpen} className="overtime-filter-disclosure" onKeyDown={event => {
               if (event.key === 'Escape') {
-                event.currentTarget.open = false
+                setFilterOpen(false)
                 event.currentTarget.querySelector('summary')?.focus()
               }
             }}>
-              <summary aria-controls="overtime-advanced-filter-panel" onClick={() => {
-                setDraftDateFrom(dateFrom)
-                setDraftDateTo(dateTo)
-                setDraftStoreId(storeId)
+              <summary aria-controls={filterOpen ? 'overtime-advanced-filter-panel' : undefined} onClick={event => {
+                event.preventDefault()
+                if (!filterOpen) {
+                  setDraftDateFrom(dateFrom)
+                  setDraftDateTo(dateTo)
+                  setDraftStoreId(storeId)
+                }
+                setFilterOpen(!filterOpen)
               }}>
                 {Icons.filter}<span>Bộ lọc</span>
-                <span className="overtime-filter-count" aria-label={`${activeAdvancedFilterCount} bộ lọc nâng cao đang áp dụng`}>{activeAdvancedFilterCount}</span>
+                {activeAdvancedFilterCount > 0 && <span className="overtime-filter-count" aria-label={`${activeAdvancedFilterCount} bộ lọc đang áp dụng`}>{activeAdvancedFilterCount}</span>}
               </summary>
-              <div className="overtime-filter-popover" id="overtime-advanced-filter-panel" role="dialog" aria-label="Bộ lọc nâng cao">
+              {filterOpen && <form className="overtime-filter-popover" id="overtime-advanced-filter-panel" role="dialog" aria-labelledby="overtime-filter-title" aria-describedby="overtime-filter-help" onSubmit={event => {
+                event.preventDefault()
+                applyAdvancedFilters()
+              }}>
                 <div className="overtime-filter-popover-heading">
-                  <div><strong>Bộ lọc nâng cao</strong><small>Mặc định theo tháng hiện tại; phạm vi cửa hàng tuân theo quyền tài khoản.</small></div>
+                  <h2 id="overtime-filter-title">Lọc đơn OT</h2>
+                  <p id="overtime-filter-help">Chọn cả hai ngày để lọc. Để trống để xem mọi ngày.</p>
                 </div>
                 <div className={`overtime-filter-fields ${!isPersonalView && isReviewer && stores.length > 0 ? 'has-store-filter' : ''}`}>
-                  <DatePicker editable label="Từ ngày" value={draftDateFrom} max={draftDateTo || undefined} onChange={value => setDraftDateFrom(value)} />
-                  <DatePicker editable label="Đến ngày" value={draftDateTo} min={draftDateFrom || undefined} onChange={value => setDraftDateTo(value)} />
+                  <DatePicker editable label="Từ ngày" value={draftDateFrom} required={Boolean(draftDateTo)} onChange={setDraftDateFrom} />
+                  <DatePicker editable label="Đến ngày" value={draftDateTo} required={Boolean(draftDateFrom)} onChange={setDraftDateTo} error={draftRangeError} />
                   {!isPersonalView && isReviewer && stores.length > 0 && <label className="overtime-store-filter"><span>Cửa hàng</span><select className="form-select" value={draftStoreId} onChange={event => setDraftStoreId(event.target.value)}><option value="">Tất cả cửa hàng</option>{stores.map(store => <option key={store.store_id} value={String(store.store_id)}>{store.store_name}</option>)}</select></label>}
                 </div>
                 <div className="overtime-filter-popover-footer">
-                  <button type="button" className="btn btn-secondary btn-sm" onClick={clearAdvancedFilters} disabled={!hasCustomDateRange && !storeId && draftDateFrom === initialRange.from && draftDateTo === initialRange.to && !draftStoreId}>Xóa bộ lọc</button>
-                  <button type="button" className="btn btn-primary btn-sm" onClick={applyAdvancedFilters} disabled={Boolean(draftDateFrom && draftDateTo && draftDateFrom > draftDateTo)}>Áp dụng</button>
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={clearAdvancedFilters}>Xóa bộ lọc</button>
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={Boolean(draftRangeError)}>Áp dụng</button>
                 </div>
-              </div>
+              </form>}
             </details>
-            <button type="button" className="btn btn-secondary overtime-toolbar-refresh" onClick={() => void loadRequests()} disabled={loading} title="Tải lại danh sách">{Icons.refresh}<span>Làm mới</span></button>
+            <button type="button" className="btn btn-secondary overtime-toolbar-refresh" onClick={reloadRequests} disabled={loading} title="Tải lại danh sách">{Icons.refresh}<span>Làm mới</span></button>
           </div>
         </section>
 
         {hasActiveFilters && <div className="overtime-active-filters" aria-label="Bộ lọc đang áp dụng">
           {searchTerm.trim() && <span className="overtime-filter-chip"><span>Từ khóa: {searchTerm.trim()}</span><button type="button" aria-label="Xóa từ khóa tìm kiếm" onClick={() => setSearchTerm('')}>{Icons.close}</button></span>}
-          {hasCustomDateRange && <span className="overtime-filter-chip"><span>Thời gian: {dateFrom ? displayDate(dateFrom) : '—'} – {dateTo ? displayDate(dateTo) : '—'}</span><button type="button" aria-label="Đặt lại khoảng ngày" onClick={() => { setDateFrom(initialRange.from); setDateTo(initialRange.to) }}>{Icons.close}</button></span>}
+          {hasDateRange && <span className="overtime-filter-chip"><span>Thời gian: {displayDate(dateFrom)} – {displayDate(dateTo)}</span><button type="button" aria-label="Đặt lại khoảng ngày" onClick={() => { setDateFrom(''); setDateTo('') }}>{Icons.close}</button></span>}
           {storeId && <span className="overtime-filter-chip"><span>Cửa hàng: {selectedStoreName}</span><button type="button" aria-label="Xóa bộ lọc cửa hàng" onClick={() => setStoreId('')}>{Icons.close}</button></span>}
           {workspaceTab === 'requests' && activeTab !== 'all' && <span className="overtime-filter-chip"><span>Trạng thái: {statusTabLabels[activeTab]}</span><button type="button" aria-label="Xóa bộ lọc trạng thái" onClick={() => { setActiveTab('all'); setFilterVerifiedOnly(false) }}>{Icons.close}</button></span>}
           {filterVerifiedOnly && <span className="overtime-filter-chip"><span>Lọc: Đã VERIFIED</span><button type="button" aria-label="Xóa bộ lọc đã xác minh" onClick={() => setFilterVerifiedOnly(false)}>{Icons.close}</button></span>}
@@ -1290,7 +1300,7 @@ export function OvertimeRequestsPage({ user, personal = false }: OvertimeRequest
           <div><h2>Đối soát OT</h2><p>Chỉ các đơn đã APPROVED được đưa vào đối soát. VERIFIED là giờ đã HR xác nhận, chưa đồng nghĩa đã thanh toán.</p></div>
           <span className="overtime-workspace-count">{reconciliationRows.length} đơn</span>
         </header>
-        {reconciliationError ? <div className="overtime-workspace-error" role="alert">{reconciliationError} <button className="btn btn-secondary btn-sm" onClick={() => void loadRequests()}>Thử lại</button></div>
+        {reconciliationError ? <div className="overtime-workspace-error" role="alert">{reconciliationError} <button className="btn btn-secondary btn-sm" onClick={reloadRequests}>Thử lại</button></div>
           : loading ? <div className="overtime-workspace-empty" role="status">Đang tải dữ liệu đối soát…</div>
             : reconciliationRows.length === 0 ? <div className="overtime-workspace-empty">Không có đơn OT đã duyệt trong kỳ lọc.<button type="button" className="btn btn-secondary btn-sm" onClick={resetAllFilters}>Đặt lại bộ lọc</button></div>
               : <div className="table-container overtime-workspace-table-wrap"><table className="data-table overtime-workspace-table">

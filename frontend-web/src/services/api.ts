@@ -491,8 +491,8 @@ export const workScheduleApi = {
 import type { OvertimeReconciliation, OvertimeReconciliationCase, OvertimeRequest } from '../types';
 
 export const overtimeReconciliationApi = {
-  list: (params: { status?: string; date_from?: string; date_to?: string; store_id?: number; employee_id?: number; limit?: number; offset?: number } = {}): Promise<OvertimeReconciliation[]> =>
-    api.get('/overtime-reconciliations', params),
+  list: (params: { status?: string; date_from?: string; date_to?: string; store_id?: number; employee_id?: number; limit?: number; offset?: number } = {}, signal?: AbortSignal): Promise<OvertimeReconciliation[]> =>
+    api.request('/overtime-reconciliations', { params, signal }),
   detail: (requestId: number): Promise<OvertimeReconciliation> =>
     api.get(`/overtime-reconciliations/${requestId}`),
   preview: (requestId: number): Promise<OvertimeReconciliation> =>
@@ -524,8 +524,8 @@ export const overtimeRequestApi = {
   count: (): Promise<{ count: number }> =>
     api.get<{ count: number }>('/overtime-requests/count'),
 
-  list: (params: { date_from: string; date_to: string; store_id?: number; employee_id?: number; status?: string; q?: string; limit?: number; offset?: number }): Promise<OvertimeRequest[]> =>
-    api.get<OvertimeRequest[]>('/overtime-requests', params),
+  list: (params: { date_from?: string; date_to?: string; store_id?: number; employee_id?: number; status?: string; q?: string; limit?: number; offset?: number }, signal?: AbortSignal): Promise<OvertimeRequest[]> =>
+    api.request('/overtime-requests', { params, signal }),
 
   detail: (requestId: number): Promise<OvertimeRequest> =>
     api.get<OvertimeRequest>(`/overtime-requests/${requestId}`),
