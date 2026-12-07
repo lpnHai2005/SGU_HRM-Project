@@ -174,14 +174,6 @@ def addresses_for(employee_id):
     return permanent, current
 
 
-def shift_times(shift_id, day):
-    # TZ-DOC-01: khối văn phòng làm Thứ 7 buổi sáng 08:00-12:00.
-    shift = SHIFTS[shift_id]
-    if shift_id == 4 and day.weekday() == 5:
-        return time(8), time(12), 4.0, 0
-    return shift[:4]
-
-
 def vn(day, at):
     return datetime.combine(day, at, VN)
 
@@ -524,7 +516,7 @@ def seed_schedules(cur, people, hr_user):
                           "1,2,3,4,5,6", end))
         for day in worker_days(p):
             assigned_store = assignment_on(p, day)[0] or 1
-            start_t, end_t, _, _ = shift_times(p["shift"], day)
+            start_t, end_t, _, _, _ = SHIFTS[p["shift"]]
             sch = dict(schedule_id=next_id, shift_id=p["shift"], store_id=assigned_store,
                        starts_at=vn(day, start_t).isoformat(), ends_at=vn(day, end_t).isoformat(), candidate_count=1)
             schedules[(p["id"], day)] = sch
@@ -611,17 +603,17 @@ def seed_leaves(cur, rng, people, by_role, schedules):
     return leave_days, len(rows)
 
 
-def context(sch, shift_id, day):
-    start, end, hours, pause = shift_times(shift_id, day)
+def context(sch, shift_id):
+    start, end, hours, pause, name = SHIFTS[shift_id]
     return dict(version=1, schedule_status="MATCHED", planned=sch,
-                actual=dict(shift_id=shift_id, shift_name=SHIFTS[shift_id][4], start_time=start.isoformat(),
+                actual=dict(shift_id=shift_id, shift_name=name, start_time=start.isoformat(),
                             end_time=end.isoformat(), work_hours=hours, break_minutes=pause))
 
 
 def attendance_row(aid, p, day, sch, rng, leave):
     store, shift = sch["store_id"], sch["shift_id"]
-    start_t, end_t, _, _ = shift_times(shift, day)
-    ctx = context(sch, shift, day)
+    start_t, end_t, _, _, _ = SHIFTS[shift]
+    ctx = context(sch, shift)
     base = dict(id=aid, emp=p["id"], store=store, shift=shift, day=day, cin=None, cout=None, late=0, early=0, ot=0.0,
                 hours=0.0, status="NORMAL", notes=None, ctx=ctx)
     if leave:
@@ -706,13 +698,13 @@ def seed_overtime(cur, rng, people, by_role, schedules, att_rows, att_index, nex
     def extra_day(p, day):
         """Trực Chủ nhật / ngày lễ: thêm lịch + chấm công rồi tăng ca sau ca."""
         nonlocal next_sched, next_att
-        start_t, end_t, hours, _ = shift_times(1, day)
+        start_t, end_t, hours, _, _ = SHIFTS[1]
         sch = dict(schedule_id=next_sched, shift_id=1, store_id=p["store"], starts_at=vn(day, start_t).isoformat(),
                    ends_at=vn(day, end_t).isoformat(), candidate_count=1)
         extra_sched.append((next_sched, p["id"], p["store"], 1, day, "Trực theo kế hoạch cao điểm", vn(day, start_t), vn(day, end_t)))
         next_sched += 1
         row = dict(id=next_att, emp=p["id"], store=p["store"], shift=1, day=day, cin=vn(day, time(7, 55)),
-                   cout=vn(day, end_t), late=0, early=0, ot=0.0, hours=hours, status="NORMAL", notes=None, ctx=context(sch, 1, day))
+                   cout=vn(day, end_t), late=0, early=0, ot=0.0, hours=hours, status="NORMAL", notes=None, ctx=context(sch, 1))
         next_att += 1
         att_rows.append(row)
         taken.add((p["id"], day))
@@ -1032,6 +1024,18 @@ def self_check(cur, people):
         "Đủ bảng công từng tháng": (
             "SELECT array_agg(DISTINCT to_char(work_date,'YYYY-MM') ORDER BY to_char(work_date,'YYYY-MM'))=%s FROM attendances",
             (attendance_periods,)),
+        "Lịch phân ca và phiên chấm công khớp giờ trong danh mục ca": (
+            """SELECT NOT EXISTS (
+                SELECT 1 FROM work_schedules s JOIN work_shifts sh USING (shift_id)
+                WHERE (s.starts_at::time, s.ends_at::time) IS DISTINCT FROM (sh.start_time, sh.end_time)
+            ) AND NOT EXISTS (
+                SELECT 1 FROM attendances a JOIN work_shifts sh USING (shift_id)
+                WHERE ((a.attendance_context->'actual'->>'start_time')::time,
+                       (a.attendance_context->'actual'->>'end_time')::time,
+                       (a.attendance_context->'actual'->>'work_hours')::numeric,
+                       (a.attendance_context->'actual'->>'break_minutes')::integer)
+                    IS DISTINCT FROM (sh.start_time, sh.end_time, sh.work_hours, COALESCE(sh.break_minutes, 0))
+            )""",),
         "Đủ công cho ca đã hoàn tất, công đúng chi nhánh và lịch ca": (
             """SELECT NOT EXISTS (
                 SELECT 1 FROM work_schedules s LEFT JOIN attendances a USING (employee_id,work_date)

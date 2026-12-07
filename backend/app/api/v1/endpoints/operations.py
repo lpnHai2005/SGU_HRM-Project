@@ -941,6 +941,11 @@ async def monthly_attendance(period:str=Query(...,pattern=r'^\d{4}-(0[1-9]|1[0-2
             window = _shift_window(s)
             if window:
                 s['calendar_shift_end'] = window[1]
+        if detail:
+            shift_start, shift_end, shift_hours, shift_break = _effective_shift_values(s)
+            if shift_start is not None and shift_end is not None:
+                s.update(scheduled_start=shift_start, scheduled_end=shift_end,
+                         scheduled_hours=shift_hours, break_minutes=shift_break)
         attendance_id = int(s["attendance_id"])
         s["verified_ot_hours"] = round(ot_session_hours.get(attendance_id, 0.0), 2)
         s["has_verified_ot"] = s["verified_ot_hours"] > 0
