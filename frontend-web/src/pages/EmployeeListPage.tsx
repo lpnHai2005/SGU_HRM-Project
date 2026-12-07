@@ -67,6 +67,9 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
 
   const [profileId, setProfileId] = useState<number | null>(null)
   const [profileSection, setProfileSection] = useState<'profile' | 'contracts' | 'history'>('profile')
+  const deepLinkEmployeeId = Number(searchParams.get('employee_id'))
+  const urlEmployeeId = Number.isSafeInteger(deepLinkEmployeeId) && deepLinkEmployeeId > 0 ? deepLinkEmployeeId : null
+  const handledEmpDeepLinkRef = useRef<number | null>(null)
   const profileEmployee = employees.find(emp => emp.employee_id === profileId)
   const profileHeadingRef = useRef<HTMLHeadingElement>(null)
   const profileContentRef = useRef<HTMLDivElement>(null)
@@ -88,6 +91,18 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
   useEffect(() => {
     profileContentRef.current?.scrollTo({ top: 0 })
   }, [profileId, profileSection])
+
+  // Tự mở Subform hồ sơ nhân viên khi nhảy deep-link từ trang Báo cáo (?employee_id=...)
+  useEffect(() => {
+    if (!urlEmployeeId || isLoading || employees.length === 0) return
+    if (handledEmpDeepLinkRef.current === urlEmployeeId) return
+    const target = employees.find(emp => emp.employee_id === urlEmployeeId)
+    if (target) {
+      handledEmpDeepLinkRef.current = urlEmployeeId
+      setProfileSection('profile')
+      setProfileId(target.employee_id)
+    }
+  }, [urlEmployeeId, isLoading, employees])
 
   // Confirmation modal
   const [confirmAction, setConfirmAction] = useState<ConfirmAction>(null)

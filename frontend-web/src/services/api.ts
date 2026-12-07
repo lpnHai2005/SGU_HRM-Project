@@ -1078,20 +1078,20 @@ export const reportApi = {
   getDashboardStats: async (period?: string, storeId?: number): Promise<any> => {
     const params: Record<string, any> = {};
     if (period) params.period = period;
-    if (storeId) params.store_id = storeId;
+    if (storeId !== undefined) params.store_id = storeId;
     return api.getShared('/reports/dashboard-stats', Object.keys(params).length ? params : undefined);
   },
 
   getMonthlyStatus: async (period?: string, storeId?: number): Promise<any> => {
     const params: Record<string, any> = {};
     if (period) params.period = period;
-    if (storeId) params.store_id = storeId;
+    if (storeId !== undefined) params.store_id = storeId;
     return api.getShared('/reports/monthly-status', Object.keys(params).length ? params : undefined);
   },
 
   getDemographics: async (storeId?: number, includeResigned: boolean = false): Promise<any> => {
     const params: Record<string, any> = {};
-    if (storeId) params.store_id = storeId;
+    if (storeId !== undefined) params.store_id = storeId;
     if (includeResigned) params.include_resigned = true;
     return api.getShared('/reports/demographics', Object.keys(params).length ? params : undefined);
   },
@@ -1107,21 +1107,21 @@ export const reportApi = {
   getAttendanceSummary: async (period?: string, storeId?: number): Promise<any> => {
     const params: Record<string, any> = {};
     if (period) params.period = period;
-    if (storeId) params.store_id = storeId;
+    if (storeId !== undefined) params.store_id = storeId;
     return api.getShared('/reports/attendance-summary', Object.keys(params).length ? params : undefined);
   },
 
   getLeaveSummary: async (period?: string, storeId?: number): Promise<any> => {
     const params: Record<string, any> = {};
     if (period) params.period = period;
-    if (storeId) params.store_id = storeId;
+    if (storeId !== undefined) params.store_id = storeId;
     return api.getShared('/reports/leave-summary', Object.keys(params).length ? params : undefined);
   },
 
   getPayrollFund: async (period?: string, storeId?: number, budgetCap?: number): Promise<any> => {
     const params: Record<string, any> = {};
     if (period) params.period = period;
-    if (storeId) params.store_id = storeId;
+    if (storeId !== undefined) params.store_id = storeId;
     if (budgetCap) params.budget_cap = budgetCap;
     return api.getShared('/reports/payroll-fund', Object.keys(params).length ? params : undefined);
   },
@@ -1133,13 +1133,13 @@ export const reportApi = {
   exportOverviewExcel: async (period?: string, storeId?: number): Promise<Blob> => {
     const params: Record<string, any> = {};
     if (period) params.period = period;
-    if (storeId) params.store_id = storeId;
+    if (storeId !== undefined) params.store_id = storeId;
     return api.getBlob('/reports/export/overview/excel', params);
   },
 
   exportDemographicsExcel: async (storeId?: number): Promise<Blob> => {
     const params: Record<string, any> = {};
-    if (storeId) params.store_id = storeId;
+    if (storeId !== undefined) params.store_id = storeId;
     return api.getBlob('/reports/export/demographics/excel', params);
   },
 
@@ -1161,7 +1161,7 @@ export const reportApi = {
 
   getQuarterlyPayrollMatrix: async (year: number = 2026, storeId?: number): Promise<any> => {
     const params: Record<string, any> = { year };
-    if (storeId) params.store_id = storeId;
+    if (storeId !== undefined) params.store_id = storeId;
     return api.getShared('/reports/matrix/quarterly-payroll', params);
   },
 
@@ -1171,7 +1171,7 @@ export const reportApi = {
 
   getPayrollMatrixByEmployee: async (year: number = 2026, storeId?: number): Promise<any> => {
     const params: Record<string, any> = { year };
-    if (storeId) params.store_id = storeId;
+    if (storeId !== undefined) params.store_id = storeId;
     return api.getShared('/reports/matrix/by-employee', params);
   },
 };

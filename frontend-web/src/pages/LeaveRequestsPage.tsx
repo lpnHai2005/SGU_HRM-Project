@@ -159,6 +159,8 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
   const deepLinkSearch = searchParams.get('search')
   const deepLinkLeaveKind = searchParams.get('leave_kind')
   const deepLinkTab = searchParams.get('tab')
+  const deepLinkRequestId = searchParams.get('request_id')
+  const handledLeaveDeepLinkRef = useRef<string | null>(null)
 
   const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([])
   const [leaveBalance, setLeaveBalance] = useState<LeaveBalance | null>(null)
@@ -219,13 +221,14 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
     setLeaveKindFilter('all')
     setEmployeeIdFilter(null)
     setSearchTerm('')
-    if (deepLinkPeriod || deepLinkEmployeeId || deepLinkSearch || deepLinkLeaveKind || deepLinkTab) {
+    if (deepLinkPeriod || deepLinkEmployeeId || deepLinkSearch || deepLinkLeaveKind || deepLinkTab || deepLinkRequestId) {
       const next = new URLSearchParams(searchParams)
       next.delete('period')
       next.delete('employee_id')
       next.delete('search')
       next.delete('leave_kind')
       next.delete('tab')
+      next.delete('request_id')
       setSearchParams(next, { replace: true })
     }
   }
@@ -698,6 +701,17 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
       }
     }
   }, [])
+
+  // Tự mở chi tiết đơn nghỉ phép khi nhảy deep-link từ trang Báo cáo (?request_id=...)
+  useEffect(() => {
+    if (!deepLinkRequestId || leaveRequests.length === 0) return
+    if (handledLeaveDeepLinkRef.current === deepLinkRequestId) return
+    const target = leaveRequests.find((lv) => String(lv.request_id) === deepLinkRequestId)
+    if (target) {
+      handledLeaveDeepLinkRef.current = deepLinkRequestId
+      void handleOpenDetailModal(target)
+    }
+  }, [deepLinkRequestId, leaveRequests, handleOpenDetailModal])
 
   // Helper to determine if a record is specifically a resignation / thôi việc (nghỉ việc luôn / chấm dứt HĐLĐ)
   const isResignationRecord = (req: LeaveRequest) => {

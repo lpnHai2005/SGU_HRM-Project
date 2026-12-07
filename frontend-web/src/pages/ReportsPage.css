@@ -12,6 +12,19 @@
   --reports-warning-text: color-mix(in srgb, var(--status-warning) 65%, var(--text-primary));
   --reports-error-text: color-mix(in srgb, var(--status-error) 65%, var(--text-primary));
   --reports-info-text: color-mix(in srgb, var(--status-info) 65%, var(--text-primary));
+  --chart-1: #2f6690;
+  --chart-2: #2a8c76;
+  --chart-3: #6b5ca5;
+  --chart-4: #c07a3e;
+  --chart-5: #a64d79;
+}
+
+[data-theme="dark"] .reports-page-wrapper {
+  --chart-1: #60a5fa;
+  --chart-2: #34d399;
+  --chart-3: #a78bfa;
+  --chart-4: #fbbf24;
+  --chart-5: #f472b6;
 }
 
 .reports-summary-panel {
@@ -19,55 +32,65 @@
 }
 
 .reports-summary-tile {
-  padding: 12px 14px;
+  padding: 13px 15px;
   border-radius: var(--radius-md);
-  background-color: var(--reports-tile-bg, var(--surface-subtle));
-  border: 1px solid var(--reports-tile-border, var(--border-default));
+  background-color: var(--surface-card);
+  border: 1px solid var(--border-default);
   cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.reports-summary-tile:hover {
+  border-color: var(--border-strong);
+  background-color: var(--surface-subtle);
 }
 
 .reports-summary-tile[data-tone="success"] {
-  --reports-tile-bg: var(--status-success-bg);
-  --reports-tile-border: var(--status-success-border);
-  --reports-tile-text: var(--reports-success-text);
+  --reports-tile-dot: #10b981;
 }
 
 .reports-summary-tile[data-tone="warning"] {
-  --reports-tile-bg: var(--status-warning-bg);
-  --reports-tile-border: var(--status-warning-border);
-  --reports-tile-text: var(--reports-warning-text);
+  --reports-tile-dot: #f59e0b;
 }
 
 .reports-summary-tile[data-tone="error"] {
-  --reports-tile-bg: var(--status-error-bg);
-  --reports-tile-border: var(--status-error-border);
-  --reports-tile-text: var(--reports-error-text);
+  --reports-tile-dot: #ef4444;
 }
 
 .reports-summary-tile[data-tone="info"] {
-  --reports-tile-bg: var(--status-info-bg);
-  --reports-tile-border: var(--status-info-border);
-  --reports-tile-text: var(--reports-info-text);
+  --reports-tile-dot: #71717a;
 }
 
 .reports-summary-label {
   font-size: var(--text-xs);
   font-weight: 600;
-  color: var(--reports-tile-text);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.reports-summary-label::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: var(--reports-tile-dot, var(--text-primary));
+  flex-shrink: 0;
 }
 
 .reports-summary-badge {
   font-size: var(--text-2xs);
-  color: var(--reports-tile-text);
-  background-color: var(--reports-tile-bg);
-  border: 1px solid var(--reports-tile-border);
+  color: var(--text-secondary);
+  background-color: var(--surface-subtle);
+  border: 1px solid var(--border-default);
 }
 
 .reports-summary-count {
   font-size: var(--text-xl);
   font-weight: 700;
-  margin-top: 4px;
-  color: var(--reports-tile-text);
+  margin-top: 6px;
+  color: var(--text-primary);
 }
 
 .reports-filter-bar {
@@ -98,14 +121,14 @@
 /* Tabs Bar */
 .reports-tab-nav {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px;
   border-bottom: 1px solid var(--border-default);
   padding-bottom: 2px;
-  overflow-x: auto;
 }
 
 .reports-tab-btn {
-  padding: 10px 18px;
+  padding: 9px 14px;
   font-size: 13.5px;
   font-weight: 500;
   color: var(--text-secondary);
@@ -117,7 +140,7 @@
   white-space: nowrap;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
 }
 
 .reports-tab-btn:hover {
@@ -513,6 +536,28 @@
   background-color: var(--bg-subtle, rgba(0, 0, 0, 0.015));
 }
 
+.reports-subform-row-linkable {
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+
+.reports-subform-row-linkable:hover {
+  background-color: var(--surface-subtle) !important;
+}
+
+.reports-subform-link-icon {
+  color: var(--text-tertiary);
+  opacity: 0.45;
+  flex-shrink: 0;
+  transition: opacity 0.14s ease, color 0.14s ease, transform 0.14s ease;
+}
+
+.reports-subform-row-linkable:hover .reports-subform-link-icon {
+  color: var(--text-primary);
+  opacity: 1;
+  transform: translate(1px, -1px);
+}
+
 .reports-subform-footer {
   padding: 12px 18px;
   border-top: 1px solid var(--border-subtle);
@@ -648,4 +693,718 @@
   margin-left: 4px;
   opacity: 0.5;
 }
+
+/* ==============================================================================
+ * THIẾT KẾ CHUẨN BÁO CÁO THEO KỲ (PIVOT HEADER 2 TẦNG + TOP 5 BAR CHART)
+ * ============================================================================== */
+
+.period-report-card {
+  background-color: var(--surface-card);
+  border: 1px solid var(--border-default);
+  border-radius: 12px;
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+}
+
+.period-report-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.period-report-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.period-report-subtitle {
+  margin: 4px 0 0 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.period-metric-switch {
+  display: inline-flex;
+  background-color: var(--bg-subtle, #f1f5f9);
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  padding: 3px;
+  gap: 2px;
+}
+
+.period-metric-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.period-metric-btn.active {
+  background-color: var(--action-primary);
+  color: var(--action-primary-text);
+}
+
+/* Thanh 4 bộ lọc trên 1 hàng chuẩn mẫu */
+.period-filter-box {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  padding: 14px 16px;
+  background-color: var(--bg-subtle, #f8fafc);
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+}
+
+@media (max-width: 900px) {
+  .period-filter-box {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .period-filter-box {
+    grid-template-columns: 1fr;
+  }
+}
+
+.period-filter-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.period-filter-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.period-filter-select {
+  height: 36px;
+  padding: 0 30px 0 12px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+  background-color: var(--surface-card);
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  outline: none;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23475569' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.period-filter-select:hover:not(:disabled) {
+  border-color: var(--action-primary);
+}
+
+.period-filter-select:focus {
+  border-color: var(--action-primary);
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
+.period-filter-select:disabled {
+  opacity: 0.7;
+  cursor: not-allowed;
+}
+
+/* Split 2 cột: Bảng Pivot (trái) + Biểu đồ Top 5 (phải) */
+.period-split-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.period-split-grid.is-stacked {
+  grid-template-columns: 1fr;
+}
+
+@media (max-width: 1120px) {
+  .period-split-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.period-table-panel {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.period-table-scroll {
+  overflow-x: auto;
+  border-radius: 8px;
+  border: 1px solid var(--border-default);
+}
+
+/* Bảng Pivot header 2 tầng đơn sắc chuẩn Vero (Trắng - Đen - Xám trung tính) */
+.period-pivot-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.period-pivot-table thead .period-th-top th {
+  background-color: #18181b;
+  color: #ffffff;
+  font-weight: 700;
+  padding: 9px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.period-pivot-table thead .period-th-entity {
+  text-align: left;
+  vertical-align: middle;
+  min-width: 170px;
+  border-right: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.period-pivot-table thead .period-th-year {
+  text-align: center;
+  letter-spacing: 0.01em;
+}
+
+.period-pivot-table thead .period-th-sub th {
+  background-color: #27272a;
+  color: #f4f4f5;
+  font-weight: 600;
+  padding: 8px 10px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+[data-theme="dark"] .period-pivot-table thead .period-th-top th {
+  background-color: #27272a;
+  color: #fafafa;
+}
+
+[data-theme="dark"] .period-pivot-table thead .period-th-sub th {
+  background-color: #3f3f46;
+  color: #f4f4f5;
+}
+
+.period-pivot-table tbody tr {
+  background-color: var(--surface-card);
+  transition: background-color 0.12s ease;
+}
+
+.period-pivot-table tbody tr:nth-child(even) {
+  background-color: rgba(9, 9, 11, 0.025);
+}
+
+[data-theme="dark"] .period-pivot-table tbody tr:nth-child(even) {
+  background-color: rgba(255, 255, 255, 0.03);
+}
+
+.period-pivot-table tbody tr:hover {
+  background-color: var(--surface-subtle);
+}
+
+.period-pivot-table td {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  vertical-align: middle;
+}
+
+.period-td-entity {
+  text-align: left;
+  cursor: pointer;
+}
+
+.period-entity-name {
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.3;
+}
+
+.period-entity-sub {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  margin-top: 2px;
+}
+
+.period-td-num {
+  text-align: right;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.period-td-clickable {
+  cursor: pointer;
+}
+
+.period-td-clickable:hover {
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.period-td-total {
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.period-row-header td {
+  font-weight: 700;
+  background-color: var(--surface-subtle) !important;
+  color: var(--text-primary);
+}
+
+.period-row-sub .period-entity-name {
+  font-weight: 400;
+  color: var(--text-secondary);
+  padding-left: 14px;
+}
+
+.period-row-highlight td {
+  background-color: var(--surface-subtle) !important;
+  font-weight: 700;
+  color: var(--text-primary);
+  border-top: 1px solid var(--border-strong);
+  border-bottom: 2px solid var(--border-strong);
+}
+
+.period-tfoot-row td {
+  background-color: var(--surface-subtle);
+  font-weight: 700;
+  color: var(--text-primary);
+  padding: 10px 10px;
+  border-top: 1.5px solid var(--border-strong);
+  border-bottom: none;
+  white-space: nowrap;
+}
+
+.period-table-footer-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.period-table-footnote {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+
+.period-expand-btn {
+  padding: 7px 14px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  background-color: var(--surface-card);
+  border: 1px solid var(--border-default);
+  border-radius: 7px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.period-expand-btn:hover {
+  border-color: var(--action-primary);
+  color: var(--text-primary);
+  background-color: var(--surface-subtle);
+}
+
+/* Cột phải: Biểu đồ Top 5 theo kỳ */
+.period-chart-panel {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 4px 0 8px;
+}
+
+.period-chart-header {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.period-chart-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.period-chart-subtitle {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+
+.period-chart-canvas {
+  width: 100%;
+  height: 310px;
+}
+
+.period-chart-tooltip {
+  background-color: var(--surface-card);
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  padding: 10px 12px;
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.12);
+  font-size: 12px;
+  min-width: 220px;
+}
+
+.period-chart-tooltip-title {
+  font-weight: 700;
+  color: var(--text-primary);
+  margin-bottom: 6px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.period-chart-tooltip-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 2.5px 0;
+}
+
+.period-chart-tooltip-name {
+  flex: 1;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 170px;
+}
+
+.period-chart-tooltip-val {
+  font-weight: 700;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Chú thích tách theo 4 quý giống hệt mẫu */
+.period-legend-grid {
+  display: grid;
+  gap: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle, #e2e8f0);
+}
+
+@media (max-width: 640px) {
+  .period-legend-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+}
+
+.period-legend-col {
+  min-width: 0;
+}
+
+.period-legend-col-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin-bottom: 6px;
+}
+
+.period-legend-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.period-legend-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.period-legend-item:hover {
+  color: var(--text-primary);
+}
+
+.period-legend-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.period-legend-text {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  word-break: break-word;
+}
+
+.period-legend-empty {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  font-style: italic;
+}
+
+.period-legend-inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.period-legend-inline-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+/* ==============================================================================
+ * BẢNG ĐỒNG BỘ PHONG CÁCH ĐƠN SẮC VERO CHO TAB 1, 2, 3 (.reports-pro-table)
+ * ============================================================================== */
+
+.reports-pro-table-wrap {
+  overflow-x: auto;
+  border-radius: 8px;
+  border: 1px solid var(--border-default);
+}
+
+.reports-pro-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.reports-pro-table thead th {
+  background-color: #18181b;
+  color: #ffffff;
+  font-weight: 600;
+  padding: 10px 12px;
+  white-space: nowrap;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+[data-theme="dark"] .reports-pro-table thead th {
+  background-color: #27272a;
+  color: #fafafa;
+}
+
+.reports-pro-table tbody tr {
+  background-color: var(--surface-card);
+  transition: background-color 0.12s ease;
+}
+
+.reports-pro-table tbody tr:nth-child(even) {
+  background-color: rgba(9, 9, 11, 0.025);
+}
+
+[data-theme="dark"] .reports-pro-table tbody tr:nth-child(even) {
+  background-color: rgba(255, 255, 255, 0.03);
+}
+
+.reports-pro-table tbody tr:hover {
+  background-color: var(--surface-subtle);
+}
+
+.reports-pro-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  vertical-align: middle;
+}
+
+.reports-pro-table tfoot td {
+  background-color: var(--surface-subtle);
+  color: var(--text-primary);
+  font-weight: 700;
+  padding: 11px 12px;
+  border-top: 1.5px solid var(--border-strong);
+  white-space: nowrap;
+}
+
+/* Donut + Custom Legend sạch, không chồng/cắt chữ */
+.reports-donut-split {
+  display: grid;
+  grid-template-columns: minmax(170px, 0.95fr) minmax(0, 1.15fr);
+  gap: 12px;
+  align-items: center;
+  height: 100%;
+}
+
+@media (max-width: 640px) {
+  .reports-donut-split {
+    grid-template-columns: 1fr;
+  }
+}
+
+.reports-donut-legend {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 255px;
+  overflow-y: auto;
+}
+
+.reports-donut-legend-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.reports-donut-legend-item:hover {
+  background-color: var(--bg-subtle, #f1f5f9);
+}
+
+.reports-donut-legend-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.reports-donut-legend-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.reports-donut-legend-name {
+  color: var(--text-primary);
+  font-weight: 500;
+  line-height: 1.3;
+  word-break: break-word;
+}
+
+.reports-donut-legend-val {
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+
+.reports-donut-legend-pct {
+  color: var(--text-tertiary);
+  font-weight: 500;
+  margin-left: 4px;
+}
+
+/* Inline banner khi kỳ lương chưa có dữ liệu */
+.reports-empty-period-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: 8px;
+  background-color: var(--surface-subtle);
+  border: 1px solid var(--border-default);
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+/* ==============================================================================
+ * SLIDE-OVER DRAWER CHI TIẾT (KHÔNG BÓP MÉO BẢNG CHÍNH HAY THANH TAB)
+ * ============================================================================== */
+
+.reports-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  background-color: rgba(15, 23, 42, 0.42);
+  z-index: 1050;
+  display: flex;
+  justify-content: flex-end;
+  animation: reportsFadeIn 0.18s ease forwards;
+}
+
+.reports-drawer-backdrop.is-closing {
+  animation: reportsFadeOut 0.18s ease forwards;
+}
+
+.reports-drawer-panel {
+  width: min(760px, 94vw);
+  height: 100vh;
+  background-color: var(--surface-card);
+  box-shadow: -12px 0 36px rgba(15, 23, 42, 0.22);
+  display: flex;
+  flex-direction: column;
+  animation: reportsDrawerIn 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.reports-drawer-panel.is-closing {
+  animation: reportsDrawerOut 0.2s ease forwards;
+}
+
+.reports-drawer-panel .reports-subform-card {
+  height: 100%;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.reports-drawer-panel .reports-subform-table-wrap {
+  flex: 1;
+  max-height: none;
+}
+
+.reports-drawer-panel .reports-subform-table td {
+  white-space: nowrap;
+}
+
+@keyframes reportsFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes reportsFadeOut {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes reportsDrawerIn {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}
+
+@keyframes reportsDrawerOut {
+  from { transform: translateX(0); }
+  to { transform: translateX(100%); }
+}
+
 

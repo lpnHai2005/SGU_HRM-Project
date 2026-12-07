@@ -110,10 +110,14 @@ async def _dashboard_stats(period, store_id, current_user, db, *, branch_only=Fa
 
     emp_store_filter = ""
     sales_store_filter = ""
-    if filter_store_id:
-        params["store_id"] = filter_store_id
-        emp_store_filter = " AND e.store_id = :store_id"
-        sales_store_filter = " AND store_id = :store_id"
+    if filter_store_id is not None:
+        if filter_store_id == 0:
+            emp_store_filter = " AND e.store_id IS NULL"
+            sales_store_filter = " AND store_id IS NULL"
+        else:
+            params["store_id"] = filter_store_id
+            emp_store_filter = " AND e.store_id = :store_id"
+            sales_store_filter = " AND store_id = :store_id"
 
     # Tính toán mốc thời gian của kỳ period (YYYY-MM) để chốt quân số lịch sử chính xác
     try:
@@ -255,9 +259,12 @@ async def get_monthly_status_report(
 
     emp_store_filter = ""
     params = {"p_start": period_start, "p_end": period_end}
-    if filter_store_id:
-        params["store_id"] = filter_store_id
-        emp_store_filter = " AND e.store_id = :store_id"
+    if filter_store_id is not None:
+        if filter_store_id == 0:
+            emp_store_filter = " AND e.store_id IS NULL"
+        else:
+            params["store_id"] = filter_store_id
+            emp_store_filter = " AND e.store_id = :store_id"
 
     # 1. Map đơn nghỉ phép được duyệt trong kỳ (hỗ trợ nhiều đơn trong cùng kỳ cho 1 nhân viên)
     leave_sql = f"""
@@ -539,9 +546,12 @@ async def get_demographics_report(
     where_conditions = []
     params = {}
 
-    if filter_store_id:
-        where_conditions.append("e.store_id = :sid")
-        params["sid"] = filter_store_id
+    if filter_store_id is not None:
+        if filter_store_id == 0:
+            where_conditions.append("e.store_id IS NULL")
+        else:
+            where_conditions.append("e.store_id = :sid")
+            params["sid"] = filter_store_id
 
     if not is_include_resigned:
         where_conditions.append("e.employment_status IN ('ACTIVE', 'PROBATION', 'ON_LEAVE')")
@@ -737,9 +747,12 @@ async def get_payroll_fund_summary(
 
     scope_params = {"period": period_str}
     scope_sql = ""
-    if store_id and isinstance(store_id, int):
-        scope_params["store_id"] = store_id
-        scope_sql = " AND e.store_id = :store_id"
+    if store_id is not None and isinstance(store_id, int):
+        if store_id == 0:
+            scope_sql = " AND e.store_id IS NULL"
+        else:
+            scope_params["store_id"] = store_id
+            scope_sql = " AND e.store_id = :store_id"
 
     # Truy vấn chi tiết toàn bộ nhân sự có bảng lương trong kỳ
     payroll_rows = (await db.execute(text(f"""
@@ -895,6 +908,8 @@ async def get_payroll_fund_summary(
         u["employees"].append(emp_data)
 
     by_unit_list = sorted(list(by_unit_map.values()), key=lambda x: x["tcow"], reverse=True)
+    for u in by_unit_list:
+        u["other_deductions"] = round(max(0.0, u["total_gross"] - u["total_net"] - u["total_insurance"] - u["total_tax"]), 2)
 
     # Tổng cộng toàn doanh nghiệp
     total_headcount = len(payroll_rows)
@@ -909,6 +924,7 @@ async def get_payroll_fund_summary(
     total_insurance = round(sum(u["total_insurance"] for u in by_unit_list), 2)
     total_tax = round(sum(u["total_tax"] for u in by_unit_list), 2)
     total_penalties = round(sum(u["total_penalties"] for u in by_unit_list), 2)
+    total_other_deductions = round(max(0.0, total_gross - sum(u["total_net"] for u in by_unit_list) - total_insurance - total_tax), 2)
     total_deductions = round(sum(u["total_deductions"] for u in by_unit_list), 2)
     total_net = round(sum(u["total_net"] for u in by_unit_list), 2)
     total_burden = round(sum(u["employer_burden"] for u in by_unit_list), 2)
@@ -931,6 +947,7 @@ async def get_payroll_fund_summary(
         "total_insurance_fund": total_insurance,
         "total_tax_fund": total_tax,
         "total_penalties_fund": total_penalties,
+        "total_other_deductions_fund": total_other_deductions,
         "total_deductions_fund": total_deductions,
         "total_net_fund": total_net,
         "total_employer_burden": total_burden,
@@ -940,17 +957,35 @@ async def get_payroll_fund_summary(
         "is_budget_warning": is_budget_warning
     }
 
+    flat_details = [
+        {
+            **emp,
+            "store_name": emp["cost_center"],
+            "salary_period": period_str,
+            "total_allowances": emp["allowances"],
+            "bonus_amount": emp["bonuses"],
+            "commission_amount": emp["commissions"],
+            "total_insurance": emp["employee_insurance"],
+        }
+        for u in by_unit_list
+        for emp in u["employees"]
+    ]
+
     return {
         "salary_period": period_str,
         "company_totals": company_totals,
         "by_unit": by_unit_list,
+        "details": flat_details,
         "total_net_salary": total_net,
         "total_gross_income": total_gross,
         "total_insurance_deducted": total_insurance,
         "total_commission_fund": total_commission,
         "total_allowances": total_allowance,
         "total_bonuses": total_bonus,
+        "total_overtime": total_overtime,
         "total_tax_deducted": total_tax,
+        "total_penalties_deducted": total_penalties,
+        "total_other_deductions": total_other_deductions,
         "total_employer_burden": total_burden,
         "total_tcow": total_tcow,
         "budget_cap": budget_cap_val,
@@ -1358,21 +1393,24 @@ async def get_attendance_summary(
     today = local_now().date()
     period_str = period if isinstance(period, str) and period else today.strftime('%Y-%m')
     params = {"period": period_str}
-    store_filter = ""
+    store_join_att = " JOIN employees e ON a.employee_id = e.employee_id"
     details_store_filter = ""
-    if store_id and isinstance(store_id, int):
-        params["sid"] = store_id
-        store_filter = " AND store_id = :sid"
-        details_store_filter = " AND (a.store_id = :sid OR e.store_id = :sid)"
+    if store_id is not None and isinstance(store_id, int):
+        if store_id == 0:
+            details_store_filter = " AND e.store_id IS NULL"
+        else:
+            params["sid"] = store_id
+            details_store_filter = " AND (a.store_id = :sid OR e.store_id = :sid)"
 
     # 1. Phân bổ theo trạng thái chấm công
     status_query = text(f"""
         SELECT 
-            status,
+            a.status,
             COUNT(*) as count
-        FROM attendances
-        WHERE TO_CHAR(work_date, 'YYYY-MM') = :period {store_filter}
-        GROUP BY status
+        FROM attendances a
+        {store_join_att}
+        WHERE TO_CHAR(a.work_date, 'YYYY-MM') = :period {details_store_filter}
+        GROUP BY a.status
     """)
     status_rows = (await db.execute(status_query, params)).mappings().all()
 
@@ -1380,13 +1418,14 @@ async def get_attendance_summary(
     totals_query = text(f"""
         SELECT 
             COUNT(*) as total_records,
-            COALESCE(SUM(actual_work_hours), 0) as total_working_hours,
-            COALESCE(SUM(overtime_hours), 0) as total_ot_hours,
-            COALESCE(SUM(late_minutes), 0) as total_late_minutes,
-            COUNT(*) FILTER (WHERE status = 'NORMAL') as on_time_count,
-            COUNT(*) FILTER (WHERE status IN ('LATE', 'LATE_AND_EARLY')) as late_count
-        FROM attendances
-        WHERE TO_CHAR(work_date, 'YYYY-MM') = :period {store_filter}
+            COALESCE(SUM(a.actual_work_hours), 0) as total_working_hours,
+            COALESCE(SUM(a.overtime_hours), 0) as total_ot_hours,
+            COALESCE(SUM(a.late_minutes), 0) as total_late_minutes,
+            COUNT(*) FILTER (WHERE a.status = 'NORMAL') as on_time_count,
+            COUNT(*) FILTER (WHERE a.status IN ('LATE', 'LATE_AND_EARLY')) as late_count
+        FROM attendances a
+        {store_join_att}
+        WHERE TO_CHAR(a.work_date, 'YYYY-MM') = :period {details_store_filter}
     """)
     totals = (await db.execute(totals_query, params)).mappings().first()
 
@@ -1419,12 +1458,13 @@ async def get_attendance_summary(
     # 3. Giờ OT theo từng ngày trong kỳ (Top ngày có OT)
     ot_daily_query = text(f"""
         SELECT 
-            TO_CHAR(work_date, 'DD/MM') as day,
-            COALESCE(SUM(overtime_hours), 0) as ot_hours
-        FROM attendances
-        WHERE TO_CHAR(work_date, 'YYYY-MM') = :period AND overtime_hours > 0 {store_filter}
-        GROUP BY work_date
-        ORDER BY work_date ASC
+            TO_CHAR(a.work_date, 'DD/MM') as day,
+            COALESCE(SUM(a.overtime_hours), 0) as ot_hours
+        FROM attendances a
+        {store_join_att}
+        WHERE TO_CHAR(a.work_date, 'YYYY-MM') = :period AND a.overtime_hours > 0 {details_store_filter}
+        GROUP BY a.work_date
+        ORDER BY a.work_date ASC
         LIMIT 15
     """)
     daily_ot = (await db.execute(ot_daily_query, params)).mappings().all()
@@ -1433,11 +1473,13 @@ async def get_attendance_summary(
     att_details_query = text(f"""
         SELECT 
             a.attendance_id,
+            a.employee_id,
             e.employee_code,
             e.full_name as employee_name,
             COALESCE(e.store_id, 0) as store_id,
             COALESCE(s.store_name, 'Văn phòng chính') as store_name,
             TO_CHAR(a.work_date, 'DD/MM/YYYY') as work_date,
+            TO_CHAR(a.work_date, 'YYYY-MM-DD') as work_date_iso,
             TO_CHAR(a.check_in_time, 'HH24:MI') as check_in_time,
             TO_CHAR(a.check_out_time, 'HH24:MI') as check_out_time,
             COALESCE(a.actual_work_hours, 0) as actual_work_hours,
@@ -1531,10 +1573,13 @@ async def get_leave_summary(
     params = {"period": period_str}
     store_join = ""
     store_filter = ""
-    if store_id and isinstance(store_id, int):
-        params["sid"] = store_id
+    if store_id is not None and isinstance(store_id, int):
         store_join = " JOIN employees e ON lr.employee_id = e.employee_id"
-        store_filter = " AND e.store_id = :sid"
+        if store_id == 0:
+            store_filter = " AND e.store_id IS NULL"
+        else:
+            params["sid"] = store_id
+            store_filter = " AND e.store_id = :sid"
 
     # 1. Phân bổ theo loại đơn nghỉ
     types_query = text(f"""
@@ -1597,6 +1642,7 @@ async def get_leave_summary(
     leave_details_query = text(f"""
         SELECT 
             lr.request_id,
+            lr.employee_id,
             e.employee_code,
             e.full_name as employee_name,
             COALESCE(e.store_id, 0) as store_id,
@@ -1604,6 +1650,7 @@ async def get_leave_summary(
             COALESCE(lt.type_name, 'Khác') as type_name,
             TO_CHAR(lr.start_date, 'DD/MM/YYYY') as start_date,
             TO_CHAR(lr.end_date, 'DD/MM/YYYY') as end_date,
+            TO_CHAR(lr.start_date, 'YYYY-MM') as start_period,
             lr.total_days,
             lr.reason,
             lr.status,
@@ -1840,9 +1887,12 @@ async def get_quarterly_payroll_matrix(
 
     params = {"year": str(year)}
     store_filter = ""
-    if store_id:
-        params["store_id"] = store_id
-        store_filter = " AND e.store_id = :store_id"
+    if store_id is not None:
+        if store_id == 0:
+            store_filter = " AND e.store_id IS NULL"
+        else:
+            params["store_id"] = store_id
+            store_filter = " AND e.store_id = :store_id"
 
     # Lấy toàn bộ bản ghi bảng lương trong năm
     query = text(f"""
@@ -1881,23 +1931,23 @@ async def get_quarterly_payroll_matrix(
                 break
 
     def calc_metrics(rows):
-        total_gross = sum(float(r["gross_income"] or 0) for r in rows)
-        basic_salary = sum(float(r["contract_salary"] or 0) for r in rows)
-        allowances = sum(float(r["total_allowances"] or 0) for r in rows)
-        bonuses = sum(float(r["total_bonuses"] or 0) for r in rows)
-        insurance = sum(float(r["total_insurance"] or 0) for r in rows)
-        deductions = sum(float(r["total_deductions"] or 0) for r in rows)
-        net_salary = sum(float(r["net_salary"] or 0) for r in rows)
+        total_gross = round(sum(float(r["gross_income"] or 0) for r in rows), 2)
+        allowances = round(sum(float(r["total_allowances"] or 0) for r in rows), 2)
+        bonuses = round(sum(float(r["total_bonuses"] or 0) for r in rows), 2)
+        work_base_salary = round(max(0.0, total_gross - allowances - bonuses), 2)
+        insurance = round(sum(float(r["total_insurance"] or 0) for r in rows), 2)
+        net_salary = round(sum(float(r["net_salary"] or 0) for r in rows), 2)
+        other_deductions = round(max(0.0, total_gross - net_salary - insurance), 2)
         unique_emps = len(set(r["employee_id"] for r in rows))
         return {
             "record_count": len(rows),
             "employee_count": unique_emps,
             "total_gross": total_gross,
-            "basic_salary": basic_salary,
+            "basic_salary": work_base_salary,
             "allowances": allowances,
             "bonuses": bonuses,
             "insurance": insurance,
-            "deductions": deductions,
+            "deductions": other_deductions,
             "net_salary": net_salary
         }
 
@@ -1907,11 +1957,11 @@ async def get_quarterly_payroll_matrix(
     q4_metrics = calc_metrics(quarter_data["Q4"])
     year_metrics = calc_metrics(all_payrolls)
 
-    # Cấu trúc Bảng ma trận tài chính (Matrix Table)
+    # Cấu trúc Bảng ma trận tài chính (Matrix Table) - đảm bảo cộng dọc khớp 100%
     indicators = [
         {
             "code": "gross",
-            "name": "1. Tổng chi phí lương (Gross)",
+            "name": "1. Tổng thu nhập trước khấu trừ (Gross)",
             "is_header": True,
             "q1": q1_metrics["total_gross"],
             "q2": q2_metrics["total_gross"],
@@ -1921,7 +1971,7 @@ async def get_quarterly_payroll_matrix(
         },
         {
             "code": "basic_salary",
-            "name": "   • Lương thỏa thuận hợp đồng",
+            "name": "   • Lương ngày công thực tế & tăng ca",
             "is_sub": True,
             "q1": q1_metrics["basic_salary"],
             "q2": q2_metrics["basic_salary"],
@@ -1931,7 +1981,7 @@ async def get_quarterly_payroll_matrix(
         },
         {
             "code": "bonuses",
-            "name": "   • Tiền thưởng (KPI, hiệu suất, doanh số)",
+            "name": "   • Tiền thưởng & hoa hồng doanh số",
             "is_sub": True,
             "q1": q1_metrics["bonuses"],
             "q2": q2_metrics["bonuses"],
@@ -1941,7 +1991,7 @@ async def get_quarterly_payroll_matrix(
         },
         {
             "code": "allowances",
-            "name": "   • Các khoản phụ cấp trách nhiệm/ăn trưa",
+            "name": "   • Phụ cấp trách nhiệm / ăn trưa / đi lại",
             "is_sub": True,
             "q1": q1_metrics["allowances"],
             "q2": q2_metrics["allowances"],
@@ -1951,7 +2001,7 @@ async def get_quarterly_payroll_matrix(
         },
         {
             "code": "insurance",
-            "name": "2. Trích nộp bảo hiểm (BHXH, BHYT, BHTN)",
+            "name": "2. Trích nộp bảo hiểm NLĐ (BHXH, BHYT, BHTN)",
             "is_header": False,
             "q1": q1_metrics["insurance"],
             "q2": q2_metrics["insurance"],
@@ -1961,7 +2011,7 @@ async def get_quarterly_payroll_matrix(
         },
         {
             "code": "deductions",
-            "name": "3. Các khoản giảm trừ khác (Kỷ luật, tạm ứng)",
+            "name": "3. Thuế TNCN & các khoản giảm trừ khác",
             "is_header": False,
             "q1": q1_metrics["deductions"],
             "q2": q2_metrics["deductions"],
@@ -1971,7 +2021,7 @@ async def get_quarterly_payroll_matrix(
         },
         {
             "code": "net",
-            "name": "4. TỔNG THỰC LĨNH CHI TRẢ (NET)",
+            "name": "4. TỔNG THỰC LĨNH CHI TRẢ (NET = 1 − 2 − 3)",
             "is_highlight": True,
             "q1": q1_metrics["net_salary"],
             "q2": q2_metrics["net_salary"],
@@ -1981,7 +2031,7 @@ async def get_quarterly_payroll_matrix(
         },
         {
             "code": "employee_count",
-            "name": "5. Số lượng nhân sự nhận lương",
+            "name": "5. Số nhân sự có phát sinh bảng lương",
             "is_count": True,
             "q1": q1_metrics["employee_count"],
             "q2": q2_metrics["employee_count"],
@@ -2114,6 +2164,10 @@ async def get_payroll_matrix_by_store(
                 "q3_net": data["q3_net"],
                 "q4_net": data["q4_net"],
                 "total_net": data["total_net"],
+                "q1_gross": data["q1_gross"],
+                "q2_gross": data["q2_gross"],
+                "q3_gross": data["q3_gross"],
+                "q4_gross": data["q4_gross"],
                 "total_gross": data["total_gross"],
                 "employee_count": len(data["employee_count"]),
                 "details": data["details"]
@@ -2127,6 +2181,10 @@ async def get_payroll_matrix_by_store(
         "q3_net": sum(r["q3_net"] for r in rows),
         "q4_net": sum(r["q4_net"] for r in rows),
         "total_net": sum(r["total_net"] for r in rows),
+        "q1_gross": sum(r["q1_gross"] for r in rows),
+        "q2_gross": sum(r["q2_gross"] for r in rows),
+        "q3_gross": sum(r["q3_gross"] for r in rows),
+        "q4_gross": sum(r["q4_gross"] for r in rows),
         "total_gross": sum(r["total_gross"] for r in rows),
         "employee_count": sum(r["employee_count"] for r in rows),
     }
@@ -2158,9 +2216,12 @@ async def get_payroll_matrix_by_employee(
 
     params = {"year": str(year)}
     store_filter = ""
-    if store_id:
-        params["store_id"] = store_id
-        store_filter = " AND e.store_id = :store_id"
+    if store_id is not None:
+        if store_id == 0:
+            store_filter = " AND e.store_id IS NULL"
+        else:
+            params["store_id"] = store_id
+            store_filter = " AND e.store_id = :store_id"
 
     res = await db.execute(text(f"""
         SELECT p.payroll_id, p.employee_id, e.employee_code, e.full_name as employee_name,
@@ -2192,7 +2253,7 @@ async def get_payroll_matrix_by_employee(
                 "store_name": pr["store_name"],
                 "position_name": pr["position_name"],
                 "q1_net": 0, "q2_net": 0, "q3_net": 0, "q4_net": 0, "total_net": 0,
-                "total_gross": 0,
+                "q1_gross": 0, "q2_gross": 0, "q3_gross": 0, "q4_gross": 0, "total_gross": 0,
                 "paid_months": 0,
                 "payrolls": []
             }
@@ -2207,12 +2268,16 @@ async def get_payroll_matrix_by_employee(
 
         if sp in quarter_months["Q1"]:
             emp_map[eid]["q1_net"] += net
+            emp_map[eid]["q1_gross"] += gross
         elif sp in quarter_months["Q2"]:
             emp_map[eid]["q2_net"] += net
+            emp_map[eid]["q2_gross"] += gross
         elif sp in quarter_months["Q3"]:
             emp_map[eid]["q3_net"] += net
+            emp_map[eid]["q3_gross"] += gross
         elif sp in quarter_months["Q4"]:
             emp_map[eid]["q4_net"] += net
+            emp_map[eid]["q4_gross"] += gross
 
     emp_list = list(emp_map.values())
     emp_list.sort(key=lambda x: x["total_net"], reverse=True)
@@ -2223,6 +2288,10 @@ async def get_payroll_matrix_by_employee(
         "q3_net": sum(e["q3_net"] for e in emp_list),
         "q4_net": sum(e["q4_net"] for e in emp_list),
         "total_net": sum(e["total_net"] for e in emp_list),
+        "q1_gross": sum(e["q1_gross"] for e in emp_list),
+        "q2_gross": sum(e["q2_gross"] for e in emp_list),
+        "q3_gross": sum(e["q3_gross"] for e in emp_list),
+        "q4_gross": sum(e["q4_gross"] for e in emp_list),
         "total_gross": sum(e["total_gross"] for e in emp_list),
         "employee_count": len(emp_list)
     }

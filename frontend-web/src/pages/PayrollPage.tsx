@@ -165,6 +165,10 @@ export function PayrollPage({ user }: PayrollPageProps) {
   const [searchParams, setSearchParams] = useSearchParams()
   const filterEmployeeId = Number(searchParams.get('employee_id'))
   const selectedFilterEmployeeId = Number.isSafeInteger(filterEmployeeId) && filterEmployeeId > 0 ? filterEmployeeId : null
+  const deepLinkPayrollId = Number(searchParams.get('payroll_id'))
+  const urlPayrollId = Number.isSafeInteger(deepLinkPayrollId) && deepLinkPayrollId > 0 ? deepLinkPayrollId : null
+  const urlOpenDetail = searchParams.get('open_detail') === '1'
+  const handledPayrollDeepLinkRef = useRef<string | null>(null)
   const company = useCompanyProfile()
   const periodStorageKey = `techzone_payroll_selected_period:${user?.user_id || 'default'}`
   const urlPeriodParam = searchParams.get('period')
@@ -307,6 +311,25 @@ export function PayrollPage({ user }: PayrollPageProps) {
       }
     }, 60)
   }
+
+  // Tự mở Subform chi tiết phiếu lương khi nhảy deep-link từ trang Báo cáo (?payroll_id=... hoặc ?open_detail=1)
+  useEffect(() => {
+    if (!urlPayrollId && !urlOpenDetail) return
+    if (isLoading || payrolls.length === 0) return
+    if (urlPeriodParam && urlPeriodParam !== selectedPeriod) return
+
+    const deepKey = `${selectedPeriod}|${urlPayrollId || ''}|${selectedFilterEmployeeId || ''}|${urlOpenDetail ? '1' : '0'}`
+    if (handledPayrollDeepLinkRef.current === deepKey) return
+
+    const target =
+      (urlPayrollId ? payrolls.find((p) => p.payroll_id === urlPayrollId) : undefined) ||
+      (selectedFilterEmployeeId ? payrolls.find((p) => p.employee_id === selectedFilterEmployeeId) : undefined)
+
+    if (target) {
+      handledPayrollDeepLinkRef.current = deepKey
+      handleSelectPayroll(target)
+    }
+  }, [isLoading, payrolls, selectedPeriod, urlPeriodParam, urlPayrollId, selectedFilterEmployeeId, urlOpenDetail])
 
   const isDetailOpen = Boolean(selectedPayroll || isClosingPayroll)
 

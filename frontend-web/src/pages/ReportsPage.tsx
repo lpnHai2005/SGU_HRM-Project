@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
   ResponsiveContainer,
@@ -34,7 +35,7 @@ import {
 } from '../components/charts/chartTheme'
 import { CustomChartTooltip } from '../components/charts/CustomChartTooltip'
 import { ReportsPrintModal } from './ReportsPrintModal'
-import { ReportDrilldownModal } from '../components/reports/ReportDrilldownModal'
+import { PeriodPayrollReport, type MatrixViewMode } from '../components/reports/PeriodPayrollReport'
 import type { DrilldownColumn } from '../components/reports/ReportDrilldownModal'
 import type { SearchFieldConfig } from '../components/common/AdvancedSearchModal'
 import {
@@ -44,8 +45,9 @@ import {
   type SearchField,
 } from '../components/EmployeeAdvancedSearchModal'
 import { Icons } from '../components/common/Icons'
+import { canAccessPath } from '../constants/navigation'
 import { fieldsWithData, matchesSearchConditions } from '../utils/searchConditions'
-import { Eye, Table as TableIcon, Building2, User as UserIcon, Calendar, DollarSign } from 'lucide-react'
+import { Eye, Table as TableIcon, ExternalLink } from 'lucide-react'
 import type {
   DemographicsReportData,
   HeadcountTrendPoint,
@@ -64,6 +66,15 @@ export interface ReportsPageProps {
 
 // Phạm vi dự án HRM: Cơ cấu nhân sự, Quỹ lương, Chấm công và Bảng Ma trận Thống kê Quý/Năm
 type ReportTab = 'demographics' | 'payroll' | 'attendance' | 'matrix'
+
+// Bảng màu trầm tinh tế cho biểu đồ (nổi rõ dữ liệu trên nền trắng-đen Vero, tự tối ưu cho Light/Dark)
+const MUTED_CHART_PALETTE = [
+  'var(--chart-1)',
+  'var(--chart-2)',
+  'var(--chart-3)',
+  'var(--chart-4)',
+  'var(--chart-5)',
+]
 
 const reportLegendLabel = (label: string) => <span style={{ color: 'var(--text-secondary)' }}>{label}</span>
 
@@ -334,6 +345,11 @@ interface ReportsData {
 }
 
 export function ReportsPage({ user }: ReportsPageProps) {
+  const navigate = useNavigate()
+  const canOpenPayroll = useMemo(() => canAccessPath('/payroll', user), [user])
+  const canOpenEmployees = useMemo(() => canAccessPath('/employees', user), [user])
+  const canOpenAttendance = useMemo(() => canAccessPath('/attendance', user), [user])
+  const canOpenLeave = useMemo(() => canAccessPath('/leave', user), [user])
   const [activeTab, setActiveTab] = useState<ReportTab>('demographics')
   // Mặc định lấy kỳ là tháng hiện tại khi mở trang
   const [period, setPeriod] = useState<string>(() => {
@@ -378,9 +394,9 @@ export function ReportsPage({ user }: ReportsPageProps) {
   // Dropdown lọc nhanh luôn cộng dồn (VÀ), tách riêng với điều kiện tìm kiếm nâng cao
   const [subformQuickFilters, setSubformQuickFilters] = useState<Record<string, string>>({})
 
-  // State quản lý Tab 4: Bảng Thống Kê Ma Trận Đa Chiều (Cross-Tab Matrix Reports)
+  // State quản lý Tab 4: Báo cáo Quỹ lương theo kỳ (Pivot + Top 5 Bar Chart)
   const [matrixYear, setMatrixYear] = useState<number>(() => new Date().getFullYear())
-  const [matrixViewMode, setMatrixViewMode] = useState<'payroll' | 'store' | 'employee'>('payroll')
+  const [matrixViewMode, setMatrixViewMode] = useState<MatrixViewMode>('store')
   const [matrixPayroll, setMatrixPayroll] = useState<any>(null)
   const [matrixByStore, setMatrixByStore] = useState<any>(null)
   const [matrixByEmployee, setMatrixByEmployee] = useState<any>(null)
@@ -413,13 +429,22 @@ export function ReportsPage({ user }: ReportsPageProps) {
     setIsSubformOpen(true)
   }
 
-  const closeSubform = () => {
+  const closeSubform = useCallback(() => {
     setIsClosingSubform(true)
     setTimeout(() => {
       setIsSubformOpen(false)
       setIsClosingSubform(false)
-    }, 220)
-  }
+    }, 200)
+  }, [])
+
+  useEffect(() => {
+    if (!isSubformOpen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !showSubformSearch) closeSubform()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [isSubformOpen, showSubformSearch, closeSubform])
 
   // Tự động trích xuất các lựa chọn thực tế cho trường đang chọn (hỗ trợ lấy danh sách chi nhánh đầy đủ từ DB)
   const getOptionsForField = useCallback((fieldKey: string): { label: string; value: string; count: number }[] => {
@@ -797,10 +822,10 @@ export function ReportsPage({ user }: ReportsPageProps) {
     if (activeTab !== 'matrix') return
     let live = true
     setIsLoadingMatrix(true)
-    const loaders = {
-      payroll: () => reportApi.getQuarterlyPayrollMatrix(matrixYear, selectedStoreId),
+    const loaders: Record<MatrixViewMode, () => Promise<any>> = {
+      payroll: () => reportApi.getQuarterlyPayrollMatrix(matrixYear),
       store: () => reportApi.getPayrollMatrixByStore(matrixYear),
-      employee: () => reportApi.getPayrollMatrixByEmployee(matrixYear, selectedStoreId),
+      employee: () => reportApi.getPayrollMatrixByEmployee(matrixYear),
     }
     const setters = { payroll: setMatrixPayroll, store: setMatrixByStore, employee: setMatrixByEmployee }
     loaders[matrixViewMode]().then(data => {
@@ -809,12 +834,12 @@ export function ReportsPage({ user }: ReportsPageProps) {
       if (!live) return
       setters[matrixViewMode](null)
       console.error('Lỗi khi tải bảng ma trận:', error)
-      toast.error('Không thể tải dữ liệu bảng ma trận thống kê')
+      toast.error('Không thể tải dữ liệu báo cáo theo kỳ')
     }).finally(() => {
       if (live) setIsLoadingMatrix(false)
     })
     return () => { live = false }
-  }, [activeTab, matrixViewMode, matrixYear, selectedStoreId])
+  }, [activeTab, matrixViewMode, matrixYear])
 
   // Xử lý xuất Excel đa sheet
   const handleExportOverviewExcel = async () => {
@@ -838,16 +863,22 @@ export function ReportsPage({ user }: ReportsPageProps) {
     return Array.isArray(monthlyStatus) ? monthlyStatus : []
   }, [monthlyStatus])
 
-  // Danh sách cơ sở áp dụng: ưu tiên danh mục stores, tự động fallback từ monthlyStatus
+  // Danh sách cơ sở áp dụng: bao gồm cả Văn phòng chính (HQ, store_id = 0) để đối soát khớp 100% bảng
   const availableStores = useMemo(() => {
-    if (Array.isArray(stores) && stores.length > 0) return stores
-    return monthlyStatusList
-      .filter((s) => s.store_id)
-      .map((s) => ({
-        store_id: s.store_id,
-        store_name: s.store_name,
-        store_code: (s as any).store_code || `TZ-CN${s.store_id}`,
-      }))
+    const base =
+      Array.isArray(stores) && stores.length > 0
+        ? stores
+        : monthlyStatusList
+            .filter((s) => s.store_id)
+            .map((s) => ({
+              store_id: s.store_id,
+              store_name: s.store_name,
+              store_code: (s as any).store_code || `TZ-CN${s.store_id}`,
+            }))
+    const hasHq = base.some((s: any) => s.store_id === 0 || (s.store_code || '').toUpperCase() === 'HQ')
+    return hasHq
+      ? base
+      : [{ store_id: 0, store_name: 'Văn phòng chính', store_code: 'HQ' }, ...base]
   }, [stores, monthlyStatusList])
 
   const totalEmployeesCount = useMemo(() => {
@@ -876,46 +907,62 @@ export function ReportsPage({ user }: ReportsPageProps) {
     return monthlyStatusList.reduce((acc, s) => acc + (s.active_staff || 0), 0)
   }, [dashboardStats, monthlyStatusList, selectedStoreId, demographics])
 
-  // Dữ liệu cho PieChart cơ cấu quỹ lương
+  // Dữ liệu cho PieChart cơ cấu thu nhập Gross (100% Gross = Lương công + OT + Phụ cấp + Hoa hồng + Thưởng)
   const payrollBreakdownData = useMemo(() => {
-    if (!payrollFund) return []
+    if (!payrollFund || !payrollFund.total_gross_income) return []
+    const ct = payrollFund.company_totals || {}
+    const totalGross = Number(payrollFund.total_gross_income || 0)
+    const allowances = Number(payrollFund.total_allowances ?? ct.total_allowance_fund ?? 0)
+    const overtime = Number(payrollFund.total_overtime ?? ct.total_overtime_fund ?? 0)
+    const commissions = Number(payrollFund.total_commission_fund ?? ct.total_commission_fund ?? 0)
+    const bonuses = Number(payrollFund.total_bonuses ?? ct.total_bonus_fund ?? 0)
+    const workBase = Math.max(0, Math.round(totalGross - allowances - overtime - commissions - bonuses))
+
     return [
-      { name: 'Lương cơ bản & ngày công', value: payrollFund.total_gross_income ? Math.max(0, payrollFund.total_gross_income - (payrollFund.total_allowances || 0) - (payrollFund.total_bonuses || 0)) : 0, color: 'var(--reports-info-text)' },
-      { name: 'Tổng phụ cấp', value: payrollFund.total_allowances || 0, color: CHART_COLORS.teal },
-      { name: 'Thưởng & hoa hồng', value: payrollFund.total_bonuses || 0, color: 'var(--reports-warning-text)' },
-      { name: 'Bảo hiểm trích nộp', value: payrollFund.total_insurance_deducted || 0, color: 'var(--reports-error-text)' },
-      { name: 'Thuế TNCN', value: payrollFund.total_tax_deducted || 0, color: 'var(--role-director-text)' },
+      { name: 'Lương theo ngày công', value: workBase, color: 'var(--chart-1)' },
+      { name: 'Phụ cấp', value: allowances, color: 'var(--chart-2)' },
+      { name: 'Hoa hồng doanh số', value: commissions, color: 'var(--chart-3)' },
+      { name: 'Thưởng KPI & hiệu suất', value: bonuses, color: 'var(--chart-4)' },
+      { name: 'Tăng ca (OT)', value: overtime, color: 'var(--chart-5)' },
     ].filter((item) => item.value > 0)
   }, [payrollFund])
 
-  // Dữ liệu cho PieChart Chấm công
+  const latestPopulatedPayrollPeriod = useMemo(() => {
+    const populated = (payrollTrend || []).filter((p: any) => Number(p.gross_total || 0) > 0)
+    if (populated.length === 0) return null
+    return populated[populated.length - 1].period || null
+  }, [payrollTrend])
+
+  // Dữ liệu cho PieChart Chấm công (màu ngữ nghĩa trầm dễ phân biệt từng trạng thái)
   const attendancePieData = useMemo(() => {
     if (!attendanceSummary?.by_status) return []
     const colorMap: Record<string, string> = {
-      NORMAL: CHART_COLORS.success,
-      PRESENT: CHART_COLORS.success,
-      LATE: CHART_COLORS.warning,
-      EARLY: CHART_COLORS.orange,
-      EARLY_LEAVE: CHART_COLORS.orange,
-      LATE_AND_EARLY: CHART_COLORS.purple,
-      ABSENT: CHART_COLORS.error,
-      ON_LEAVE: CHART_COLORS.primary,
-      ANNUAL_LEAVE: CHART_COLORS.teal,
-      MATERNITY_LEAVE: CHART_COLORS.purple,
-      SICK_LEAVE: CHART_COLORS.indigo,
-      UNPAID_LEAVE: CHART_COLORS.gray,
+      NORMAL: 'var(--chart-2)',         // Đúng giờ - Xanh ngọc trầm
+      PRESENT: 'var(--chart-2)',
+      ANNUAL_LEAVE: 'var(--chart-1)',   // Phép năm - Xanh dương trầm
+      ON_LEAVE: 'var(--chart-1)',
+      LATE: 'var(--chart-4)',           // Đi muộn - Cam đất trầm
+      EARLY: '#b58938',                 // Về sớm - Vàng đồng trầm
+      EARLY_LEAVE: '#b58938',
+      LATE_AND_EARLY: 'var(--chart-3)', // Muộn & sớm - Tím khói
+      MATERNITY_LEAVE: 'var(--chart-5)',// Thai sản - Hồng mận trầm
+      SICK_LEAVE: '#5c7fa3',            // Ốm đau - Xanh xám
+      ABSENT: '#b83b3b',                // Vắng mặt - Đỏ trầm
+      UNPAID_LEAVE: '#71717a',          // Không lương - Xám trung tính
     }
-    return attendanceSummary.by_status.map((item) => ({
-      name: item.label,
-      label: item.label,
-      value: item.count,
-      status: item.status,
-      rate: item.rate,
-      color: colorMap[item.status] || CHART_COLORS.primary,
-    }))
+    return attendanceSummary.by_status
+      .map((item) => ({
+        name: item.label,
+        label: item.label,
+        value: item.count,
+        status: item.status,
+        rate: item.rate,
+        color: colorMap[item.status] || '#71717a',
+      }))
+      .sort((a, b) => b.value - a.value)
   }, [attendanceSummary])
 
-  // Dữ liệu cho PieChart Nghỉ phép
+  // Dữ liệu cho PieChart Nghỉ phép (màu trầm tinh tế)
   const leavePieData = useMemo(() => {
     if (!leaveSummary?.by_type) return []
     return leaveSummary.by_type.map((item, index) => ({
@@ -924,7 +971,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
       value: item.days,
       days: item.days,
       count: item.count || 1,
-      color: PALETTE_CATEGORIES[index % PALETTE_CATEGORIES.length],
+      color: MUTED_CHART_PALETTE[index % MUTED_CHART_PALETTE.length],
     }))
   }, [leaveSummary])
 
@@ -1672,138 +1719,147 @@ export function ReportsPage({ user }: ReportsPageProps) {
         </div>
       </div>
 
-      {/* Thanh điều khiển bộ lọc Tháng & Chi nhánh */}
-      <div className="reports-filter-bar">
-        <div className="reports-filter-left">
-          <MonthPicker
-            value={period}
-            onChange={setPeriod}
-            label="Kỳ thống kê"
-            inline
-          />
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <span style={{ fontSize: '13px', fontWeight: 500, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
-              Cơ sở áp dụng:
-            </span>
-            <select
-              className="form-select"
-              style={{ minWidth: 'min(240px, 100%)' }}
-              value={selectedStoreId || ''}
-              onChange={(e) => {
-                const val = e.target.value
-                setSelectedStoreId(val ? Number(val) : undefined)
-              }}
-            >
-              <option value="">Toàn bộ hệ thống (Tất cả cửa hàng)</option>
-              {availableStores.map((s) => (
-                <option key={s.store_id} value={s.store_id}>
-                  {s.store_name} {s.store_code ? `(${s.store_code})` : ''}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
+      {/* Thanh chuyển đổi 4 phân hệ báo cáo */}
+      <div className="reports-tab-nav" role="tablist" aria-label="Danh mục báo cáo">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'demographics'}
+          className={`reports-tab-btn ${activeTab === 'demographics' ? 'active' : ''}`}
+          onClick={() => setActiveTab('demographics')}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+            <circle cx="9" cy="7" r="4" />
+            <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
+            <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+          </svg>
+          1. Nhân sự & Cơ cấu
+        </button>
 
-        <div className="reports-filter-right">
-          <span style={{ fontSize: '12.5px', color: 'var(--text-tertiary)' }}>
-            Dữ liệu tự động cập nhật từ CSDL Supabase
-          </span>
-        </div>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'payroll'}
+          className={`reports-tab-btn ${activeTab === 'payroll' ? 'active' : ''}`}
+          onClick={() => setActiveTab('payroll')}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <line x1="12" y1="1" x2="12" y2="23" />
+            <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
+          </svg>
+          2. Quỹ lương theo tháng
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'attendance'}
+          className={`reports-tab-btn ${activeTab === 'attendance' ? 'active' : ''}`}
+          onClick={() => setActiveTab('attendance')}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <circle cx="12" cy="12" r="10" />
+            <polyline points="12 6 12 12 16 14" />
+          </svg>
+          3. Chấm công & Nghỉ phép
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'matrix'}
+          className={`reports-tab-btn ${activeTab === 'matrix' ? 'active' : ''}`}
+          onClick={() => setActiveTab('matrix')}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <rect x="3" y="3" width="18" height="18" rx="2" />
+            <path d="M3 9h18" />
+            <path d="M3 15h18" />
+            <path d="M9 3v18" />
+            <path d="M15 3v18" />
+          </svg>
+          4. Quỹ lương theo kỳ
+        </button>
       </div>
 
-      {/* 3 Thẻ StatCard cốt lõi Quản trị Nhân sự HRM */}
-      <div className="stat-grid-3 kpi-hover-grid">
-        <StatCard
-          label={selectedStoreId ? "Nhân sự cơ sở đã chọn" : `Tổng biên chế kỳ (${period})`}
-          value={monthlyStatusFull?.total_headcount ?? totalEmployeesCount}
-          iconColor="blue"
-          onClick={() => handleHeadcountKpiClick()}
-          className="cursor-pointer"
-          footerNote={`Đang làm: ${monthlyStatusFull?.total_active_employees ?? activeEmployeesCount} • Nghỉ phép: ${monthlyStatusFull?.total_on_leave_employees ?? 0} • Nghỉ việc: ${monthlyStatusFull?.total_resigned_employees ?? dashboardStats?.resigned_employees ?? 0}`}
-        />
-        <StatCard
-          label={`Quỹ thực chi Net (${period})`}
-          value={payrollFund === undefined ? '—' : formatFullCurrency(payrollFund?.total_net_salary || 0)}
-          iconColor="green"
-          onClick={payrollFund === undefined ? () => setActiveTab('payroll') : handlePayrollKpiClick}
-          className="cursor-pointer"
-          footerNote={`Trước thuế: ${formatFullCurrency(payrollFund?.total_gross_income || 0)} • Bấm xem bảng lương`}
-        />
-        <StatCard
-          label="Tỷ lệ chuyên cần đúng giờ"
-          value={attendanceSummary === undefined ? '—' : typeof attendanceSummary?.on_time_rate === 'number' ? `${attendanceSummary.on_time_rate.toFixed(1)}%` : '100%'}
-          iconColor="amber"
-          onClick={attendanceSummary === undefined ? () => setActiveTab('attendance') : handleAttendanceKpiClick}
-          className="cursor-pointer"
-          footerNote={`Tổng giờ làm: ${attendanceSummary?.total_working_hours || 0}h (OT: ${attendanceSummary?.total_ot_hours || 0}h) • Bấm xem`}
-        />
-        {/* Ghi chú: Chỉ số Doanh số tạm ẩn theo yêu cầu phạm vi dự án HRM
-        <StatCard
-          label={`Doanh số ghi nhận (${period})`}
-          value={formatFullCurrency(salesReport?.summary?.grand_total_revenue || 0)}
-          iconColor="red"
-          footerNote={`KPI đạt: ${salesReport?.summary?.avg_kpi_completion_rate ? `${salesReport.summary.avg_kpi_completion_rate.toFixed(1)}%` : '0%'}`}
-        />
-        */}
-      </div>
+      {/* Bộ lọc Tháng & Cơ sở + 3 KPI cốt lõi (chỉ hiển thị cho các báo cáo theo tháng Tab 1–3) */}
+      {activeTab !== 'matrix' && (
+        <>
+          <div className="reports-filter-bar">
+            <div className="reports-filter-left">
+              <MonthPicker
+                value={period}
+                onChange={setPeriod}
+                label="Kỳ thống kê"
+                inline
+              />
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <label
+                  htmlFor="reports-store-filter"
+                  style={{ fontSize: '13px', fontWeight: 500, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}
+                >
+                  Cơ sở áp dụng:
+                </label>
+                <select
+                  id="reports-store-filter"
+                  name="storeId"
+                  className="form-select"
+                  style={{ minWidth: 'min(240px, 100%)' }}
+                  value={selectedStoreId !== undefined ? String(selectedStoreId) : ''}
+                  onChange={(e) => {
+                    const val = e.target.value
+                    setSelectedStoreId(val === '' ? undefined : Number(val))
+                  }}
+                >
+                  <option value="">Toàn bộ hệ thống (Tất cả cơ sở)</option>
+                  {availableStores.map((s) => (
+                    <option key={s.store_id} value={String(s.store_id)}>
+                      {s.store_name} {s.store_code ? `(${s.store_code})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
 
-      {/* BỐ CỤC MAIN - SUBFORM (MASTER - DETAIL CHIA 2 CỘT TƯƠNG TÁC) */}
-      <div className={`mypayslip-layout ${isSubformOpen ? 'has-subform' : 'is-full-width'}`}>
-        {/* CỘT TRÁI (MAIN PANE): DASHBOARD TABS, BIỂU ĐỒ RECHARTS & BẢNG MA TRẬN */}
-        <div className="mypayslip-main-pane">
-          {/* Tabs chuyển đổi các mảng phân tích nhân sự */}
-          <div className="reports-tab-nav">
-            <button
-              className={`reports-tab-btn ${activeTab === 'demographics' ? 'active' : ''}`}
-              onClick={() => setActiveTab('demographics')}
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-                <circle cx="9" cy="7" r="4" />
-                <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
-                <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-              </svg>
-              1. Cơ cấu & Biến động nhân sự
-            </button>
-
-            <button
-              className={`reports-tab-btn ${activeTab === 'payroll' ? 'active' : ''}`}
-              onClick={() => setActiveTab('payroll')}
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <line x1="12" y1="1" x2="12" y2="23" />
-                <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
-              </svg>
-              2. Chi phí & Quỹ lương
-            </button>
-
-            <button
-              className={`reports-tab-btn ${activeTab === 'attendance' ? 'active' : ''}`}
-              onClick={() => setActiveTab('attendance')}
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <circle cx="12" cy="12" r="10" />
-                <polyline points="12 6 12 12 16 14" />
-              </svg>
-              3. Chấm công & Nghỉ phép
-            </button>
-
-            {/* TAB 4: BẢNG MA TRẬN ĐA CHIỀU (CROSS-TAB MATRIX) */}
-            <button
-              className={`reports-tab-btn ${activeTab === 'matrix' ? 'active' : ''}`}
-              onClick={() => setActiveTab('matrix')}
-              style={{ fontWeight: activeTab === 'matrix' ? 700 : 500 }}
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <rect x="3" y="3" width="18" height="18" rx="2" />
-                <path d="M3 9h18" />
-                <path d="M3 15h18" />
-                <path d="M9 3v18" />
-                <path d="M15 3v18" />
-              </svg>
-              4. Thống kê Ma trận (Matrix Pivot)
-            </button>
+            <div className="reports-filter-right">
+              <span style={{ fontSize: '12.5px', color: 'var(--text-tertiary)' }}>
+                Dữ liệu tự động cập nhật từ CSDL Supabase
+              </span>
+            </div>
           </div>
+
+          <div className="stat-grid-3 kpi-hover-grid">
+            <StatCard
+              label={selectedStoreId !== undefined ? 'Nhân sự cơ sở đã chọn' : `Tổng biên chế kỳ (${period})`}
+              value={monthlyStatusFull?.total_headcount ?? totalEmployeesCount}
+              iconColor="blue"
+              onClick={() => handleHeadcountKpiClick()}
+              className="cursor-pointer"
+              footerNote={`Đang công tác: ${monthlyStatusFull?.working_headcount ?? ((monthlyStatusFull?.total_active_employees ?? activeEmployeesCount) + (monthlyStatusFull?.total_on_leave_employees ?? 0))} (Đi làm: ${monthlyStatusFull?.total_active_employees ?? activeEmployeesCount} • Phép: ${monthlyStatusFull?.total_on_leave_employees ?? 0}) • Nghỉ việc: ${monthlyStatusFull?.total_resigned_employees ?? dashboardStats?.resigned_employees ?? 0}`}
+            />
+            <StatCard
+              label={`Quỹ thực chi Net (${period})`}
+              value={payrollFund === undefined ? '—' : formatFullCurrency(payrollFund?.total_net_salary || 0)}
+              iconColor="green"
+              onClick={payrollFund === undefined ? () => setActiveTab('payroll') : handlePayrollKpiClick}
+              className="cursor-pointer"
+              footerNote={`Tổng Gross: ${formatFullCurrency(payrollFund?.total_gross_income || 0)} • Bấm xem bảng lương`}
+            />
+            <StatCard
+              label="Tỷ lệ chuyên cần đúng giờ"
+              value={attendanceSummary === undefined ? '—' : typeof attendanceSummary?.on_time_rate === 'number' ? `${attendanceSummary.on_time_rate.toFixed(1)}%` : '100%'}
+              iconColor="amber"
+              onClick={attendanceSummary === undefined ? () => setActiveTab('attendance') : handleAttendanceKpiClick}
+              className="cursor-pointer"
+              footerNote={`Tổng giờ làm: ${(attendanceSummary?.total_working_hours || 0).toLocaleString('vi-VN')}h (OT: ${(attendanceSummary?.total_ot_hours || 0).toLocaleString('vi-VN')}h) • Bấm xem`}
+            />
+          </div>
+        </>
+      )}
+
+      {/* NỘI DUNG CHÍNH FULL-WIDTH (Chi tiết 1-N mở dạng Slide-over Drawer không làm co bảng) */}
+      <div className="mypayslip-main-pane">
 
           {/* Nội dung từng Tab */}
           {isLoading ? (
@@ -1845,10 +1901,10 @@ export function ReportsPage({ user }: ReportsPageProps) {
                         onClick={() => handleHeadcountKpiClick('ACTIVE')}
                         className="reports-summary-tile"
                         data-tone="success"
-                        title="Bấm để xem danh sách nhân sự còn đang làm việc"
+                        title="Bấm để xem danh sách nhân sự đang đi làm trong kỳ"
                       >
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <span className="reports-summary-label">Đang làm việc</span>
+                          <span className="reports-summary-label">Đang đi làm</span>
                           <span className="badge reports-summary-badge">ACTIVE</span>
                         </div>
                         <div className="reports-summary-count">
@@ -1915,71 +1971,25 @@ export function ReportsPage({ user }: ReportsPageProps) {
                     </div>
                   </div>
 
-                  {/* PHẦN 2: BÁO CÁO CƠ CẤU THÔNG TIN NHÂN SỰ: TRÌNH ĐỘ, MỨC LƯƠNG, THÂM NIÊN */}
-                  <div className="card reports-summary-panel">
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '14px' }}>
-                      <div>
-                        <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 600, color: 'var(--text-primary)' }}>
-                          Báo cáo thống kê các thông tin về nhân sự: Trình độ, Mức lương & Thâm niên
-                        </h3>
-                        <p style={{ margin: '4px 0 0 0', fontSize: '12.5px', color: 'var(--text-secondary)' }}>
-                          Phân tích trình độ chuyên môn, phân khúc lương thỏa thuận hợp đồng và thâm niên công tác của {demographics?.total_employees || 0} nhân sự đang làm việc
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        onClick={handleDemographicsOverviewClick}
-                        style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
-                      >
-                        <TableIcon size={14} />
-                        Bảng tổng hợp Trình độ • Mức lương • Thâm niên ({demographics?.total_employees || 0})
-                      </button>
+                  {/* Thanh tiêu đề gọn cho 4 biểu đồ cơ cấu nhân sự (không lặp 3 thẻ thừa) */}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+                    <div>
+                      <h3 style={{ margin: 0, fontSize: '15.5px', fontWeight: 700, color: 'var(--text-primary)' }}>
+                        Phân tích cơ cấu nhân sự đang công tác ({demographics?.total_employees || 0} nhân sự)
+                      </h3>
+                      <p style={{ margin: '3px 0 0 0', fontSize: '12.5px', color: 'var(--text-secondary)' }}>
+                        Lương HĐ trung bình: <strong>{formatFullCurrency(demographics?.summary?.avg_basic_salary || 0)}</strong> ({formatChartCurrency(demographics?.summary?.min_basic_salary || 0)} → {formatChartCurrency(demographics?.summary?.max_basic_salary || 0)}) · Thâm niên TB: <strong>{demographics?.summary?.avg_seniority_years || 0} năm</strong> (nhóm chủ đạo: {demographics?.summary?.top_seniority_group || '—'})
+                      </p>
                     </div>
-
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
-                      <div
-                        onClick={handleDemographicsOverviewClick}
-                        className="reports-summary-tile"
-                        title="Bấm để xem chi tiết trình độ học vấn từng nhân sự"
-                      >
-                        <div style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-secondary)' }}>1. Cơ cấu trình độ học vấn</div>
-                        <div style={{ fontSize: '16px', fontWeight: 700, color: 'var(--text-primary)', marginTop: '4px' }}>
-                          {demographics?.education?.length || 0} bậc đào tạo
-                        </div>
-                        <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                          Chiếm tỷ trọng cao nhất: <strong style={{ color: 'var(--text-primary)' }}>{demographics?.summary?.top_education || '—'}</strong>
-                        </div>
-                      </div>
-
-                      <div
-                        onClick={handleDemographicsOverviewClick}
-                        className="reports-summary-tile"
-                        title="Bấm để xem chi tiết mức lương hợp đồng từng nhân sự"
-                      >
-                        <div style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-secondary)' }}>2. Mức lương HĐ trung bình</div>
-                        <div style={{ fontSize: '16px', fontWeight: 700, color: 'var(--reports-info-text)', marginTop: '4px', fontFamily: 'monospace' }}>
-                          {formatFullCurrency(demographics?.summary?.avg_basic_salary || 0)}
-                        </div>
-                        <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                          Biên độ: {formatChartCurrency(demographics?.summary?.min_basic_salary || 0)} → {formatChartCurrency(demographics?.summary?.max_basic_salary || 0)}
-                        </div>
-                      </div>
-
-                      <div
-                        onClick={handleDemographicsOverviewClick}
-                        className="reports-summary-tile"
-                        title="Bấm để xem chi tiết thâm niên từng nhân sự"
-                      >
-                        <div style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-secondary)' }}>3. Thâm niên công tác trung bình</div>
-                        <div style={{ fontSize: '16px', fontWeight: 700, color: 'var(--reports-success-text)', marginTop: '4px' }}>
-                          {demographics?.summary?.avg_seniority_years || 0} năm
-                        </div>
-                        <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                          Nhóm chủ đạo: <strong style={{ color: 'var(--text-primary)' }}>{demographics?.summary?.top_seniority_group || '—'}</strong>
-                        </div>
-                      </div>
-                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={handleDemographicsOverviewClick}
+                      style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
+                    >
+                      <TableIcon size={14} />
+                      Xem bảng tổng hợp nhân sự ({demographics?.total_employees || 0})
+                    </button>
                   </div>
 
                   <div className="charts-grid-2">
@@ -2004,12 +2014,12 @@ export function ReportsPage({ user }: ReportsPageProps) {
                             >
                               <defs>
                                 <linearGradient id="colorHired" x1="0" y1="0" x2="0" y2="1">
-                                  <stop offset="5%" stopColor={CHART_COLORS.primary} stopOpacity={0.4} />
-                                  <stop offset="95%" stopColor={CHART_COLORS.primary} stopOpacity={0} />
+                                  <stop offset="5%" stopColor="var(--chart-2)" stopOpacity={0.35} />
+                                  <stop offset="95%" stopColor="var(--chart-2)" stopOpacity={0} />
                                 </linearGradient>
                                 <linearGradient id="colorActive" x1="0" y1="0" x2="0" y2="1">
-                                  <stop offset="5%" stopColor={CHART_COLORS.success} stopOpacity={0.3} />
-                                  <stop offset="95%" stopColor={CHART_COLORS.success} stopOpacity={0} />
+                                  <stop offset="5%" stopColor="var(--chart-1)" stopOpacity={0.28} />
+                                  <stop offset="95%" stopColor="var(--chart-1)" stopOpacity={0} />
                                 </linearGradient>
                               </defs>
                               <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle, #f1f5f9)" />
@@ -2021,7 +2031,8 @@ export function ReportsPage({ user }: ReportsPageProps) {
                                 type="monotone"
                                 dataKey="active_total"
                                 name="Quân số tích luỹ"
-                                stroke={CHART_COLORS.success}
+                                stroke="var(--chart-1)"
+                                strokeWidth={2}
                                 fillOpacity={1}
                                 fill="url(#colorActive)"
                                 isAnimationActive={isChartAnimated}
@@ -2030,7 +2041,8 @@ export function ReportsPage({ user }: ReportsPageProps) {
                                 type="monotone"
                                 dataKey="hired"
                                 name="Tuyển mới"
-                                stroke={CHART_COLORS.primary}
+                                stroke="var(--chart-2)"
+                                strokeWidth={2}
                                 fillOpacity={1}
                                 fill="url(#colorHired)"
                                 isAnimationActive={isChartAnimated}
@@ -2071,7 +2083,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
                                 isAnimationActive={isChartAnimated}
                               >
                                 {demographics.education.map((_, index) => (
-                                  <Cell key={`edu-cell-${index}`} fill={PALETTE_CATEGORIES[index % PALETTE_CATEGORIES.length]} />
+                                  <Cell key={`edu-cell-${index}`} fill={MUTED_CHART_PALETTE[index % MUTED_CHART_PALETTE.length]} />
                                 ))}
                               </Bar>
                             </BarChart>
@@ -2105,7 +2117,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
                               <Bar
                                 dataKey="total"
                                 name="Số lượng"
-                                fill={CHART_COLORS.indigo}
+                                fill="var(--chart-1)"
                                 radius={[0, 4, 4, 0]}
                                 onClick={(entry) => handleSalaryBarClick(entry)}
                                 style={{ cursor: 'pointer' }}
@@ -2117,53 +2129,88 @@ export function ReportsPage({ user }: ReportsPageProps) {
                       </div>
                     </div>
 
-                    {/* Biểu đồ 4: PieChart Thâm niên công tác */}
+                    {/* Biểu đồ 4: PieChart Thâm niên công tác (fix lỗi 4000% + legend sạch) */}
                     <div className="chart-card">
                       <div className="chart-card-header">
                         <div>
                           <h3 className="chart-card-title">Thâm niên gắn bó với TechZone</h3>
-                          <p className="chart-card-desc">Phân bố nhân sự theo khoảng thời gian làm việc thực tế</p>
+                          <p className="chart-card-desc">Phân bố nhân sự đang công tác theo thời gian làm việc thực tế (Bấm để xem chi tiết)</p>
                         </div>
                       </div>
                       <div className="chart-container-wrapper">
                         {!demographics?.seniority || demographics.seniority.length === 0 ? (
                           <div className="chart-empty-state">Chưa có dữ liệu thâm niên</div>
-                        ) : (
-                          <ResponsiveContainer width="100%" height="100%">
-                            <PieChart>
-                              <Pie
-                                data={demographics.seniority}
-                                dataKey="total"
-                                nameKey="seniority_group"
-                                cx="50%"
-                                cy="50%"
-                                innerRadius={55}
-                                outerRadius={85}
-                                paddingAngle={4}
-                                label={({ name, percent }: any) => `${name}: ${((percent || 0) * 100).toFixed(0)}%`}
-                                labelLine={false}
-                                onClick={(entry) => handleSeniorityPieClick(entry)}
-                                style={{ cursor: 'pointer' }}
-                                isAnimationActive={isChartAnimated}
-                              >
-                                {demographics.seniority.map((_, index) => (
-                                  <Cell key={`sen-cell-${index}`} fill={PALETTE_CATEGORIES[index % PALETTE_CATEGORIES.length]} />
-                                ))}
-                              </Pie>
-                              <Tooltip content={<CustomChartTooltip />} />
-                              <Legend formatter={reportLegendLabel} wrapperStyle={{ fontSize: '12px' }} />
-                            </PieChart>
-                          </ResponsiveContainer>
-                        )}
+                        ) : (() => {
+                          const totalSen = demographics.seniority.reduce((s: number, it: any) => s + Number(it.total || 0), 0) || 1
+                          return (
+                            <div className="reports-donut-split">
+                              <div style={{ width: '100%', height: '240px' }}>
+                                <ResponsiveContainer width="100%" height="100%">
+                                  <PieChart>
+                                    <Pie
+                                      data={demographics.seniority}
+                                      dataKey="total"
+                                      nameKey="seniority_group"
+                                      cx="50%"
+                                      cy="50%"
+                                      innerRadius={52}
+                                      outerRadius={82}
+                                      paddingAngle={4}
+                                      label={false}
+                                      onClick={(entry) => handleSeniorityPieClick(entry)}
+                                      style={{ cursor: 'pointer' }}
+                                      isAnimationActive={isChartAnimated}
+                                    >
+                                      {demographics.seniority.map((_, index) => (
+                                        <Cell key={`sen-cell-${index}`} fill={MUTED_CHART_PALETTE[index % MUTED_CHART_PALETTE.length]} />
+                                      ))}
+                                    </Pie>
+                                    <Tooltip
+                                      content={
+                                        <CustomChartTooltip
+                                          formatter={(val: any) => `${val} nhân sự (${((Number(val || 0) / totalSen) * 100).toFixed(1)}%)`}
+                                        />
+                                      }
+                                    />
+                                  </PieChart>
+                                </ResponsiveContainer>
+                              </div>
+                              <ul className="reports-donut-legend">
+                                {demographics.seniority.map((item: any, index: number) => {
+                                  const pct = ((Number(item.total || 0) / totalSen) * 100).toFixed(1)
+                                  return (
+                                    <li
+                                      key={item.seniority_group || index}
+                                      className="reports-donut-legend-item"
+                                      onClick={() => handleSeniorityPieClick(item)}
+                                    >
+                                      <span className="reports-donut-legend-left">
+                                        <span
+                                          className="reports-donut-legend-swatch"
+                                          style={{ backgroundColor: MUTED_CHART_PALETTE[index % MUTED_CHART_PALETTE.length] }}
+                                        />
+                                        <span className="reports-donut-legend-name">{item.seniority_group}</span>
+                                      </span>
+                                      <span className="reports-donut-legend-val">
+                                        {item.total} NS
+                                        <span className="reports-donut-legend-pct">({pct}%)</span>
+                                      </span>
+                                    </li>
+                                  )
+                                })}
+                              </ul>
+                            </div>
+                          )
+                        })()}
                       </div>
                     </div>
                   </div>
 
-                  {/* Bảng phân bổ cơ sở */}
+                  {/* Bảng phân bổ cơ sở (đồng bộ header xanh navy) */}
                   <div className="card">
                     <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                       <div>
-                        <h3 className="card-title">Chi tiết phân bổ nhân lực & quỹ lương theo Chi nhánh / Phòng ban</h3>
+                        <h3 className="card-title">Chi tiết phân bổ nhân lực & quỹ lương HĐ theo Chi nhánh / Phòng ban</h3>
                         <p style={{ margin: '2px 0 0 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
                           Đối soát quân số: Tổng biên chế = Chính thức + Thử việc + Nghỉ phép + Nghỉ việc (Bấm vào từng cơ sở để xem danh sách)
                         </p>
@@ -2172,75 +2219,77 @@ export function ReportsPage({ user }: ReportsPageProps) {
                         {monthlyStatusList.length} Cơ sở hoạt động
                       </span>
                     </div>
-                    <div className="table-responsive">
-                      <table className="table data-table">
-                        <thead>
-                          <tr>
-                            <th>Cơ sở / Đơn vị</th>
-                            <th style={{ textAlign: 'center' }}>Tổng biên chế</th>
-                            <th style={{ textAlign: 'center' }}>Chính thức</th>
-                            <th style={{ textAlign: 'center' }}>Thử việc</th>
-                            <th style={{ textAlign: 'center' }}>Nghỉ phép</th>
-                            <th style={{ textAlign: 'center' }}>Nghỉ việc</th>
-                            <th style={{ textAlign: 'right' }}>Quỹ lương cơ bản HĐ</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {monthlyStatusList.length === 0 ? (
+                    <div className="card-body" style={{ paddingTop: '12px' }}>
+                      <div className="reports-pro-table-wrap">
+                        <table className="reports-pro-table">
+                          <thead>
                             <tr>
-                              <td colSpan={7} style={{ textAlign: 'center', padding: '24px', color: 'var(--text-tertiary)' }}>
-                                Chưa có dữ liệu cơ sở
-                              </td>
+                              <th style={{ textAlign: 'left' }}>Cơ sở / Đơn vị</th>
+                              <th style={{ textAlign: 'center' }}>Tổng biên chế</th>
+                              <th style={{ textAlign: 'center' }}>Chính thức</th>
+                              <th style={{ textAlign: 'center' }}>Thử việc</th>
+                              <th style={{ textAlign: 'center' }}>Nghỉ phép</th>
+                              <th style={{ textAlign: 'center' }}>Nghỉ việc</th>
+                              <th style={{ textAlign: 'right' }}>Quỹ lương cơ bản HĐ</th>
                             </tr>
-                          ) : (
-                            monthlyStatusList.map((s) => (
-                              <tr
-                                key={s.store_id}
-                                onClick={() => handleStoreRowClick(s)}
-                                style={{ cursor: 'pointer' }}
-                                title="Bấm vào để xem danh sách nhân sự cơ sở này"
-                              >
-                                <td style={{ fontWeight: 500, color: 'var(--text-primary)' }}>
-                                  <span style={{ textDecoration: 'underline', textDecorationStyle: 'dotted' }}>{s.store_name}</span>
-                                </td>
-                                <td style={{ textAlign: 'center', fontWeight: 700 }}>{s.total_staff}</td>
-                                <td style={{ textAlign: 'center', color: 'var(--status-success)', fontWeight: 600 }}>{s.active_staff}</td>
-                                <td style={{ textAlign: 'center', color: 'var(--status-info, #2563eb)' }}>{s.probation_staff || 0}</td>
-                                <td style={{ textAlign: 'center', color: 'var(--status-warning)' }}>{s.on_leave_staff || 0}</td>
-                                <td style={{ textAlign: 'center', color: s.resigned_staff ? 'var(--status-danger)' : 'var(--text-tertiary)', fontWeight: s.resigned_staff ? 600 : 400 }}>{s.resigned_staff || 0}</td>
-                                <td style={{ textAlign: 'right', fontFamily: 'monospace', fontWeight: 600 }}>
-                                  {formatFullCurrency(s.total_contract_salary || 0)}
+                          </thead>
+                          <tbody>
+                            {monthlyStatusList.length === 0 ? (
+                              <tr>
+                                <td colSpan={7} style={{ textAlign: 'center', padding: '24px', color: 'var(--text-tertiary)' }}>
+                                  Chưa có dữ liệu cơ sở
                                 </td>
                               </tr>
-                            ))
+                            ) : (
+                              monthlyStatusList.map((s) => (
+                                <tr
+                                  key={s.store_id}
+                                  onClick={() => handleStoreRowClick(s)}
+                                  style={{ cursor: 'pointer' }}
+                                  title="Bấm vào để xem danh sách nhân sự cơ sở này"
+                                >
+                                  <td style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
+                                    {s.store_name}
+                                  </td>
+                                  <td style={{ textAlign: 'center', fontWeight: 700 }}>{s.total_staff}</td>
+                                  <td style={{ textAlign: 'center', fontWeight: 600, color: 'var(--text-primary)' }}>{s.active_staff}</td>
+                                  <td style={{ textAlign: 'center', color: 'var(--text-secondary)' }}>{s.probation_staff || 0}</td>
+                                  <td style={{ textAlign: 'center', color: 'var(--text-secondary)' }}>{s.on_leave_staff || 0}</td>
+                                  <td style={{ textAlign: 'center', color: s.resigned_staff ? 'var(--status-error)' : 'var(--text-tertiary)', fontWeight: s.resigned_staff ? 600 : 400 }}>{s.resigned_staff || 0}</td>
+                                  <td style={{ textAlign: 'right', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                                    {formatFullCurrency(s.total_contract_salary || 0)}
+                                  </td>
+                                </tr>
+                              ))
+                            )}
+                          </tbody>
+                          {monthlyStatusList.length > 0 && (
+                            <tfoot>
+                              <tr>
+                                <td>TỔNG CỘNG TOÀN HỆ THỐNG</td>
+                                <td style={{ textAlign: 'center' }}>
+                                  {monthlyStatusList.reduce((acc, s) => acc + (s.total_staff || 0), 0)}
+                                </td>
+                                <td style={{ textAlign: 'center' }}>
+                                  {monthlyStatusList.reduce((acc, s) => acc + (s.active_staff || 0), 0)}
+                                </td>
+                                <td style={{ textAlign: 'center' }}>
+                                  {monthlyStatusList.reduce((acc, s) => acc + (s.probation_staff || 0), 0)}
+                                </td>
+                                <td style={{ textAlign: 'center' }}>
+                                  {monthlyStatusList.reduce((acc, s) => acc + (s.on_leave_staff || 0), 0)}
+                                </td>
+                                <td style={{ textAlign: 'center' }}>
+                                  {monthlyStatusList.reduce((acc, s) => acc + (s.resigned_staff || 0), 0)}
+                                </td>
+                                <td style={{ textAlign: 'right' }}>
+                                  {formatFullCurrency(monthlyStatusList.reduce((acc, s) => acc + (s.total_contract_salary || 0), 0))}
+                                </td>
+                              </tr>
+                            </tfoot>
                           )}
-                        </tbody>
-                        {monthlyStatusList.length > 0 && (
-                          <tfoot>
-                            <tr style={{ backgroundColor: 'var(--surface-subtle)', fontWeight: 700 }}>
-                              <td>TỔNG CỘNG TOÀN HỆ THỐNG</td>
-                              <td style={{ textAlign: 'center' }}>
-                                {monthlyStatusList.reduce((acc, s) => acc + (s.total_staff || 0), 0)}
-                              </td>
-                              <td style={{ textAlign: 'center', color: 'var(--status-success)' }}>
-                                {monthlyStatusList.reduce((acc, s) => acc + (s.active_staff || 0), 0)}
-                              </td>
-                              <td style={{ textAlign: 'center', color: 'var(--status-info, #2563eb)' }}>
-                                {monthlyStatusList.reduce((acc, s) => acc + (s.probation_staff || 0), 0)}
-                              </td>
-                              <td style={{ textAlign: 'center', color: 'var(--status-warning)' }}>
-                                {monthlyStatusList.reduce((acc, s) => acc + (s.on_leave_staff || 0), 0)}
-                              </td>
-                              <td style={{ textAlign: 'center', color: 'var(--status-danger)' }}>
-                                {monthlyStatusList.reduce((acc, s) => acc + (s.resigned_staff || 0), 0)}
-                              </td>
-                              <td style={{ textAlign: 'right', fontFamily: 'monospace', color: 'var(--reports-info-text)' }}>
-                                {formatFullCurrency(monthlyStatusList.reduce((acc, s) => acc + (s.total_contract_salary || 0), 0))}
-                              </td>
-                            </tr>
-                          </tfoot>
-                        )}
-                      </table>
+                        </table>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -2251,13 +2300,28 @@ export function ReportsPage({ user }: ReportsPageProps) {
               {/* ========================================================================= */}
               {activeTab === 'payroll' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+                  {(!payrollFund?.total_gross_income || payrollFund.total_gross_income === 0) && latestPopulatedPayrollPeriod && latestPopulatedPayrollPeriod !== period && (
+                    <div className="reports-empty-period-banner">
+                      <span>
+                        Kỳ <strong>{period}</strong> chưa phát sinh bảng lương chi trả. Bạn có thể chuyển nhanh sang kỳ gần nhất đã chốt lương.
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => setPeriod(latestPopulatedPayrollPeriod)}
+                      >
+                        Xem kỳ gần nhất ({latestPopulatedPayrollPeriod})
+                      </button>
+                    </div>
+                  )}
+
                   <div className="charts-grid-2">
                     {/* Biểu đồ 1: ComposedChart Xu hướng quỹ lương */}
                     <div className="chart-card">
                       <div className="chart-card-header">
                         <div>
                           <h3 className="chart-card-title">Biến động quỹ chi trả tiền lương qua các kỳ</h3>
-                          <p className="chart-card-desc">So sánh tổng thu nhập Gross, thực nhận Net và chi phí bảo hiểm (Bấm vào cột tháng để xem bảng lương)</p>
+                          <p className="chart-card-desc">So sánh tổng thu nhập Gross, thực chi Net và trích nộp BHXH (Bấm vào cột tháng để xem phiếu lương)</p>
                         </div>
                       </div>
                       <div className="chart-container-wrapper">
@@ -2272,7 +2336,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
                               style={{ cursor: 'pointer' }}
                             >
                               <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle, #f1f5f9)" />
-                              <XAxis dataKey="period" stroke="var(--text-tertiary)" fontSize={11} />
+                              <XAxis dataKey="period" interval={0} stroke="var(--text-tertiary)" fontSize={11} />
                               <YAxis
                                 stroke="var(--text-tertiary)"
                                 fontSize={11}
@@ -2289,7 +2353,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
                               <Bar
                                 dataKey="gross_total"
                                 name="Tổng Gross"
-                                fill="var(--reports-info-text)"
+                                fill="var(--chart-1)"
                                 radius={[4, 4, 0, 0]}
                                 isAnimationActive={isChartAnimated}
                                 onClick={(entry) => handlePayrollTrendClick(entry)}
@@ -2298,7 +2362,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
                               <Bar
                                 dataKey="net_total"
                                 name="Thực chi Net"
-                                fill="var(--reports-success-text)"
+                                fill="var(--chart-2)"
                                 radius={[4, 4, 0, 0]}
                                 isAnimationActive={isChartAnimated}
                                 onClick={(entry) => handlePayrollTrendClick(entry)}
@@ -2308,7 +2372,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
                                 type="monotone"
                                 dataKey="insurance_total"
                                 name="Trích nộp BHXH"
-                                stroke={CHART_COLORS.error}
+                                stroke="var(--chart-4)"
                                 strokeWidth={2}
                                 isAnimationActive={isChartAnimated}
                               />
@@ -2318,59 +2382,91 @@ export function ReportsPage({ user }: ReportsPageProps) {
                       </div>
                     </div>
 
-                    {/* Biểu đồ 2: PieChart Cơ cấu quỹ lương kỳ hiện tại */}
+                    {/* Biểu đồ 2: Cơ cấu thu nhập Gross (100% Gross, không trộn khấu trừ) */}
                     <div className="chart-card">
                       <div className="chart-card-header">
                         <div>
-                          <h3 className="chart-card-title">Cơ cấu quỹ lương tháng {period}</h3>
-                          <p className="chart-card-desc">Tỷ trọng các cấu phần thu nhập, phụ cấp, thưởng và trích nộp (Bấm vào để xem chi tiết)</p>
+                          <h3 className="chart-card-title">Cơ cấu thu nhập Gross tháng {period}</h3>
+                          <p className="chart-card-desc">Tỷ trọng cấu phần thu nhập trước khấu trừ (tổng = 100% Gross · Bấm để xem chi tiết)</p>
                         </div>
                       </div>
                       <div className="chart-container-wrapper">
                         {payrollBreakdownData.length === 0 ? (
-                          <div className="chart-empty-state">Kỳ lương này chưa phát sinh dữ liệu chi trả</div>
-                        ) : (
-                          <ResponsiveContainer width="100%" height="100%">
-                            <PieChart>
-                              <Pie
-                                data={payrollBreakdownData}
-                                dataKey="value"
-                                nameKey="name"
-                                cx="50%"
-                                cy="50%"
-                                innerRadius={55}
-                                outerRadius={85}
-                                paddingAngle={3}
-                                label={({ name, percent }: any) => `${name}: ${((percent || 0) * 100).toFixed(1)}%`}
-                                labelLine={false}
-                                isAnimationActive={isChartAnimated}
-                                onClick={(entry) => handlePayrollBreakdownClick(entry)}
-                                style={{ cursor: 'pointer' }}
-                              >
-                                {payrollBreakdownData.map((entry, index) => (
-                                  <Cell key={`pay-breakdown-${index}`} fill={entry.color} />
-                                ))}
-                              </Pie>
-                              <Tooltip
-                                content={
-                                  <CustomChartTooltip
-                                    formatter={(val) => (typeof val === 'number' ? formatFullCurrency(val) : val)}
-                                  />
-                                }
-                              />
-                              <Legend formatter={reportLegendLabel} wrapperStyle={{ fontSize: '11.5px' }} />
-                            </PieChart>
-                          </ResponsiveContainer>
-                        )}
+                          <div className="chart-empty-state">Kỳ lương {period} chưa phát sinh dữ liệu chi trả</div>
+                        ) : (() => {
+                          const totalVal = payrollBreakdownData.reduce((s, it) => s + Number(it.value || 0), 0) || 1
+                          return (
+                            <div className="reports-donut-split">
+                              <div style={{ width: '100%', height: '240px' }}>
+                                <ResponsiveContainer width="100%" height="100%">
+                                  <PieChart>
+                                    <Pie
+                                      data={payrollBreakdownData}
+                                      dataKey="value"
+                                      nameKey="name"
+                                      cx="50%"
+                                      cy="50%"
+                                      innerRadius={52}
+                                      outerRadius={82}
+                                      paddingAngle={3}
+                                      label={false}
+                                      isAnimationActive={isChartAnimated}
+                                      onClick={(entry) => handlePayrollBreakdownClick(entry)}
+                                      style={{ cursor: 'pointer' }}
+                                    >
+                                      {payrollBreakdownData.map((entry, index) => (
+                                        <Cell key={`pay-breakdown-${index}`} fill={entry.color} />
+                                      ))}
+                                    </Pie>
+                                    <Tooltip
+                                      content={
+                                        <CustomChartTooltip
+                                          formatter={(val) => (typeof val === 'number' ? formatFullCurrency(val) : val)}
+                                        />
+                                      }
+                                    />
+                                  </PieChart>
+                                </ResponsiveContainer>
+                              </div>
+                              <ul className="reports-donut-legend">
+                                {payrollBreakdownData.map((item) => {
+                                  const pct = ((item.value / totalVal) * 100).toFixed(1)
+                                  return (
+                                    <li
+                                      key={item.name}
+                                      className="reports-donut-legend-item"
+                                      onClick={() => handlePayrollBreakdownClick(item)}
+                                    >
+                                      <span className="reports-donut-legend-left">
+                                        <span className="reports-donut-legend-swatch" style={{ backgroundColor: item.color }} />
+                                        <span className="reports-donut-legend-name">{item.name}</span>
+                                      </span>
+                                      <span className="reports-donut-legend-val">
+                                        {formatChartCurrency(item.value)}
+                                        <span className="reports-donut-legend-pct">({pct}%)</span>
+                                      </span>
+                                    </li>
+                                  )
+                                })}
+                              </ul>
+                            </div>
+                          )
+                        })()}
                       </div>
                     </div>
                   </div>
 
-                  {/* Bảng phân tích chi phí lương */}
+                  {/* Bảng đối soát quỹ lương theo Chi nhánh / Đơn vị (khớp 100%: Gross - BHXH - TNCN - Giảm trừ khác = Net) */}
                   <div className="card">
-                    <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <h3 className="card-title">Bảng tổng hợp thanh toán & đối soát lương tháng {period}</h3>
+                    <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+                      <div>
+                        <h3 className="card-title">Bảng tổng hợp & đối soát quỹ lương theo đơn vị — Tháng {period}</h3>
+                        <p style={{ margin: '3px 0 0 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
+                          Công thức đối soát: Thực lĩnh (Net) = Tổng Gross − BHXH (NLĐ) − Thuế TNCN − Giảm trừ khác (Bấm từng đơn vị để xem phiếu lương)
+                        </p>
+                      </div>
                       <button
+                        type="button"
                         className="btn btn-secondary btn-sm"
                         onClick={async () => {
                           try {
@@ -2386,32 +2482,96 @@ export function ReportsPage({ user }: ReportsPageProps) {
                         Tải bảng lương Excel
                       </button>
                     </div>
-                    <div className="card-body">
-                      <div className="stat-grid-4">
-                        <div className="stat-card" style={{ padding: '12px' }}>
-                          <span className="stat-card-label">Tổng thu nhập Gross</span>
-                          <div className="stat-card-value" style={{ fontSize: '18px', color: 'var(--reports-info-text)' }}>
-                            {formatFullCurrency(payrollFund?.total_gross_income || 0)}
-                          </div>
-                        </div>
-                        <div className="stat-card" style={{ padding: '12px' }}>
-                          <span className="stat-card-label">Tổng trích nộp BHXH</span>
-                          <div className="stat-card-value" style={{ fontSize: '18px', color: 'var(--reports-error-text)' }}>
-                            {formatFullCurrency(payrollFund?.total_insurance_deducted || 0)}
-                          </div>
-                        </div>
-                        <div className="stat-card" style={{ padding: '12px' }}>
-                          <span className="stat-card-label">Thuế TNCN khấu trừ</span>
-                          <div className="stat-card-value" style={{ fontSize: '18px', color: 'var(--role-director-text)' }}>
-                            {formatFullCurrency(payrollFund?.total_tax_deducted || 0)}
-                          </div>
-                        </div>
-                        <div className="stat-card" style={{ padding: '12px' }}>
-                          <span className="stat-card-label">Thực trả nhân viên (Net)</span>
-                          <div className="stat-card-value" style={{ fontSize: '18px', color: 'var(--reports-success-text)' }}>
-                            {formatFullCurrency(payrollFund?.total_net_salary || 0)}
-                          </div>
-                        </div>
+                    <div className="card-body" style={{ paddingTop: '12px' }}>
+                      <div className="reports-pro-table-wrap">
+                        <table className="reports-pro-table">
+                          <thead>
+                            <tr>
+                              <th style={{ textAlign: 'left' }}>Chi nhánh / Đơn vị</th>
+                              <th style={{ textAlign: 'center' }}>Số NS</th>
+                              <th style={{ textAlign: 'right' }}>Tổng Gross</th>
+                              <th style={{ textAlign: 'right' }}>BHXH (NLĐ)</th>
+                              <th style={{ textAlign: 'right' }}>Thuế TNCN</th>
+                              <th style={{ textAlign: 'right' }}>Giảm trừ khác</th>
+                              <th style={{ textAlign: 'right' }}>Thực lĩnh (Net)</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {(!payrollFund?.by_unit || payrollFund.by_unit.length === 0) ? (
+                              <tr>
+                                <td colSpan={7} style={{ textAlign: 'center', padding: '28px', color: 'var(--text-tertiary)' }}>
+                                  Chưa phát sinh bảng lương trong kỳ {period}
+                                </td>
+                              </tr>
+                            ) : (
+                              payrollFund.by_unit.map((u: any) => {
+                                const otherDed = Number(
+                                  u.other_deductions ?? Math.max(0, (u.total_gross || 0) - (u.total_net || 0) - (u.total_insurance || 0) - (u.total_tax || 0))
+                                )
+                                return (
+                                  <tr
+                                    key={u.unit_name}
+                                    style={{ cursor: 'pointer' }}
+                                    title="Bấm để xem phiếu lương chi tiết của đơn vị này"
+                                    onClick={() => {
+                                      const unitRows = (u.employees || []).map((emp: any) => ({
+                                        ...emp,
+                                        store_name: emp.cost_center || u.unit_name,
+                                        salary_period: period,
+                                      }))
+                                      openSubform({
+                                        title: `Bảng lương đơn vị: ${u.unit_name}`,
+                                        subtitle: `Kỳ ${period} · ${u.employee_count} nhân sự · Thực lĩnh Net: ${formatFullCurrency(u.total_net || 0)}`,
+                                        tag: 'Quỹ lương kỳ',
+                                        filterFields: PAYROLL_FILTER_FIELDS,
+                                        columns: PAYROLL_DRILLDOWN_COLUMNS,
+                                        data: unitRows,
+                                      })
+                                    }}
+                                  >
+                                    <td style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{u.unit_name}</td>
+                                    <td style={{ textAlign: 'center', fontWeight: 600 }}>{u.employee_count}</td>
+                                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>{formatFullCurrency(u.total_gross || 0)}</td>
+                                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap', color: 'var(--text-secondary)' }}>
+                                      {formatFullCurrency(u.total_insurance || 0)}
+                                    </td>
+                                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap', color: 'var(--text-secondary)' }}>{formatFullCurrency(u.total_tax || 0)}</td>
+                                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap', color: otherDed > 0 ? 'var(--text-primary)' : 'var(--text-tertiary)' }}>
+                                      {formatFullCurrency(otherDed)}
+                                    </td>
+                                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap', fontWeight: 700, color: 'var(--text-primary)' }}>
+                                      {formatFullCurrency(u.total_net || 0)}
+                                    </td>
+                                  </tr>
+                                )
+                              })
+                            )}
+                          </tbody>
+                          {payrollFund?.by_unit && payrollFund.by_unit.length > 0 && (
+                            <tfoot>
+                              <tr>
+                                <td>TỔNG CỘNG TOÀN HỆ THỐNG</td>
+                                <td style={{ textAlign: 'center' }}>{payrollFund.company_totals?.total_headcount || 0}</td>
+                                <td style={{ textAlign: 'right' }}>{formatFullCurrency(payrollFund.total_gross_income || 0)}</td>
+                                <td style={{ textAlign: 'right' }}>{formatFullCurrency(payrollFund.total_insurance_deducted || 0)}</td>
+                                <td style={{ textAlign: 'right' }}>{formatFullCurrency(payrollFund.total_tax_deducted || 0)}</td>
+                                <td style={{ textAlign: 'right' }}>
+                                  {formatFullCurrency(
+                                    payrollFund.total_other_deductions ??
+                                      Math.max(
+                                        0,
+                                        (payrollFund.total_gross_income || 0) -
+                                          (payrollFund.total_net_salary || 0) -
+                                          (payrollFund.total_insurance_deducted || 0) -
+                                          (payrollFund.total_tax_deducted || 0)
+                                      )
+                                  )}
+                                </td>
+                                <td style={{ textAlign: 'right' }}>{formatFullCurrency(payrollFund.total_net_salary || 0)}</td>
+                              </tr>
+                            </tfoot>
+                          )}
+                        </table>
                       </div>
                     </div>
                   </div>
@@ -2424,111 +2584,164 @@ export function ReportsPage({ user }: ReportsPageProps) {
               {activeTab === 'attendance' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
                   <div className="charts-grid-2">
-                    {/* Biểu đồ 1: Pie Tỷ lệ chuyên cần */}
+                    {/* Biểu đồ 1: Donut Chấm công + Legend sạch bên phải (không chồng nhãn) */}
                     <div className="chart-card">
                       <div className="chart-card-header">
                         <div>
                           <h3 className="chart-card-title">Tỷ lệ trạng thái chấm công tháng {period}</h3>
-                          <p className="chart-card-desc">Cơ cấu chuyên cần: Đúng giờ, Đi muộn, Về sớm, Nghỉ phép</p>
+                          <p className="chart-card-desc">Tổng {attendanceSummary?.total_records || 0} lượt chấm công (Bấm vào từng trạng thái để xem chi tiết)</p>
                         </div>
                       </div>
                       <div className="chart-container-wrapper">
                         {attendancePieData.length === 0 ? (
                           <div className="chart-empty-state">Chưa có dữ liệu chấm công kỳ này</div>
-                        ) : (
-                          <ResponsiveContainer width="100%" height="100%">
-                            <PieChart>
-                              <Pie
-                                data={attendancePieData}
-                                dataKey="value"
-                                nameKey="name"
-                                cx="50%"
-                                cy="50%"
-                                innerRadius={50}
-                                outerRadius={85}
-                                paddingAngle={3}
-                                label={({ name, percent }: any) => `${name}: ${((percent || 0) * 100).toFixed(0)}%`}
-                                labelLine={false}
-                                isAnimationActive={isChartAnimated}
-                                onClick={(entry) => handleAttendancePieClick(entry)}
-                                style={{ cursor: 'pointer' }}
-                              >
-                                {attendancePieData.map((entry, index) => (
-                                  <Cell key={`att-cell-${index}`} fill={entry.color} />
-                                ))}
-                              </Pie>
-                              <Tooltip
-                                content={
-                                  <CustomChartTooltip
-                                    formatter={(val: any) => `${val} lượt chấm công`}
-                                  />
-                                }
-                              />
-                              <Legend formatter={reportLegendLabel} wrapperStyle={{ fontSize: '12px' }} />
-                            </PieChart>
-                          </ResponsiveContainer>
-                        )}
+                        ) : (() => {
+                          const totalAtt = attendancePieData.reduce((s, it) => s + Number(it.value || 0), 0) || 1
+                          return (
+                            <div className="reports-donut-split">
+                              <div style={{ width: '100%', height: '240px' }}>
+                                <ResponsiveContainer width="100%" height="100%">
+                                  <PieChart>
+                                    <Pie
+                                      data={attendancePieData}
+                                      dataKey="value"
+                                      nameKey="name"
+                                      cx="50%"
+                                      cy="50%"
+                                      innerRadius={52}
+                                      outerRadius={82}
+                                      paddingAngle={2}
+                                      label={false}
+                                      isAnimationActive={isChartAnimated}
+                                      onClick={(entry) => handleAttendancePieClick(entry)}
+                                      style={{ cursor: 'pointer' }}
+                                    >
+                                      {attendancePieData.map((entry, index) => (
+                                        <Cell key={`att-cell-${index}`} fill={entry.color} />
+                                      ))}
+                                    </Pie>
+                                    <Tooltip
+                                      content={
+                                        <CustomChartTooltip
+                                          formatter={(val: any) => `${val} lượt (${((Number(val || 0) / totalAtt) * 100).toFixed(1)}%)`}
+                                        />
+                                      }
+                                    />
+                                  </PieChart>
+                                </ResponsiveContainer>
+                              </div>
+                              <ul className="reports-donut-legend">
+                                {attendancePieData.map((item) => {
+                                  const pct = ((item.value / totalAtt) * 100).toFixed(1)
+                                  return (
+                                    <li
+                                      key={item.status || item.name}
+                                      className="reports-donut-legend-item"
+                                      onClick={() => handleAttendancePieClick(item)}
+                                    >
+                                      <span className="reports-donut-legend-left">
+                                        <span className="reports-donut-legend-swatch" style={{ backgroundColor: item.color }} />
+                                        <span className="reports-donut-legend-name">{item.name}</span>
+                                      </span>
+                                      <span className="reports-donut-legend-val">
+                                        {item.value}
+                                        <span className="reports-donut-legend-pct">({pct}%)</span>
+                                      </span>
+                                    </li>
+                                  )
+                                })}
+                              </ul>
+                            </div>
+                          )
+                        })()}
                       </div>
                     </div>
 
-                    {/* Biểu đồ 2: Cơ cấu loại đơn nghỉ phép */}
+                    {/* Biểu đồ 2: Donut Nghỉ phép + Legend sạch bên phải (không cắt chữ) */}
                     <div className="chart-card">
                       <div className="chart-card-header">
                         <div>
                           <h3 className="chart-card-title">Cơ cấu loại nghỉ phép (Số ngày nghỉ)</h3>
-                          <p className="chart-card-desc">Phân loại ngày nghỉ: Phép năm, Nghỉ ốm, Thai sản, Việc riêng (Bấm vào để xem chi tiết)</p>
+                          <p className="chart-card-desc">Tổng {leaveSummary?.total_requests || 0} đơn nghỉ phép trong kỳ (Bấm để xem danh sách đơn)</p>
                         </div>
                       </div>
                       <div className="chart-container-wrapper">
                         {leavePieData.length === 0 ? (
                           <div className="chart-empty-state">Không có đơn xin nghỉ phép trong kỳ</div>
-                        ) : (
-                          <ResponsiveContainer width="100%" height="100%">
-                            <PieChart>
-                              <Pie
-                                data={leavePieData}
-                                dataKey="value"
-                                nameKey="name"
-                                cx="50%"
-                                cy="50%"
-                                innerRadius={50}
-                                outerRadius={85}
-                                paddingAngle={3}
-                                label={({ name, value }: any) => `${name}: ${value} ngày`}
-                                labelLine={false}
-                                isAnimationActive={isChartAnimated}
-                                onClick={(entry) => handleLeavePieClick(entry)}
-                                style={{ cursor: 'pointer' }}
-                              >
-                                {leavePieData.map((entry, index) => (
-                                  <Cell key={`leave-cell-${index}`} fill={entry.color} />
-                                ))}
-                              </Pie>
-                              <Tooltip
-                                content={
-                                  <CustomChartTooltip
-                                    formatter={(val: any, _name?: string, item?: any) => `${val} ngày nghỉ (${item?.payload?.count || 1} đơn)`}
-                                  />
-                                }
-                              />
-                              <Legend formatter={reportLegendLabel} wrapperStyle={{ fontSize: '12px' }} />
-                            </PieChart>
-                          </ResponsiveContainer>
-                        )}
+                        ) : (() => {
+                          const totalDays = leavePieData.reduce((s, it) => s + Number(it.value || 0), 0) || 1
+                          return (
+                            <div className="reports-donut-split">
+                              <div style={{ width: '100%', height: '240px' }}>
+                                <ResponsiveContainer width="100%" height="100%">
+                                  <PieChart>
+                                    <Pie
+                                      data={leavePieData}
+                                      dataKey="value"
+                                      nameKey="name"
+                                      cx="50%"
+                                      cy="50%"
+                                      innerRadius={52}
+                                      outerRadius={82}
+                                      paddingAngle={3}
+                                      label={false}
+                                      isAnimationActive={isChartAnimated}
+                                      onClick={(entry) => handleLeavePieClick(entry)}
+                                      style={{ cursor: 'pointer' }}
+                                    >
+                                      {leavePieData.map((entry, index) => (
+                                        <Cell key={`leave-cell-${index}`} fill={entry.color} />
+                                      ))}
+                                    </Pie>
+                                    <Tooltip
+                                      content={
+                                        <CustomChartTooltip
+                                          formatter={(val: any, _name?: string, item?: any) => `${val} ngày nghỉ (${item?.payload?.count || 1} đơn)`}
+                                        />
+                                      }
+                                    />
+                                  </PieChart>
+                                </ResponsiveContainer>
+                              </div>
+                              <ul className="reports-donut-legend">
+                                {leavePieData.map((item) => {
+                                  const pct = ((item.value / totalDays) * 100).toFixed(1)
+                                  return (
+                                    <li
+                                      key={item.name}
+                                      className="reports-donut-legend-item"
+                                      onClick={() => handleLeavePieClick(item)}
+                                    >
+                                      <span className="reports-donut-legend-left">
+                                        <span className="reports-donut-legend-swatch" style={{ backgroundColor: item.color }} />
+                                        <span className="reports-donut-legend-name">{item.name}</span>
+                                      </span>
+                                      <span className="reports-donut-legend-val">
+                                        {item.value} ngày
+                                        <span className="reports-donut-legend-pct">({pct}%)</span>
+                                      </span>
+                                    </li>
+                                  )
+                                })}
+                              </ul>
+                            </div>
+                          )
+                        })()}
                       </div>
                     </div>
                   </div>
 
-                  {/* Thẻ tóm tắt chỉ số Chuyên cần & Nghỉ phép */}
+                  {/* Bảng tổng hợp chuyên cần theo điểm bán (bỏ lặp KPI đã có trên cùng, đồng bộ bảng xanh navy) */}
                   <div className="card">
-                    <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
                       <div>
-                        <h3 className="card-title">Chỉ số vận hành chuyên cần & Kỷ luật lao động tháng {period}</h3>
+                        <h3 className="card-title">Chi tiết chuyên cần & nghỉ phép theo điểm bán — Tháng {period}</h3>
                         <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: 'var(--text-secondary)' }}>
-                          Tổng hợp giờ công, làm thêm OT và tình hình giải quyết chế độ nghỉ phép toàn chuỗi cửa hàng
+                          Ghi nhận <strong>{(attendanceSummary?.total_records || 0).toLocaleString('vi-VN')} lượt chấm công</strong> · <strong>{leaveSummary?.total_requests || 0} đơn nghỉ phép</strong> ({leavePieData.reduce((s, it) => s + Number(it.value || 0), 0).toLocaleString('vi-VN')} ngày nghỉ) — Bấm vào từng cơ sở để xem chi tiết
                         </p>
                       </div>
                       <button
+                        type="button"
                         className="btn btn-secondary btn-sm"
                         onClick={handleExportOverviewExcel}
                         disabled={isExportingExcel}
@@ -2542,42 +2755,14 @@ export function ReportsPage({ user }: ReportsPageProps) {
                         {isExportingExcel ? 'Đang xuất...' : 'Xuất Excel Chấm công & Phép'}
                       </button>
                     </div>
-                    <div className="card-body">
-                      <div className="stat-grid-4">
-                        <div className="stat-card" style={{ padding: '12px' }}>
-                          <span className="stat-card-label">Tổng lượt chấm công</span>
-                          <div className="stat-card-value" style={{ fontSize: '18px' }}>
-                            {attendanceSummary?.total_records || 0} lượt
-                          </div>
-                        </div>
-                        <div className="stat-card" style={{ padding: '12px' }}>
-                          <span className="stat-card-label">Tỷ lệ đúng giờ tiêu chuẩn</span>
-                          <div className="stat-card-value" style={{ fontSize: '18px', color: 'var(--reports-success-text)' }}>
-                            {attendanceSummary?.on_time_rate ? `${attendanceSummary.on_time_rate.toFixed(1)}%` : '0%'}
-                          </div>
-                        </div>
-                        <div className="stat-card" style={{ padding: '12px' }}>
-                          <span className="stat-card-label">Tổng giờ làm việc & OT</span>
-                          <div className="stat-card-value" style={{ fontSize: '18px', color: 'var(--reports-info-text)' }}>
-                            {attendanceSummary?.total_working_hours || 0}h <span style={{ fontSize: '12px', color: 'var(--reports-warning-text)' }}>(OT: {attendanceSummary?.total_ot_hours || 0}h)</span>
-                          </div>
-                        </div>
-                        <div className="stat-card" style={{ padding: '12px' }}>
-                          <span className="stat-card-label">Tổng số đơn nghỉ phép</span>
-                          <div className="stat-card-value" style={{ fontSize: '18px', color: CHART_COLORS.indigo }}>
-                            {leaveSummary?.total_requests || 0} đơn
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Bảng chi tiết chuyên cần theo điểm bán */}
-                      <div style={{ marginTop: '20px', overflowX: 'auto' }}>
-                        <table className="table" style={{ width: '100%', fontSize: '13px' }}>
+                    <div className="card-body" style={{ paddingTop: '12px' }}>
+                      <div className="reports-pro-table-wrap">
+                        <table className="reports-pro-table">
                           <thead>
                             <tr>
-                              <th style={{ width: '50px', textAlign: 'center' }}>STT</th>
-                              <th>Điểm bán / Cơ sở</th>
-                              <th style={{ textAlign: 'center' }}>Quân số</th>
+                              <th style={{ width: '52px', textAlign: 'center' }}>STT</th>
+                              <th style={{ textAlign: 'left' }}>Điểm bán / Cơ sở</th>
+                              <th style={{ textAlign: 'center' }}>Quân số công tác</th>
                               <th style={{ textAlign: 'center' }}>Đúng giờ</th>
                               <th style={{ textAlign: 'right' }}>Giờ làm thực tế</th>
                               <th style={{ textAlign: 'right' }}>Giờ tăng ca (OT)</th>
@@ -2597,25 +2782,25 @@ export function ReportsPage({ user }: ReportsPageProps) {
 
                               return (
                                 <tr
-                                  key={store.store_id || idx}
+                                  key={store.store_id ?? idx}
                                   onClick={() => handleStoreAttendanceRowClick(store)}
                                   style={{ cursor: 'pointer' }}
                                   title="Bấm vào để xem danh sách chấm công của cơ sở này"
                                 >
-                                  <td style={{ textAlign: 'center' }}>{idx + 1}</td>
-                                  <td style={{ fontWeight: 600 }}>
-                                    <span style={{ textDecoration: 'underline', textDecorationStyle: 'dotted' }}>{store.store_name}</span>
+                                  <td style={{ textAlign: 'center', color: 'var(--text-tertiary)' }}>{idx + 1}</td>
+                                  <td style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
+                                    {store.store_name}
                                   </td>
                                   <td style={{ textAlign: 'center' }}>{store.working_staff ?? store.active_staff ?? 0} NS</td>
                                   <td style={{ textAlign: 'center' }}>
                                     <span className={`badge ${badgeColor}`} style={{ fontSize: '11px' }}>
-                                      {stats.totalRecords > 0 ? `${stats.onTimeRate.toFixed(1)}%` : '---'}
+                                      {stats.totalRecords > 0 ? `${stats.onTimeRate.toFixed(1)}%` : '—'}
                                     </span>
                                   </td>
-                                  <td style={{ textAlign: 'right', fontFamily: 'monospace' }}>
+                                  <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                                     {stats.workingHours.toLocaleString('vi-VN')}h
                                   </td>
-                                  <td style={{ textAlign: 'right', fontFamily: 'monospace', color: stats.otHours > 0 ? 'var(--reports-warning-text)' : 'inherit', fontWeight: stats.otHours > 0 ? 600 : 400 }}>
+                                  <td style={{ textAlign: 'right', whiteSpace: 'nowrap', color: stats.otHours > 0 ? 'var(--reports-warning-text)' : 'var(--text-tertiary)', fontWeight: stats.otHours > 0 ? 600 : 400 }}>
                                     {stats.otHours.toLocaleString('vi-VN')}h
                                   </td>
                                   <td style={{ textAlign: 'center' }}>
@@ -2629,26 +2814,22 @@ export function ReportsPage({ user }: ReportsPageProps) {
                           </tbody>
                           {monthlyStatusList.length > 0 && (
                             <tfoot>
-                              <tr style={{ backgroundColor: 'var(--surface-subtle)', fontWeight: 700 }}>
-                                <td colSpan={2} style={{ textAlign: 'center' }}>TỔNG CỘNG / TRUNG BÌNH HỆ THỐNG</td>
+                              <tr>
+                                <td colSpan={2} style={{ textAlign: 'left' }}>TỔNG CỘNG / TRUNG BÌNH HỆ THỐNG</td>
                                 <td style={{ textAlign: 'center' }}>
                                   {monthlyStatusList.reduce((acc, s) => acc + (s.working_staff ?? s.active_staff ?? 0), 0)} NS
                                 </td>
                                 <td style={{ textAlign: 'center' }}>
-                                  <span className="badge badge-success" style={{ fontSize: '11px' }}>
-                                    {attendanceSummary?.on_time_rate ? `${attendanceSummary.on_time_rate.toFixed(1)}%` : '0%'}
-                                  </span>
+                                  {attendanceSummary?.on_time_rate ? `${attendanceSummary.on_time_rate.toFixed(1)}%` : '0%'}
                                 </td>
-                                <td style={{ textAlign: 'right', fontFamily: 'monospace', color: 'var(--reports-info-text)' }}>
+                                <td style={{ textAlign: 'right' }}>
                                   {(attendanceSummary?.total_working_hours || 0).toLocaleString('vi-VN')}h
                                 </td>
-                                <td style={{ textAlign: 'right', fontFamily: 'monospace', color: 'var(--reports-warning-text)' }}>
+                                <td style={{ textAlign: 'right' }}>
                                   {(attendanceSummary?.total_ot_hours || 0).toLocaleString('vi-VN')}h
                                 </td>
                                 <td style={{ textAlign: 'center' }}>
-                                  <span className="badge badge-info" style={{ fontSize: '11px' }}>
-                                    {leaveSummary?.total_requests || 0} đơn
-                                  </span>
+                                  {leaveSummary?.total_requests || 0} đơn
                                 </td>
                               </tr>
                             </tfoot>
@@ -2661,412 +2842,43 @@ export function ReportsPage({ user }: ReportsPageProps) {
               )}
 
               {/* ========================================================================= */}
-              {/* TAB 4: THỐNG KÊ MA TRẬN ĐA CHIỀU THEO THỜI GIAN & ĐỐI TƯỢNG (MATRIX)     */}
+              {/* TAB 4: QUỸ LƯƠNG THEO KỲ (PIVOT HEADER 2 TẦNG + TOP 5 BAR CHART)          */}
               {/* ========================================================================= */}
               {activeTab === 'matrix' && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                  <div className="matrix-report-card">
-                    {/* Toolbar điều khiển ma trận */}
-                    <div className="matrix-toolbar">
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                          <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-secondary)' }}>Năm thống kê:</span>
-                          <select
-                            className="form-select"
-                            style={{ width: 'auto' }}
-                            value={matrixYear}
-                            onChange={(e) => setMatrixYear(Number(e.target.value))}
-                          >
-                            <option value={2026}>Năm 2026</option>
-                            <option value={2025}>Năm 2025</option>
-                            <option value={2024}>Năm 2024</option>
-                          </select>
-                        </div>
-
-                        <div className="matrix-view-toggle">
-                          <button
-                            type="button"
-                            className={`matrix-view-btn ${matrixViewMode === 'payroll' ? 'active' : ''}`}
-                            onClick={() => setMatrixViewMode('payroll')}
-                          >
-                            <DollarSign size={14} />
-                            Bảng 1: Quỹ lương theo Quý
-                          </button>
-                          <button
-                            type="button"
-                            className={`matrix-view-btn ${matrixViewMode === 'store' ? 'active' : ''}`}
-                            onClick={() => setMatrixViewMode('store')}
-                          >
-                            <Building2 size={14} />
-                            Bảng 2: Theo Chi nhánh
-                          </button>
-                          <button
-                            type="button"
-                            className={`matrix-view-btn ${matrixViewMode === 'employee' ? 'active' : ''}`}
-                            onClick={() => setMatrixViewMode('employee')}
-                          >
-                            <UserIcon size={14} />
-                            Bảng 3: Theo Nhân viên
-                          </button>
-                        </div>
-                      </div>
-
-                      <div style={{ fontSize: '12px', color: 'var(--text-tertiary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <span>💡 Nhấp vào ô hoặc nút</span>
-                        <span className="btn btn-icon btn-sm btn-secondary" style={{ width: '22px', height: '22px', padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
-                          <Eye size={12} />
-                        </span>
-                        <span>để xem chi tiết 1-N ở Subform bên cạnh</span>
-                      </div>
-                    </div>
-
-                    {/* Nội dung bảng ma trận */}
-                    <div className="matrix-table-container">
-                      {isLoadingMatrix ? (
-                        <div style={{ textAlign: 'center', padding: '48px', color: 'var(--text-secondary)' }}>
-                          <div className="spinner" style={{ margin: '0 auto 12px auto' }} />
-                          <span>Đang tính toán số liệu ma trận 4 Quý năm {matrixYear}...</span>
-                        </div>
-                      ) : matrixViewMode === 'payroll' ? (
-                        /* ------------------------------------------------------------- */
-                        /* BẢNG 1: MA TRẬN QUỸ LƯƠNG & CHI PHÍ THEO QUÝ VÀ NĂM          */
-                        /* ------------------------------------------------------------- */
-                        <table className="matrix-table">
-                          <thead>
-                            <tr>
-                              <th style={{ textAlign: 'left', minWidth: '260px' }}>Chỉ số chi phí lương (Năm {matrixYear})</th>
-                              <th style={{ textAlign: 'right', minWidth: '130px' }}>Quý 1</th>
-                              <th style={{ textAlign: 'right', minWidth: '130px' }}>Quý 2</th>
-                              <th style={{ textAlign: 'right', minWidth: '130px' }}>Quý 3</th>
-                              <th style={{ textAlign: 'right', minWidth: '130px' }}>Quý 4</th>
-                              <th style={{ textAlign: 'right', minWidth: '150px', background: 'var(--status-info-bg)' }}>CẢ NĂM {matrixYear}</th>
-                              <th style={{ textAlign: 'center', width: '80px' }}>Subform</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {(!matrixPayroll?.indicators || matrixPayroll.indicators.length === 0) ? (
-                              <tr>
-                                <td colSpan={7} style={{ textAlign: 'center', padding: '36px', color: 'var(--text-tertiary)' }}>
-                                  Chưa có dữ liệu chi phí lương năm {matrixYear}
-                                </td>
-                              </tr>
-                            ) : (
-                              matrixPayroll.indicators.map((ind: any, idx: number) => {
-                                const isCount = ind.is_count
-                                const fmt = (v: number) => isCount ? `${v} NS` : formatFullCurrency(v || 0)
-                                const rowClass = ind.is_highlight ? 'matrix-row-highlight' : ind.is_header ? 'matrix-row-header' : ind.is_sub ? 'matrix-row-sub' : ''
-
-                                return (
-                                  <tr key={ind.code || idx} className={rowClass}>
-                                    <td style={{ fontWeight: ind.is_highlight || ind.is_header ? 700 : 500 }}>
-                                      {ind.name}
-                                    </td>
-                                    <td
-                                      className="matrix-cell-interactive"
-                                      style={{ textAlign: 'right', fontFamily: 'monospace' }}
-                                      title="Nhấp để xem chi tiết chứng từ Quý 1 ở Subform"
-                                      onClick={() => openSubform({
-                                        title: `Chi tiết bảng lương Quý 1/${matrixYear}`,
-                                        subtitle: ind.name + ` - ${fmt(ind.q1)}`,
-                                        tag: 'Quý 1',
-                                        columns: PAYROLL_DRILLDOWN_COLUMNS,
-                                        data: matrixPayroll.quarter_details?.Q1 || [],
-                                        filterFields: PAYROLL_FILTER_FIELDS,
-                                      })}
-                                    >
-                                      {fmt(ind.q1)}
-                                    </td>
-                                    <td
-                                      className="matrix-cell-interactive"
-                                      style={{ textAlign: 'right', fontFamily: 'monospace' }}
-                                      title="Nhấp để xem chi tiết chứng từ Quý 2 ở Subform"
-                                      onClick={() => openSubform({
-                                        title: `Chi tiết bảng lương Quý 2/${matrixYear}`,
-                                        subtitle: ind.name + ` - ${fmt(ind.q2)}`,
-                                        tag: 'Quý 2',
-                                        columns: PAYROLL_DRILLDOWN_COLUMNS,
-                                        data: matrixPayroll.quarter_details?.Q2 || [],
-                                        filterFields: PAYROLL_FILTER_FIELDS,
-                                      })}
-                                    >
-                                      {fmt(ind.q2)}
-                                    </td>
-                                    <td
-                                      className="matrix-cell-interactive"
-                                      style={{ textAlign: 'right', fontFamily: 'monospace' }}
-                                      title="Nhấp để xem chi tiết chứng từ Quý 3 ở Subform"
-                                      onClick={() => openSubform({
-                                        title: `Chi tiết bảng lương Quý 3/${matrixYear}`,
-                                        subtitle: ind.name + ` - ${fmt(ind.q3)}`,
-                                        tag: 'Quý 3',
-                                        columns: PAYROLL_DRILLDOWN_COLUMNS,
-                                        data: matrixPayroll.quarter_details?.Q3 || [],
-                                        filterFields: PAYROLL_FILTER_FIELDS,
-                                      })}
-                                    >
-                                      {fmt(ind.q3)}
-                                    </td>
-                                    <td
-                                      className="matrix-cell-interactive"
-                                      style={{ textAlign: 'right', fontFamily: 'monospace' }}
-                                      title="Nhấp để xem chi tiết chứng từ Quý 4 ở Subform"
-                                      onClick={() => openSubform({
-                                        title: `Chi tiết bảng lương Quý 4/${matrixYear}`,
-                                        subtitle: ind.name + ` - ${fmt(ind.q4)}`,
-                                        tag: 'Quý 4',
-                                        columns: PAYROLL_DRILLDOWN_COLUMNS,
-                                        data: matrixPayroll.quarter_details?.Q4 || [],
-                                        filterFields: PAYROLL_FILTER_FIELDS,
-                                      })}
-                                    >
-                                      {fmt(ind.q4)}
-                                    </td>
-                                    <td
-                                      className="matrix-cell-interactive"
-                                      style={{ textAlign: 'right', fontFamily: 'monospace', fontWeight: 800, background: 'var(--status-info-bg)' }}
-                                      title="Nhấp để xem toàn bộ chứng từ cả năm ở Subform"
-                                      onClick={() => openSubform({
-                                        title: `Tổng hợp bảng lương cả năm ${matrixYear}`,
-                                        subtitle: ind.name + ` - ${fmt(ind.total)}`,
-                                        tag: 'Cả năm',
-                                        columns: PAYROLL_DRILLDOWN_COLUMNS,
-                                        data: matrixPayroll.quarter_details?.ALL || [],
-                                        filterFields: PAYROLL_FILTER_FIELDS,
-                                      })}
-                                    >
-                                      {fmt(ind.total)}
-                                    </td>
-                                    <td style={{ textAlign: 'center' }}>
-                                      <button
-                                        type="button"
-                                        className="btn btn-icon btn-sm btn-secondary"
-                                        title="Xem chi tiết các kỳ lương này ở subform bên cạnh"
-                                        onClick={() => openSubform({
-                                          title: `Chi tiết: ${ind.name}`,
-                                          subtitle: `Năm ${matrixYear} - Tổng giá trị: ${fmt(ind.total)}`,
-                                          tag: 'Ma trận',
-                                          columns: PAYROLL_DRILLDOWN_COLUMNS,
-                                          data: matrixPayroll.quarter_details?.ALL || [],
-                                          filterFields: PAYROLL_FILTER_FIELDS,
-                                        })}
-                                      >
-                                        <Eye size={16} />
-                                      </button>
-                                    </td>
-                                  </tr>
-                                )
-                              })
-                            )}
-                          </tbody>
-                        </table>
-                      ) : matrixViewMode === 'store' ? (
-                        /* ------------------------------------------------------------- */
-                        /* BẢNG 2: MA TRẬN CHI PHÍ LƯƠNG THEO CHI NHÁNH & QUÝ           */
-                        /* ------------------------------------------------------------- */
-                        <table className="matrix-table">
-                          <thead>
-                            <tr>
-                              <th style={{ textAlign: 'left', minWidth: '220px' }}>Cơ sở / Chi nhánh</th>
-                              <th style={{ textAlign: 'center', width: '80px' }}>Mã</th>
-                              <th style={{ textAlign: 'right', minWidth: '120px' }}>Quý 1 (Net)</th>
-                              <th style={{ textAlign: 'right', minWidth: '120px' }}>Quý 2 (Net)</th>
-                              <th style={{ textAlign: 'right', minWidth: '120px' }}>Quý 3 (Net)</th>
-                              <th style={{ textAlign: 'right', minWidth: '120px' }}>Quý 4 (Net)</th>
-                              <th style={{ textAlign: 'right', minWidth: '140px', background: 'var(--status-info-bg)' }}>TỔNG NET NĂM</th>
-                              <th style={{ textAlign: 'right', minWidth: '140px' }}>Tổng Gross</th>
-                              <th style={{ textAlign: 'center', width: '90px' }}>Nhân sự</th>
-                              <th style={{ textAlign: 'center', width: '80px' }}>Subform</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {(!matrixByStore?.rows || matrixByStore.rows.length === 0) ? (
-                              <tr>
-                                <td colSpan={10} style={{ textAlign: 'center', padding: '36px', color: 'var(--text-tertiary)' }}>
-                                  Chưa có dữ liệu chi nhánh năm {matrixYear}
-                                </td>
-                              </tr>
-                            ) : (
-                              matrixByStore.rows.map((row: any) => (
-                                <tr key={row.store_id}>
-                                  <td style={{ fontWeight: 600 }}>{row.store_name}</td>
-                                  <td style={{ textAlign: 'center' }}>
-                                    <span className="badge badge-secondary" style={{ fontSize: '11px' }}>{row.store_code || 'HQ'}</span>
-                                  </td>
-                                  <td
-                                    className="matrix-cell-interactive"
-                                    style={{ textAlign: 'right', fontFamily: 'monospace' }}
-                                    onClick={() => openSubform({
-                                      title: `Chi phí lương Quý 1 - ${row.store_name}`,
-                                      subtitle: `Năm ${matrixYear}`,
-                                      tag: 'Chi nhánh',
-                                      columns: PAYROLL_DRILLDOWN_COLUMNS,
-                                      data: (row.details || []).filter((p: any) => [`${matrixYear}-01`, `${matrixYear}-02`, `${matrixYear}-03`].includes(p.salary_period)),
-                                      filterFields: PAYROLL_FILTER_FIELDS,
-                                    })}
-                                  >
-                                    {formatFullCurrency(row.q1_net)}
-                                  </td>
-                                  <td
-                                    className="matrix-cell-interactive"
-                                    style={{ textAlign: 'right', fontFamily: 'monospace' }}
-                                    onClick={() => openSubform({
-                                      title: `Chi phí lương Quý 2 - ${row.store_name}`,
-                                      subtitle: `Năm ${matrixYear}`,
-                                      tag: 'Chi nhánh',
-                                      columns: PAYROLL_DRILLDOWN_COLUMNS,
-                                      data: (row.details || []).filter((p: any) => [`${matrixYear}-04`, `${matrixYear}-05`, `${matrixYear}-06`].includes(p.salary_period)),
-                                      filterFields: PAYROLL_FILTER_FIELDS,
-                                    })}
-                                  >
-                                    {formatFullCurrency(row.q2_net)}
-                                  </td>
-                                  <td
-                                    className="matrix-cell-interactive"
-                                    style={{ textAlign: 'right', fontFamily: 'monospace' }}
-                                    onClick={() => openSubform({
-                                      title: `Chi phí lương Quý 3 - ${row.store_name}`,
-                                      subtitle: `Năm ${matrixYear}`,
-                                      tag: 'Chi nhánh',
-                                      columns: PAYROLL_DRILLDOWN_COLUMNS,
-                                      data: (row.details || []).filter((p: any) => [`${matrixYear}-07`, `${matrixYear}-08`, `${matrixYear}-09`].includes(p.salary_period)),
-                                      filterFields: PAYROLL_FILTER_FIELDS,
-                                    })}
-                                  >
-                                    {formatFullCurrency(row.q3_net)}
-                                  </td>
-                                  <td
-                                    className="matrix-cell-interactive"
-                                    style={{ textAlign: 'right', fontFamily: 'monospace' }}
-                                    onClick={() => openSubform({
-                                      title: `Chi phí lương Quý 4 - ${row.store_name}`,
-                                      subtitle: `Năm ${matrixYear}`,
-                                      tag: 'Chi nhánh',
-                                      columns: PAYROLL_DRILLDOWN_COLUMNS,
-                                      data: (row.details || []).filter((p: any) => [`${matrixYear}-10`, `${matrixYear}-11`, `${matrixYear}-12`].includes(p.salary_period)),
-                                      filterFields: PAYROLL_FILTER_FIELDS,
-                                    })}
-                                  >
-                                    {formatFullCurrency(row.q4_net)}
-                                  </td>
-                                  <td
-                                    className="matrix-cell-interactive"
-                                    style={{ textAlign: 'right', fontFamily: 'monospace', fontWeight: 800, color: 'var(--reports-success-text)', background: 'var(--status-info-bg)' }}
-                                    onClick={() => openSubform({
-                                      title: `Tổng hợp nhân sự & lương: ${row.store_name}`,
-                                      subtitle: `Năm ${matrixYear} - Tổng Net: ${formatFullCurrency(row.total_net)}`,
-                                      tag: 'Chi nhánh',
-                                      columns: PAYROLL_DRILLDOWN_COLUMNS,
-                                      data: row.details || [],
-                                      filterFields: PAYROLL_FILTER_FIELDS,
-                                    })}
-                                  >
-                                    {formatFullCurrency(row.total_net)}
-                                  </td>
-                                  <td style={{ textAlign: 'right', fontFamily: 'monospace', color: 'var(--reports-info-text)' }}>
-                                    {formatFullCurrency(row.total_gross)}
-                                  </td>
-                                  <td style={{ textAlign: 'center', fontWeight: 600 }}>
-                                    {row.employee_count} NS
-                                  </td>
-                                  <td style={{ textAlign: 'center' }}>
-                                    <button
-                                      type="button"
-                                      className="btn btn-icon btn-sm btn-secondary"
-                                      title="Xem chi tiết nhân sự chi nhánh này ở subform bên cạnh"
-                                      onClick={() => openSubform({
-                                        title: `Nhân sự & Bảng lương: ${row.store_name}`,
-                                        subtitle: `Năm ${matrixYear} (${row.employee_count} nhân sự)`,
-                                        tag: 'Chi nhánh',
-                                        columns: PAYROLL_DRILLDOWN_COLUMNS,
-                                        data: row.details || [],
-                                        filterFields: PAYROLL_FILTER_FIELDS,
-                                      })}
-                                    >
-                                      <Eye size={16} />
-                                    </button>
-                                  </td>
-                                </tr>
-                              ))
-                            )}
-                          </tbody>
-                        </table>
-                      ) : (
-                        /* ------------------------------------------------------------- */
-                        /* BẢNG 3: MA TRẬN THU NHẬP THEO NHÂN VIÊN & QUÝ / NĂM          */
-                        /* ------------------------------------------------------------- */
-                        <table className="matrix-table">
-                          <thead>
-                            <tr>
-                              <th style={{ textAlign: 'center', width: '50px' }}>STT</th>
-                              <th style={{ textAlign: 'left', minWidth: '180px' }}>Nhân viên</th>
-                              <th style={{ textAlign: 'left', minWidth: '150px' }}>Cơ sở</th>
-                              <th style={{ textAlign: 'left', minWidth: '130px' }}>Chức vụ</th>
-                              <th style={{ textAlign: 'right', minWidth: '115px' }}>Quý 1</th>
-                              <th style={{ textAlign: 'right', minWidth: '115px' }}>Quý 2</th>
-                              <th style={{ textAlign: 'right', minWidth: '115px' }}>Quý 3</th>
-                              <th style={{ textAlign: 'right', minWidth: '115px' }}>Quý 4</th>
-                              <th style={{ textAlign: 'right', minWidth: '140px', background: 'var(--status-info-bg)' }}>TỔNG NET NĂM</th>
-                              <th style={{ textAlign: 'center', width: '80px' }}>Subform</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {(!matrixByEmployee?.rows || matrixByEmployee.rows.length === 0) ? (
-                              <tr>
-                                <td colSpan={10} style={{ textAlign: 'center', padding: '36px', color: 'var(--text-tertiary)' }}>
-                                  Chưa có dữ liệu nhân viên năm {matrixYear}
-                                </td>
-                              </tr>
-                            ) : (
-                              matrixByEmployee.rows.map((emp: any, idx: number) => (
-                                <tr key={emp.employee_id}>
-                                  <td style={{ textAlign: 'center', color: 'var(--text-tertiary)' }}>{idx + 1}</td>
-                                  <td>
-                                    <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{emp.employee_name}</div>
-                                    <div style={{ fontSize: '11px', color: 'var(--text-tertiary)' }}>{emp.employee_code}</div>
-                                  </td>
-                                  <td>{emp.store_name}</td>
-                                  <td>{emp.position_name}</td>
-                                  <td style={{ textAlign: 'right', fontFamily: 'monospace' }}>{formatFullCurrency(emp.q1_net)}</td>
-                                  <td style={{ textAlign: 'right', fontFamily: 'monospace' }}>{formatFullCurrency(emp.q2_net)}</td>
-                                  <td style={{ textAlign: 'right', fontFamily: 'monospace' }}>{formatFullCurrency(emp.q3_net)}</td>
-                                  <td style={{ textAlign: 'right', fontFamily: 'monospace' }}>{formatFullCurrency(emp.q4_net)}</td>
-                                  <td style={{ textAlign: 'right', fontFamily: 'monospace', fontWeight: 800, color: 'var(--reports-success-text)', background: 'var(--status-info-bg)' }}>
-                                    {formatFullCurrency(emp.total_net)}
-                                  </td>
-                                  <td style={{ textAlign: 'center' }}>
-                                    <button
-                                      type="button"
-                                      className="btn btn-icon btn-sm btn-secondary"
-                                      title="Xem chi tiết các kỳ lương này ở subform bên cạnh"
-                                      onClick={() => openSubform({
-                                        title: `Lịch sử phiếu lương: ${emp.employee_name}`,
-                                        subtitle: `${emp.employee_code} • ${emp.store_name} - Năm ${matrixYear}`,
-                                        tag: 'Nhân viên',
-                                        columns: PAYROLL_DRILLDOWN_COLUMNS,
-                                        data: emp.payrolls || [],
-                                        filterFields: PAYROLL_FILTER_FIELDS,
-                                      })}
-                                    >
-                                      <Eye size={16} />
-                                    </button>
-                                  </td>
-                                </tr>
-                              ))
-                            )}
-                          </tbody>
-                        </table>
-                      )}
-                    </div>
-                  </div>
-                </div>
+                <PeriodPayrollReport
+                  year={matrixYear}
+                  onYearChange={setMatrixYear}
+                  viewMode={matrixViewMode}
+                  onViewModeChange={setMatrixViewMode}
+                  isLoading={isLoadingMatrix}
+                  matrixPayroll={matrixPayroll}
+                  matrixByStore={matrixByStore}
+                  matrixByEmployee={matrixByEmployee}
+                  onOpenDetail={({ title, subtitle, tag, data }) =>
+                    openSubform({
+                      title,
+                      subtitle,
+                      tag,
+                      columns: PAYROLL_DRILLDOWN_COLUMNS,
+                      data,
+                      filterFields: PAYROLL_FILTER_FIELDS,
+                    })
+                  }
+                />
               )}
             </>
           )}
-        </div>
+      </div>
 
-        {/* CỘT PHẢI (SUBFORM PANE): CHI TIẾT DANH SÁCH 1-N (TRƯỢT TỪ PHẢI SANG KHI CLICK) */}
-        {isSubformOpen && (
-          <div className={`mypayslip-subform-pane ${isClosingSubform ? 'is-closing' : ''}`}>
+      {/* SLIDE-OVER DRAWER CHI TIẾT 1-N (KHÔNG LÀM CO BẢNG CHÍNH HAY CẮT TAB) */}
+      {isSubformOpen && (
+        <div
+          className={`reports-drawer-backdrop ${isClosingSubform ? 'is-closing' : ''}`}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeSubform()
+          }}
+        >
+          <div className={`reports-drawer-panel ${isClosingSubform ? 'is-closing' : ''}`}>
             <div className="reports-subform-card">
               {/* Header Subform */}
               <div className="reports-subform-header">
@@ -3128,7 +2940,10 @@ export function ReportsPage({ user }: ReportsPageProps) {
                       </svg>
                     </span>
                     <input
+                      id="reports-subform-search"
+                      name="subformSearch"
                       type="text"
+                      aria-label="Tìm nhanh trong danh sách chi tiết"
                       placeholder="Tìm nhanh theo từ khóa..."
                       value={subformSearch}
                       onChange={(e) => setSubformSearch(e.target.value)}
@@ -3311,16 +3126,99 @@ export function ReportsPage({ user }: ReportsPageProps) {
                       </tr>
                     </thead>
                     <tbody>
-                      {filteredSubformData.map((row, idx) => (
-                        <tr key={row.employee_id || row.payroll_id || row.attendance_id || row.leave_id || idx}>
-                          <td style={{ textAlign: 'center', color: 'var(--text-tertiary)' }}>{idx + 1}</td>
-                          {subformConfig.columns.map((col) => (
-                            <td key={col.key} style={{ textAlign: col.align || 'left' }}>
-                              {col.render ? col.render(row) : (row[col.key] ?? '—')}
-                            </td>
-                          ))}
-                        </tr>
-                      ))}
+                      {filteredSubformData.map((row, idx) => {
+                        const ff = subformConfig.filterFields
+                        let targetUrl: string | null = null
+                        let linkTitle: string | undefined
+
+                        if (ff === PAYROLL_FILTER_FIELDS && canOpenPayroll && row.employee_id) {
+                          const targetPeriod = row.salary_period || period
+                          const params = new URLSearchParams()
+                          if (targetPeriod) params.set('period', String(targetPeriod))
+                          params.set('employee_id', String(row.employee_id))
+                          if (row.payroll_id) params.set('payroll_id', String(row.payroll_id))
+                          params.set('open_detail', '1')
+                          targetUrl = `/payroll?${params.toString()}`
+                          linkTitle = `Nhấp để mở Bảng lương của ${row.employee_name || 'nhân viên'} — Kỳ ${targetPeriod}`
+                        } else if (ff === ATTENDANCE_FILTER_FIELDS && canOpenAttendance && row.employee_id) {
+                          const workDateIso =
+                            row.work_date_iso ||
+                            (typeof row.work_date === 'string' && /^\d{2}\/\d{2}\/\d{4}$/.test(row.work_date)
+                              ? `${row.work_date.slice(6, 10)}-${row.work_date.slice(3, 5)}-${row.work_date.slice(0, 2)}`
+                              : '')
+                          const targetPeriod = workDateIso ? workDateIso.slice(0, 7) : period
+                          const params = new URLSearchParams()
+                          if (targetPeriod) params.set('period', targetPeriod)
+                          params.set('employee_id', String(row.employee_id))
+                          if (row.attendance_id) params.set('attendance_id', String(row.attendance_id))
+                          if (workDateIso) params.set('work_date', workDateIso)
+                          targetUrl = `/attendance?${params.toString()}`
+                          linkTitle = `Nhấp để mở Chi tiết chấm công của ${row.employee_name || 'nhân viên'}${row.work_date ? ` — Ngày ${row.work_date}` : ''}`
+                        } else if (ff === LEAVE_FILTER_FIELDS && canOpenLeave && (row.employee_id || row.employee_code)) {
+                          const startPeriod =
+                            row.start_period ||
+                            (typeof row.start_date === 'string' && /^\d{2}\/\d{2}\/\d{4}$/.test(row.start_date)
+                              ? `${row.start_date.slice(6, 10)}-${row.start_date.slice(3, 5)}`
+                              : period)
+                          const params = new URLSearchParams()
+                          if (startPeriod) params.set('period', startPeriod)
+                          if (row.employee_id) params.set('employee_id', String(row.employee_id))
+                          else if (row.employee_code) params.set('search', String(row.employee_code))
+                          if (row.request_id) params.set('request_id', String(row.request_id))
+                          if (row.status === 'HR_APPROVED') params.set('tab', 'approved')
+                          else if (row.status === 'PENDING' || row.status === 'STORE_APPROVED') params.set('tab', 'pending')
+                          else if (row.status === 'REJECTED') params.set('tab', 'rejected')
+                          targetUrl = `/leave?${params.toString()}`
+                          linkTitle = `Nhấp để mở Đơn nghỉ phép của ${row.employee_name || 'nhân viên'} — Kỳ ${startPeriod}`
+                        } else if (
+                          canOpenEmployees &&
+                          (ff === EMPLOYEE_FILTER_FIELDS ||
+                            ff === MONTHLY_STATUS_FILTER_FIELDS ||
+                            ff === EDUCATION_FILTER_FIELDS ||
+                            ff === SALARY_BRACKET_FILTER_FIELDS ||
+                            ff === SENIORITY_FILTER_FIELDS) &&
+                          (row.employee_code || row.full_name)
+                        ) {
+                          const params = new URLSearchParams()
+                          params.set('search', String(row.employee_code || row.full_name))
+                          if (row.employee_id) params.set('employee_id', String(row.employee_id))
+                          targetUrl = `/employees?${params.toString()}`
+                          linkTitle = `Nhấp để mở Hồ sơ nhân sự của ${row.full_name || row.employee_code}`
+                        }
+
+                        const isLinkable = Boolean(targetUrl)
+
+                        return (
+                          <tr
+                            key={`${row.payroll_id ?? row.attendance_id ?? row.request_id ?? row.leave_id ?? row.employee_id ?? 'row'}-${idx}`}
+                            className={isLinkable ? 'reports-subform-row-linkable' : undefined}
+                            onClick={isLinkable ? () => navigate(targetUrl!) : undefined}
+                            title={linkTitle}
+                          >
+                            <td style={{ textAlign: 'center', color: 'var(--text-tertiary)' }}>{idx + 1}</td>
+                            {subformConfig.columns.map((col, colIdx) => (
+                              <td key={col.key} style={{ textAlign: col.align || 'left' }}>
+                                {colIdx === 0 && isLinkable ? (
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                    <div style={{ flex: 1, minWidth: 0 }}>
+                                      {col.render ? col.render(row) : (row[col.key] ?? '—')}
+                                    </div>
+                                    <ExternalLink
+                                      size={13}
+                                      className="reports-subform-link-icon"
+                                      aria-hidden="true"
+                                    />
+                                  </div>
+                                ) : col.render ? (
+                                  col.render(row)
+                                ) : (
+                                  (row[col.key] ?? '—')
+                                )}
+                              </td>
+                            ))}
+                          </tr>
+                        )
+                      })}
                     </tbody>
                   </table>
                 )}
@@ -3328,7 +3226,27 @@ export function ReportsPage({ user }: ReportsPageProps) {
 
               {/* Footer Subform */}
               <div className="reports-subform-footer">
-                <span>Hiển thị <strong>{filteredSubformData.length}</strong> / {subformConfig.data?.length || 0} bản ghi</span>
+                <span>
+                  Hiển thị <strong>{filteredSubformData.length}</strong> / {subformConfig.data?.length || 0} bản ghi
+                  {filteredSubformData.length > 0 && (() => {
+                    const ff = subformConfig.filterFields
+                    const hint =
+                      ff === PAYROLL_FILTER_FIELDS && canOpenPayroll
+                        ? 'Nhấp vào dòng để mở bảng lương chi tiết'
+                        : ff === ATTENDANCE_FILTER_FIELDS && canOpenAttendance
+                          ? 'Nhấp vào dòng để mở chi tiết chấm công'
+                          : ff === LEAVE_FILTER_FIELDS && canOpenLeave
+                            ? 'Nhấp vào dòng để mở đơn nghỉ phép'
+                            : canOpenEmployees
+                              ? 'Nhấp vào dòng để mở hồ sơ nhân sự'
+                              : null
+                    return hint ? (
+                      <span style={{ marginLeft: '8px', color: 'var(--text-tertiary)' }}>
+                        · {hint}
+                      </span>
+                    ) : null
+                  })()}
+                </span>
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
@@ -3341,8 +3259,8 @@ export function ReportsPage({ user }: ReportsPageProps) {
               </div>
             </div>
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Modal In & Xuất PDF A4 */}
       <ReportsPrintModal
