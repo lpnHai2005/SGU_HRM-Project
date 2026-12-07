@@ -516,6 +516,17 @@
   border-color: transparent transparent #18181b transparent;
 }
 
+.payslip-item-tooltip-box.payslip-tooltip-align-right {
+  left: auto;
+  right: 0;
+}
+
+.payslip-item-tooltip-box.payslip-tooltip-align-right::before,
+.payslip-item-tooltip-box.payslip-tooltip-align-right::after {
+  left: auto;
+  right: 18px;
+}
+
 .payslip-item-hover-wrap:hover .payslip-item-tooltip-box,
 .payslip-item-tooltip-box:hover,
 .payslip-item-hover-wrap.is-pinned .payslip-item-tooltip-box,
@@ -524,6 +535,52 @@
   opacity: 1;
   transform: translateY(0);
   pointer-events: auto;
+}
+
+/* Delayed-hover variant (e.g. Đi trễ / Về sớm in summary footer: opens only after 1s hold or click-to-pin) */
+.payslip-delayed-hover-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: baseline;
+  cursor: pointer;
+}
+
+.payslip-delayed-hover-wrap:hover .payslip-item-hover-label,
+.payslip-delayed-hover-wrap.is-open .payslip-item-hover-label {
+  color: var(--primary-color, #2563eb);
+  border-bottom-color: var(--primary-color, #2563eb);
+}
+
+.payslip-delayed-hover-wrap .payslip-item-tooltip-box.is-open,
+.payslip-delayed-hover-wrap.is-open .payslip-item-tooltip-box,
+.payslip-delayed-hover-wrap.is-pinned .payslip-item-tooltip-box,
+.payslip-item-tooltip-box.payslip-tooltip-portal.is-open {
+  visibility: visible;
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+
+.payslip-item-tooltip-box.payslip-tooltip-portal {
+  z-index: 99999;
+  box-sizing: border-box;
+}
+
+.payslip-item-tooltip-box.payslip-tooltip-portal::before,
+.payslip-item-tooltip-box.payslip-tooltip-portal::after {
+  display: none;
+}
+
+.payslip-delayed-hover-wrap.is-pinned .payslip-item-tooltip-box,
+.payslip-item-tooltip-box.payslip-tooltip-portal.is-pinned {
+  border-color: var(--primary-color, #2563eb);
+  box-shadow: 0 16px 36px -4px rgba(0, 0, 0, 0.25), 0 6px 12px -2px rgba(0, 0, 0, 0.1);
+}
+
+[data-theme="dark"] .payslip-delayed-hover-wrap.is-pinned .payslip-item-tooltip-box,
+[data-theme="dark"] .payslip-item-tooltip-box.payslip-tooltip-portal.is-pinned {
+  border-color: var(--status-info);
+  box-shadow: 0 18px 42px -4px rgba(0, 0, 0, 0.85);
 }
 
 .payslip-item-hover-wrap.is-pinned .payslip-item-tooltip-box {
@@ -972,6 +1029,101 @@
   font-weight: 500;
   color: var(--text-secondary);
   font-family: var(--font-sans, inherit);
+}
+
+.payslip-stats-cell-sub {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.3;
+}
+
+.payslip-stats-cell-info {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong, #94a3b8);
+  font-size: 9.5px;
+  font-weight: 700;
+  font-style: italic;
+  font-family: serif;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.payslip-stats-cell-hoverable {
+  display: flex !important;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.payslip-stats-cell-hoverable:hover,
+.payslip-stats-cell-hoverable.is-pinned {
+  border-color: var(--primary-color, #2563eb);
+  background: rgba(37, 99, 235, 0.04);
+}
+
+[data-theme="dark"] .payslip-stats-cell-hoverable:hover,
+[data-theme="dark"] .payslip-stats-cell-hoverable.is-pinned {
+  background: rgba(56, 189, 248, 0.09);
+  border-color: #38bdf8;
+}
+
+.payslip-tooltip-holiday-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.payslip-tooltip-holiday-row {
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: var(--surface-subtle, #f4f4f5);
+  border: 1px solid var(--border-subtle, #e4e4e7);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+[data-theme="dark"] .payslip-tooltip-holiday-row {
+  background: #27272a;
+  border-color: #3f3f46;
+}
+
+.payslip-tooltip-holiday-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.payslip-tooltip-holiday-name {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.payslip-tooltip-holiday-date {
+  font-size: 11px;
+  font-weight: 600;
+  font-family: var(--font-mono, monospace);
+  color: var(--primary-color, #2563eb);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+[data-theme="dark"] .payslip-tooltip-holiday-date {
+  color: #38bdf8;
+}
+
+.payslip-tooltip-holiday-note {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  font-style: italic;
 }
 
 .payslip-stats-footer {

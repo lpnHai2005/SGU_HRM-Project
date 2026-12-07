@@ -1,15 +1,17 @@
 import { Icons } from './Icons'
 import React, { useState, useEffect, useRef } from 'react'
+import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../../contexts/AuthContext'
 import { canAccessPath } from '../../constants/navigation'
 import { formatCurrency, formatDate, formatTime } from '../../utils/formatters'
-import type { PayrollTimeBreakdown, PayrollTimeSession } from '../../types'
+import type { PayrollTimeBreakdown, PayrollTimeSession, PublicHoliday } from '../../types'
 
 // Khớp LATE_TOLERANCE_MINUTES mặc định của sp_generate_monthly_payroll.
 const LATE_GRACE_MINUTES = 15
 
 export interface LateAttendanceRecord {
+  attendance_id?: number
   work_date: string
   shift_name?: string | null
   check_in_time?: string | null
@@ -661,16 +663,734 @@ export function buildHolidayBonusTooltip(payroll: any): {
     }
   }
 
-  return {
-    tooltipTitle: 'Thưởng Lễ / Tết chính thức',
-    tooltipLines: [
-      { label: 'Tên khoản thưởng:', value: 'Thưởng Lễ / Tết theo chính sách kỳ lương' },
-      {
-        label: 'Mức tiền thưởng:',
-        value: '+' + formatCurrency(payroll?.holiday_bonus),
-        isHighlight: true,
-        color: 'var(--status-success)',
-      },
-    ],
+    return {
+      tooltipTitle: 'Thưởng Lễ / Tết chính thức',
+      tooltipLines: [
+        { label: 'Tên khoản thưởng:', value: 'Thưởng Lễ / Tết theo chính sách kỳ lương' },
+        {
+          label: 'Mức tiền thưởng:',
+          value: '+' + formatCurrency(payroll?.holiday_bonus),
+          isHighlight: true,
+          color: 'var(--status-success)',
+        },
+      ],
+    }
+}
+
+const WEEKDAY_VI = ['Chủ nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy']
+
+function parseIsoDateLocal(iso?: string | null): Date | null {
+  if (!iso) return null
+  const [y, m, d] = String(iso).slice(0, 10).split('-').map(Number)
+  if (!y || !m || !d) return null
+  return new Date(y, m - 1, d)
+}
+
+/**
+ * Ô "Nghỉ Lễ/Tết" trong khối Thống kê ngày công & Chấm công:
+ * Hiển thị tên ngày lễ & ngày nghỉ cụ thể khi hover / nhấp ghim.
+ */
+export function HolidayPaidDaysStatCell({
+  salaryPeriod,
+  holidayPaidDays,
+  holidays = [],
+  joinDate,
+}: {
+  salaryPeriod?: string | null
+  holidayPaidDays?: number | null
+  holidays?: PublicHoliday[]
+  joinDate?: string | null
+}) {
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const [isPinned, setIsPinned] = useState(false)
+
+  useEffect(() => {
+    if (!isPinned) return
+    const handleClickOutside = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setIsPinned(false)
+      }
+    }
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsPinned(false)
+    }
+    document.addEventListener('mousedown', handleClickOutside)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [isPinned])
+
+  const paidDays = Number(holidayPaidDays ?? 0)
+  const periodPrefix = salaryPeriod ? String(salaryPeriod).slice(0, 7) : ''
+  const joinIso = joinDate ? String(joinDate).slice(0, 10) : ''
+
+  const periodHolidays = (holidays || [])
+    .filter((h) => h.holiday_date && periodPrefix && String(h.holiday_date).slice(0, 7) === periodPrefix)
+    .sort((a, b) => String(a.holiday_date).localeCompare(String(b.holiday_date)))
+    .map((h) => {
+      const iso = String(h.holiday_date).slice(0, 10)
+      const dt = parseIsoDateLocal(iso)
+      const isSunday = dt ? dt.getDay() === 0 : false
+      const weekday = dt ? WEEKDAY_VI[dt.getDay()] : ''
+      const beforeJoin = Boolean(joinIso && iso < joinIso)
+      const isCounted = !isSunday && !beforeJoin && paidDays > 0
+      return {
+        ...h,
+        iso,
+        weekday,
+        isSunday,
+        beforeJoin,
+        isCounted,
+      }
+    })
+
+  const hasDetail = periodHolidays.length > 0 || paidDays > 0
+  if (!hasDetail) {
+    return (
+      <div className="payslip-stats-cell">
+        <span className="payslip-stats-cell-label">Nghỉ Lễ/Tết</span>
+        <span className="payslip-stats-cell-value">
+          0 <span className="payslip-stats-cell-unit">ngày</span>
+        </span>
+      </div>
+    )
   }
+
+  const periodLabel = formatPeriodDisplay(periodPrefix)
+
+  return (
+    <div
+      ref={wrapRef}
+      className={`payslip-stats-cell payslip-stats-cell-hoverable payslip-item-hover-wrap ${isPinned ? 'is-pinned' : ''}`}
+      onClick={() => setIsPinned((prev) => !prev)}
+      title="Di chuột hoặc nhấp để xem chi tiết tên và ngày nghỉ Lễ/Tết"
+    >
+      <span className="payslip-stats-cell-label">
+        <span className="payslip-item-hover-label">Nghỉ Lễ/Tết</span>
+        <span className="payslip-stats-cell-info" aria-hidden="true">i</span>
+      </span>
+      <span
+        className="payslip-stats-cell-value"
+        style={{ color: paidDays > 0 ? 'var(--primary-color, #2563eb)' : 'inherit' }}
+      >
+        {paidDays} <span className="payslip-stats-cell-unit">ngày</span>
+      </span>
+
+      <div className="payslip-item-tooltip-bridge" />
+      <div
+        className={`payslip-item-tooltip-box payslip-tooltip-align-right ${isPinned ? 'is-pinned' : ''}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="payslip-item-tooltip-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <span>Ngày nghỉ Lễ / Tết {periodLabel ? `(Tháng ${periodLabel})` : ''}</span>
+          {isPinned ? (
+            <button
+              type="button"
+              className="payslip-tooltip-close-btn"
+              onClick={(e) => { e.stopPropagation(); setIsPinned(false) }}
+              title="Đóng bảng ghim (Esc)"
+              aria-label="Đóng"
+            >
+              {Icons.x}
+            </button>
+          ) : (
+            <span className="payslip-tooltip-pin-hint">Nhấp để ghim</span>
+          )}
+        </div>
+        <div className="payslip-item-tooltip-body">
+          {periodHolidays.length > 0 ? (
+            <div className="payslip-tooltip-holiday-list">
+              {periodHolidays.map((h) => (
+                <div key={h.holiday_id || h.iso} className="payslip-tooltip-holiday-row">
+                  <div className="payslip-tooltip-holiday-top">
+                    <span className="payslip-tooltip-holiday-name">{h.holiday_name}</span>
+                    <span className="payslip-tooltip-holiday-date">
+                      {formatDate(h.iso)}{h.weekday ? ` (${h.weekday})` : ''}
+                    </span>
+                  </div>
+                  {(h.isSunday || h.beforeJoin || h.notes) && (
+                    <div className="payslip-tooltip-holiday-note">
+                      {h.isSunday
+                        ? 'Trùng Chủ nhật (ngày nghỉ hằng tuần, không cộng thêm ngày công lễ)'
+                        : h.beforeJoin
+                          ? 'Trước ngày vào làm của nhân sự'
+                          : h.notes}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="payslip-item-tooltip-row payslip-tooltip-subrow">
+              <span>Nghỉ Lễ/Tết hưởng nguyên lương theo lịch quy chế kỳ {periodLabel || salaryPeriod}.</span>
+            </div>
+          )}
+          <div className="payslip-calc-tooltip-divider" />
+          <div className="payslip-item-tooltip-row payslip-tooltip-highlight">
+            <span className="payslip-tooltip-row-label" style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
+              Số ngày hưởng nguyên lương:
+            </span>
+            <span className="payslip-tooltip-row-val" style={{ color: 'var(--primary-color, #2563eb)', fontWeight: 700 }}>
+              {paidDays} ngày
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Tooltip giải trình chi tiết khoản "Khấu trừ khác / Phạt vi phạm":
+ * Liệt kê từng ca đi muộn quá ngưỡng ân hạn (tương tự ActualBaseSalaryHoverItem) và hỗ trợ bấm nhảy tới ca.
+ */
+export function PenaltyDeductionHoverItem({
+  payroll,
+  lateRecords = [],
+  timeBreakdown = null,
+}: {
+  payroll: any
+  lateRecords?: LateAttendanceRecord[]
+  timeBreakdown?: PayrollTimeBreakdown | null
+}) {
+  const navigate = useNavigate()
+  const { user } = useAuth()
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const [isPinned, setIsPinned] = useState(false)
+
+  const canOpenAttendanceManagement = canAccessPath('/attendance', user)
+  const canOpenPersonalAttendance = canAccessPath('/my-attendance', user)
+  const canJumpToAttendance = canOpenAttendanceManagement || canOpenPersonalAttendance
+  const jumpTargetLabel = canOpenAttendanceManagement ? 'Quản lý công' : 'Bảng công cá nhân'
+
+  useEffect(() => {
+    if (!isPinned) return
+    const handleClickOutside = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setIsPinned(false)
+      }
+    }
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsPinned(false)
+    }
+    document.addEventListener('mousedown', handleClickOutside)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [isPinned])
+
+  const penaltyAmount = Number(payroll?.penalty_deduction || 0)
+  const bd = timeBreakdown && timeBreakdown.payroll_id === payroll?.payroll_id ? timeBreakdown : null
+  const grace = bd?.late_tolerance_minutes ?? LATE_GRACE_MINUTES
+
+  type PenaltySessionItem = {
+    key: string
+    attendance_id?: number
+    work_date: string
+    shift_name?: string | null
+    scheduled_start?: string | null
+    scheduled_end?: string | null
+    check_in_time?: string | null
+    check_out_time?: string | null
+    late_minutes: number
+  }
+
+  const allLateSessions: PenaltySessionItem[] = bd
+    ? bd.sessions
+        .filter((s) => (s.late_minutes || 0) > 0 && !s.is_excluded)
+        .map((s) => ({
+          key: `bd-${s.attendance_id}`,
+          attendance_id: s.attendance_id,
+          work_date: s.work_date,
+          shift_name: s.shift_name,
+          scheduled_start: s.scheduled_start,
+          scheduled_end: s.scheduled_end,
+          check_in_time: s.check_in_time,
+          check_out_time: s.check_out_time,
+          late_minutes: Number(s.late_minutes || 0),
+        }))
+    : (lateRecords || [])
+        .filter((r) => (r.late_minutes || 0) > 0)
+        .map((r, idx) => ({
+          key: `lr-${r.attendance_id ?? r.work_date}-${idx}`,
+          attendance_id: r.attendance_id,
+          work_date: r.work_date,
+          shift_name: r.shift_name,
+          check_in_time: r.check_in_time,
+          check_out_time: r.check_out_time,
+          late_minutes: Number(r.late_minutes || 0),
+        }))
+
+  const penalizedSessions = allLateSessions.filter((s) => s.late_minutes > grace)
+  const graceSessions = allLateSessions.filter((s) => s.late_minutes <= grace)
+
+  const penaltyDetail = payroll?.details?.find((d: any) => d.item_code === 'PENALTY')
+  let penaltyUnit = 50000
+  if (penaltyDetail?.calculation_formula) {
+    const match = String(penaltyDetail.calculation_formula).match(/(\d[\d.,]*)/)
+    if (match) {
+      const parsed = Number(match[1].replace(/[.,]/g, ''))
+      if (Number.isFinite(parsed) && parsed > 0) penaltyUnit = parsed
+    }
+  } else if (penalizedSessions.length > 0 && penaltyAmount > 0) {
+    penaltyUnit = Math.round(penaltyAmount / penalizedSessions.length)
+  }
+
+  const violationCount =
+    penalizedSessions.length > 0
+      ? penalizedSessions.length
+      : penaltyUnit > 0
+        ? Math.round(penaltyAmount / penaltyUnit)
+        : 0
+
+  const handleJumpToSession = (e: React.MouseEvent, session: PenaltySessionItem) => {
+    e.stopPropagation()
+    if (!canJumpToAttendance) return
+    const period = payroll?.salary_period || String(session.work_date || '').slice(0, 7)
+    const params = new URLSearchParams()
+    if (period) params.set('period', period)
+    if (session.attendance_id) params.set('attendance_id', String(session.attendance_id))
+    if (session.work_date) params.set('work_date', String(session.work_date).slice(0, 10))
+    if (canOpenAttendanceManagement && payroll?.employee_id) {
+      params.set('employee_id', String(payroll.employee_id))
+    }
+    setIsPinned(false)
+    navigate(`${canOpenAttendanceManagement ? '/attendance' : '/my-attendance'}?${params.toString()}`)
+  }
+
+  return (
+    <div
+      ref={wrapRef}
+      className={`payslip-item-hover-wrap ${isPinned ? 'is-pinned' : ''}`}
+      onClick={() => setIsPinned((prev) => !prev)}
+    >
+      <span className="payslip-item-hover-label" title="Nhấp để ghim mở chi tiết các ca bị phạt">
+        Khấu trừ khác / Phạt vi phạm
+      </span>
+      <div className="payslip-item-tooltip-bridge" />
+      <div
+        className={`payslip-item-tooltip-box payslip-item-tooltip-large ${isPinned ? 'is-pinned' : ''}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="payslip-item-tooltip-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <span>Phạt vi phạm quy chế chấm công</span>
+          {isPinned ? (
+            <button
+              type="button"
+              className="payslip-tooltip-close-btn"
+              onClick={(e) => { e.stopPropagation(); setIsPinned(false) }}
+              title="Đóng bảng ghim (Esc)"
+              aria-label="Đóng"
+            >
+              {Icons.x}
+            </button>
+          ) : (
+            <span className="payslip-tooltip-pin-hint">Nhấp để ghim</span>
+          )}
+        </div>
+        <div className="payslip-item-tooltip-body">
+          <div className="payslip-item-tooltip-row">
+            <span className="payslip-tooltip-row-label">Quy định phạt:</span>
+            <span className="payslip-tooltip-row-val" style={{ fontWeight: 500 }}>
+              {formatCurrency(penaltyUnit)} / lần đi muộn quá hạn (&gt; {grace} phút)
+            </span>
+          </div>
+          <div className="payslip-item-tooltip-row">
+            <span className="payslip-tooltip-row-label">Công thức phạt:</span>
+            <span className="payslip-tooltip-row-val" style={{ fontWeight: 600 }}>
+              {violationCount} lần × {formatCurrency(penaltyUnit)}
+            </span>
+          </div>
+
+          {penalizedSessions.length > 0 && (
+            <div className="payslip-tooltip-late-box">
+              <div className="payslip-tooltip-late-header">
+                <span>Chi tiết các ca bị phạt đi muộn (&gt; {grace}′):</span>
+                <span className="payslip-tooltip-late-badge">{penalizedSessions.length} ca</span>
+              </div>
+              <div className="payslip-tooltip-late-list" style={{ maxHeight: '220px' }}>
+                {penalizedSessions.map((s) => (
+                  <button
+                    key={s.key}
+                    type="button"
+                    className={`payslip-tooltip-late-row ${canJumpToAttendance ? 'payslip-tooltip-late-row-link' : ''}`}
+                    onClick={(e) => handleJumpToSession(e, s)}
+                    disabled={!canJumpToAttendance}
+                    title={canJumpToAttendance ? `Bấm để mở ca ngày ${formatDate(s.work_date)} bên ${jumpTargetLabel}` : undefined}
+                  >
+                    <span className="payslip-tooltip-late-top">
+                      <span className="payslip-tooltip-late-date">
+                        • <strong>{formatDate(s.work_date)}</strong> · {s.shift_name || 'Ca làm việc'}
+                        {s.scheduled_start && s.scheduled_end ? ` ${s.scheduled_start}–${s.scheduled_end}` : ''}
+                        {' '}· vào {formatTime(s.check_in_time)} – ra {formatTime(s.check_out_time)}
+                      </span>
+                      {canJumpToAttendance && (
+                        <span className="payslip-tooltip-late-jump">Xem ca ↗</span>
+                      )}
+                    </span>
+                    <span>
+                      Đi trễ <strong>{s.late_minutes} phút</strong> (vượt ân hạn {grace}′ là {s.late_minutes - grace} phút)
+                    </span>
+                    <span className="payslip-tooltip-late-val">Phạt -{formatCurrency(penaltyUnit)}</span>
+                  </button>
+                ))}
+              </div>
+              {graceSessions.length > 0 && (
+                <div style={{ fontSize: '11px', marginTop: '4px', color: 'var(--text-secondary)' }}>
+                  Ngoài ra có {graceSessions.length} ca đi trễ ≤ {grace}′ (trong ngưỡng ân hạn, miễn phạt).
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="payslip-calc-tooltip-divider" />
+          <div className="payslip-item-tooltip-row payslip-tooltip-highlight">
+            <span className="payslip-tooltip-row-label" style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
+              Tổng tiền phạt:
+            </span>
+            <span className="payslip-tooltip-row-val" style={{ color: 'var(--status-error)', fontWeight: 700 }}>
+              -{formatCurrency(penaltyAmount)}
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Hover chi tiết các ca "Đi trễ" / "Về sớm" trong khối Thống kê ngày công & Chấm công:
+ * Chỉ mở sau khi giữ chuột đủ delayMs (mặc định 1000ms) để không gây chướng mắt khi lướt chuột ngang,
+ * hoặc nhấp để ghim ngay.
+ */
+export function AttendanceViolationHoverItem({
+  kind,
+  payroll,
+  lateRecords = [],
+  timeBreakdown = null,
+  delayMs = 1000,
+}: {
+  kind: 'late' | 'early'
+  payroll: any
+  lateRecords?: LateAttendanceRecord[]
+  timeBreakdown?: PayrollTimeBreakdown | null
+  delayMs?: number
+}) {
+  const navigate = useNavigate()
+  const { user } = useAuth()
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const popoverRef = useRef<HTMLDivElement>(null)
+  const openTimerRef = useRef<number | null>(null)
+  const closeTimerRef = useRef<number | null>(null)
+  const [isHoverOpen, setIsHoverOpen] = useState(false)
+  const [isPinned, setIsPinned] = useState(false)
+  const [coords, setCoords] = useState<{ top: number; left: number; width: number }>({
+    top: 0,
+    left: 12,
+    width: 400,
+  })
+
+  const canOpenAttendanceManagement = canAccessPath('/attendance', user)
+  const canOpenPersonalAttendance = canAccessPath('/my-attendance', user)
+  const canJumpToAttendance = canOpenAttendanceManagement || canOpenPersonalAttendance
+  const jumpTargetLabel = canOpenAttendanceManagement ? 'Quản lý công' : 'Bảng công cá nhân'
+
+  const clearTimers = () => {
+    if (openTimerRef.current !== null) {
+      window.clearTimeout(openTimerRef.current)
+      openTimerRef.current = null
+    }
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current)
+      closeTimerRef.current = null
+    }
+  }
+
+  const updatePosition = () => {
+    const rect = wrapRef.current?.getBoundingClientRect()
+    if (!rect) return
+    const margin = 12
+    const boxWidth = Math.min(430, window.innerWidth - margin * 2)
+    const clampedLeft = Math.max(margin, Math.min(rect.left, window.innerWidth - boxWidth - margin))
+    const estimatedHeight = popoverRef.current?.offsetHeight || 260
+    const spaceBelow = window.innerHeight - rect.bottom - margin
+    const top =
+      spaceBelow >= Math.min(estimatedHeight, 220) || spaceBelow >= rect.top - margin
+        ? Math.min(rect.bottom + 6, window.innerHeight - margin - 120)
+        : Math.max(margin, rect.top - estimatedHeight - 6)
+    setCoords({ top, left: clampedLeft, width: boxWidth })
+  }
+
+  useEffect(() => () => clearTimers(), [])
+
+  const isVisible = isPinned || isHoverOpen
+
+  useEffect(() => {
+    if (!isVisible) return
+    updatePosition()
+    const handleReposition = () => updatePosition()
+    window.addEventListener('resize', handleReposition)
+    window.addEventListener('scroll', handleReposition, true)
+    return () => {
+      window.removeEventListener('resize', handleReposition)
+      window.removeEventListener('scroll', handleReposition, true)
+    }
+  }, [isVisible])
+
+  useEffect(() => {
+    if (!isPinned) return
+    const handleClickOutside = (e: MouseEvent) => {
+      const target = e.target as Node
+      if (
+        wrapRef.current && !wrapRef.current.contains(target) &&
+        (!popoverRef.current || !popoverRef.current.contains(target))
+      ) {
+        setIsPinned(false)
+        setIsHoverOpen(false)
+      }
+    }
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsPinned(false)
+        setIsHoverOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', handleClickOutside)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [isPinned])
+
+  const bd = timeBreakdown && timeBreakdown.payroll_id === payroll?.payroll_id ? timeBreakdown : null
+  const grace = bd?.late_tolerance_minutes ?? LATE_GRACE_MINUTES
+  const isLate = kind === 'late'
+
+  type ViolationSession = {
+    key: string
+    attendance_id?: number
+    work_date: string
+    shift_name?: string | null
+    scheduled_start?: string | null
+    scheduled_end?: string | null
+    check_in_time?: string | null
+    check_out_time?: string | null
+    minutes: number
+  }
+
+  const sessions: ViolationSession[] = bd
+    ? bd.sessions
+        .filter((s) => !s.is_excluded && (isLate ? (s.late_minutes || 0) > 0 : (s.early_minutes || 0) > 0))
+        .map((s) => ({
+          key: `bd-${kind}-${s.attendance_id}`,
+          attendance_id: s.attendance_id,
+          work_date: s.work_date,
+          shift_name: s.shift_name,
+          scheduled_start: s.scheduled_start,
+          scheduled_end: s.scheduled_end,
+          check_in_time: s.check_in_time,
+          check_out_time: s.check_out_time,
+          minutes: Number(isLate ? s.late_minutes : s.early_minutes) || 0,
+        }))
+    : (lateRecords || [])
+        .filter((r) => (isLate ? (r.late_minutes || 0) > 0 : (r.early_minutes || 0) > 0))
+        .map((r, idx) => ({
+          key: `lr-${kind}-${r.attendance_id ?? r.work_date}-${idx}`,
+          attendance_id: r.attendance_id,
+          work_date: r.work_date,
+          shift_name: r.shift_name,
+          check_in_time: r.check_in_time,
+          check_out_time: r.check_out_time,
+          minutes: Number(isLate ? r.late_minutes : r.early_minutes) || 0,
+        }))
+
+  const totalMinutes = sessions.reduce((sum, s) => sum + s.minutes, 0)
+  const labelPrefix = isLate ? 'Đi trễ:' : 'Về sớm:'
+
+  if (sessions.length === 0) {
+    return (
+      <span className="payslip-stats-footer-item">
+        <span>{labelPrefix}</span>
+        <strong>0 lần · 0p</strong>
+      </span>
+    )
+  }
+
+  const penalizedCount = isLate ? sessions.filter((s) => s.minutes > grace).length : 0
+  const graceCount = isLate ? sessions.length - penalizedCount : 0
+
+  const handleTriggerEnter = () => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current)
+      closeTimerRef.current = null
+    }
+    if (isPinned || isHoverOpen) return
+    openTimerRef.current = window.setTimeout(() => {
+      updatePosition()
+      setIsHoverOpen(true)
+      openTimerRef.current = null
+    }, delayMs)
+  }
+
+  const handlePopoverEnter = () => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current)
+      closeTimerRef.current = null
+    }
+  }
+
+  const handleMouseLeave = () => {
+    if (openTimerRef.current !== null) {
+      window.clearTimeout(openTimerRef.current)
+      openTimerRef.current = null
+    }
+    if (isPinned) return
+    closeTimerRef.current = window.setTimeout(() => {
+      setIsHoverOpen(false)
+      closeTimerRef.current = null
+    }, 180)
+  }
+
+  const handleTogglePin = () => {
+    clearTimers()
+    if (isPinned) {
+      setIsPinned(false)
+      setIsHoverOpen(false)
+    } else {
+      updatePosition()
+      setIsPinned(true)
+      setIsHoverOpen(true)
+    }
+  }
+
+  const handleJumpToSession = (e: React.MouseEvent, session: ViolationSession) => {
+    e.stopPropagation()
+    if (!canJumpToAttendance) return
+    const period = payroll?.salary_period || String(session.work_date || '').slice(0, 7)
+    const params = new URLSearchParams()
+    if (period) params.set('period', period)
+    if (session.attendance_id) params.set('attendance_id', String(session.attendance_id))
+    if (session.work_date) params.set('work_date', String(session.work_date).slice(0, 10))
+    if (canOpenAttendanceManagement && payroll?.employee_id) {
+      params.set('employee_id', String(payroll.employee_id))
+    }
+    clearTimers()
+    setIsPinned(false)
+    setIsHoverOpen(false)
+    navigate(`${canOpenAttendanceManagement ? '/attendance' : '/my-attendance'}?${params.toString()}`)
+  }
+
+  return (
+    <div
+      ref={wrapRef}
+      className={`payslip-stats-footer-item payslip-delayed-hover-wrap ${isVisible ? 'is-open' : ''} ${isPinned ? 'is-pinned' : ''}`}
+      onMouseEnter={handleTriggerEnter}
+      onMouseLeave={handleMouseLeave}
+      onClick={handleTogglePin}
+    >
+      <span className="payslip-item-hover-label" title="Giữ chuột 1 giây hoặc nhấp để xem chi tiết các ca liên quan">
+        <span>{labelPrefix} </span>
+        <strong style={{ color: 'var(--status-error)' }}>
+          {sessions.length} lần · {totalMinutes}p
+        </strong>
+      </span>
+
+      {isVisible && createPortal(
+        <div
+          ref={popoverRef}
+          className={`payslip-item-tooltip-box payslip-tooltip-portal is-open ${isPinned ? 'is-pinned' : ''}`}
+          style={{
+            position: 'fixed',
+            top: `${coords.top}px`,
+            left: `${coords.left}px`,
+            width: `${coords.width}px`,
+            minWidth: 0,
+            maxWidth: 'calc(100vw - 24px)',
+          }}
+          onMouseEnter={handlePopoverEnter}
+          onMouseLeave={handleMouseLeave}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="payslip-item-tooltip-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span>{isLate ? 'Chi tiết các ca đi trễ' : 'Chi tiết các ca về sớm'}</span>
+            {isPinned ? (
+              <button
+                type="button"
+                className="payslip-tooltip-close-btn"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  clearTimers()
+                  setIsPinned(false)
+                  setIsHoverOpen(false)
+                }}
+                title="Đóng bảng ghim (Esc)"
+                aria-label="Đóng"
+              >
+                {Icons.x}
+              </button>
+            ) : (
+              <span className="payslip-tooltip-pin-hint">Nhấp để ghim</span>
+            )}
+          </div>
+          <div className="payslip-item-tooltip-body">
+            <div className="payslip-item-tooltip-row">
+              <span className="payslip-tooltip-row-label">Tổng cộng:</span>
+              <span className="payslip-tooltip-row-val" style={{ color: 'var(--status-error)', fontWeight: 700 }}>
+                {sessions.length} lần · {totalMinutes} phút
+              </span>
+            </div>
+            {isLate && (
+              <div className="payslip-item-tooltip-row payslip-tooltip-subrow" style={{ paddingLeft: 0, justifyContent: 'flex-start' }}>
+                <span>
+                  {penalizedCount > 0 ? `${penalizedCount} lần quá ân hạn (> ${grace}′)` : 'Không có lần quá ân hạn'}
+                  {graceCount > 0 ? ` · ${graceCount} lần trong ân hạn (≤ ${grace}′, miễn phạt)` : ''}
+                </span>
+              </div>
+            )}
+
+            <div className="payslip-tooltip-late-box">
+              <div className="payslip-tooltip-late-header">
+                <span>{isLate ? 'Danh sách các ca đi trễ:' : 'Danh sách các ca về sớm:'}</span>
+                <span className="payslip-tooltip-late-badge">{sessions.length} ca</span>
+              </div>
+              <div className="payslip-tooltip-late-list" style={{ maxHeight: '220px' }}>
+                {sessions.map((s) => (
+                  <button
+                    key={s.key}
+                    type="button"
+                    className={`payslip-tooltip-late-row ${canJumpToAttendance ? 'payslip-tooltip-late-row-link' : ''}`}
+                    onClick={(e) => handleJumpToSession(e, s)}
+                    disabled={!canJumpToAttendance}
+                    title={canJumpToAttendance ? `Bấm để mở ca ngày ${formatDate(s.work_date)} bên ${jumpTargetLabel}` : undefined}
+                  >
+                    <span className="payslip-tooltip-late-top">
+                      <span className="payslip-tooltip-late-date">
+                        • <strong>{formatDate(s.work_date)}</strong> · {s.shift_name || 'Ca làm việc'}
+                        {s.scheduled_start && s.scheduled_end ? ` ${s.scheduled_start}–${s.scheduled_end}` : ''}
+                        {' '}· vào {formatTime(s.check_in_time)} – ra {formatTime(s.check_out_time)}
+                      </span>
+                      {canJumpToAttendance && (
+                        <span className="payslip-tooltip-late-jump">Xem ca ↗</span>
+                      )}
+                    </span>
+                    <span className="payslip-tooltip-late-val">
+                      {isLate
+                        ? `Đi trễ ${s.minutes} phút ${s.minutes > grace ? `(quá ân hạn ${grace}′)` : `(trong ân hạn ${grace}′, miễn phạt)`}`
+                        : `Về sớm ${s.minutes} phút`}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+    </div>
+  )
 }

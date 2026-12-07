@@ -19,6 +19,8 @@ import { PayrollRegulationDialog } from './PayrollRegulationDialog'
 import {
   PayslipHoverItem,
   ActualBaseSalaryHoverItem,
+  PenaltyDeductionHoverItem,
+  AttendanceViolationHoverItem,
   ManualAdjustmentRow,
   useA4PortraitPrintPage,
   buildPositionAllowanceTooltipLines,
@@ -138,10 +140,29 @@ export function MyPayslipPage({ user, employeeId, initialTab = 'monthly' }: MyPa
   }
 
   const currentEmpId = employeeId || user?.employee_id
+  const periodStorageKey = `techzone_mypayslip_selected_period:${user?.user_id || currentEmpId || 'me'}`
+  const urlPeriodParam = searchParams.get('period')
 
-  // Period / Year Filters
-  const [selectedPeriod, setSelectedPeriod] = useState<string | null>(null)
-  const [selectedYear, setSelectedYear] = useState<string>(() => String(new Date().getFullYear()))
+  // Period / Year Filters (giữ lại tháng vừa chủ động xem khi chuyển trang rồi quay lại)
+  const [selectedPeriod, setSelectedPeriod] = useState<string | null>(() => {
+    if (urlPeriodParam && /^\d{4}-(0[1-9]|1[0-2])$/.test(urlPeriodParam)) return urlPeriodParam
+    try {
+      const saved = sessionStorage.getItem(periodStorageKey)
+      return saved && /^\d{4}-(0[1-9]|1[0-2])$/.test(saved) ? saved : null
+    } catch {
+      return null
+    }
+  })
+  const [selectedYear, setSelectedYear] = useState<string>(() => {
+    if (urlPeriodParam && /^\d{4}-(0[1-9]|1[0-2])$/.test(urlPeriodParam)) return urlPeriodParam.slice(0, 4)
+    try {
+      const saved = sessionStorage.getItem(periodStorageKey)
+      if (saved && /^\d{4}-(0[1-9]|1[0-2])$/.test(saved)) return saved.slice(0, 4)
+    } catch {
+      // ignore
+    }
+    return String(new Date().getFullYear())
+  })
 
   // Monthly State
   const [monthlyRecords, setMonthlyRecords] = useState<Payroll[]>([])
@@ -222,6 +243,9 @@ export function MyPayslipPage({ user, employeeId, initialTab = 'monthly' }: MyPa
     setIsClosingPayroll(true)
     setTimeout(() => {
       setSelectedPeriod(null)
+      try {
+        sessionStorage.removeItem(periodStorageKey)
+      } catch {}
       setIsClosingPayroll(false)
     }, 220)
   }
@@ -238,6 +262,9 @@ export function MyPayslipPage({ user, employeeId, initialTab = 'monthly' }: MyPa
   const handleSelectPeriod = (period: string) => {
     setIsClosingPayroll(false)
     setSelectedPeriod(period)
+    try {
+      sessionStorage.setItem(periodStorageKey, period)
+    } catch {}
     setTimeout(() => {
       if (subformPaneRef.current) {
         const rect = subformPaneRef.current.getBoundingClientRect()
@@ -584,6 +611,9 @@ export function MyPayslipPage({ user, employeeId, initialTab = 'monthly' }: MyPa
                 onChange={(value) => {
                   setSelectedPeriod(value)
                   setSelectedYear(value.slice(0, 4))
+                  try {
+                    sessionStorage.setItem(periodStorageKey, value)
+                  } catch {}
                 }}
               />
 
@@ -966,18 +996,20 @@ export function MyPayslipPage({ user, employeeId, initialTab = 'monthly' }: MyPa
                             </>
                           )
                         })()}
-                        {(() => {
-                          const lates = lateAttendances.filter(a => (a.late_minutes || 0) > 0)
-                          const earlies = lateAttendances.filter(a => (a.early_minutes || 0) > 0)
-                          const lateMin = lates.reduce((s, a) => s + (a.late_minutes || 0), 0)
-                          const earlyMin = earlies.reduce((s, a) => s + (a.early_minutes || 0), 0)
-                          return (
-                            <>
-                              <div>Đi trễ: <strong style={{ color: lateMin > 0 ? 'var(--status-error)' : 'inherit' }}>{lates.length} lần · {lateMin}p</strong></div>
-                              <div>Về sớm: <strong style={{ color: earlyMin > 0 ? 'var(--status-error)' : 'inherit' }}>{earlies.length} lần · {earlyMin}p</strong></div>
-                            </>
-                          )
-                        })()}
+                        <AttendanceViolationHoverItem
+                          kind="late"
+                          payroll={displayPayroll}
+                          lateRecords={lateAttendances}
+                          timeBreakdown={timeBreakdown}
+                          delayMs={1000}
+                        />
+                        <AttendanceViolationHoverItem
+                          kind="early"
+                          payroll={displayPayroll}
+                          lateRecords={lateAttendances}
+                          timeBreakdown={timeBreakdown}
+                          delayMs={1000}
+                        />
                         {timeBreakdown?.payroll_id === displayPayroll.payroll_id && (
                           <div>Giờ tính lương: <strong>{timeBreakdown.payable_hours}h</strong> / phải làm {timeBreakdown.required_hours}h (có mặt {timeBreakdown.present_hours}h)</div>
                         )}
@@ -1222,14 +1254,10 @@ export function MyPayslipPage({ user, employeeId, initialTab = 'monthly' }: MyPa
                             {(displayPayroll.penalty_deduction || 0) > 0 && (
                               <tr>
                                 <td style={{ padding: '8px 12px' }}>
-                                  <PayslipHoverItem
-                                    label="Khấu trừ khác / Phạt vi phạm"
-                                    tooltipTitle="Phạt vi phạm quy chế chấm công"
-                                    tooltipLines={[
-                                      { label: 'Quy định phạt:', value: '50.000 VNĐ / lần đi muộn quá hạn (> 15 phút)' },
-                                      { label: 'Công thức phạt:', value: `${lateAttendances.filter(a => (a.late_minutes || 0) > 15).length || Math.round((displayPayroll.penalty_deduction || 0) / 50000)} lần × 50.000 VNĐ` },
-                                      { label: 'Tổng tiền phạt:', value: '-' + formatCurrency(displayPayroll.penalty_deduction), isHighlight: true, color: 'var(--status-error)' }
-                                    ]}
+                                  <PenaltyDeductionHoverItem
+                                    payroll={displayPayroll}
+                                    lateRecords={lateAttendances}
+                                    timeBreakdown={timeBreakdown}
                                   />
                                 </td>
                                 <td style={{ padding: '8px 12px', textAlign: 'right', fontFamily: 'var(--font-mono)', color: 'var(--status-error)' }}>

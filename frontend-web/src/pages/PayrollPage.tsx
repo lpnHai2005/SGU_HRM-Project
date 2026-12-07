@@ -8,7 +8,7 @@ import { StatCard } from '../components/common/StatCard'
 import { EmptyState } from '../components/common/EmptyState'
 import { TablePagination, useClientPagination } from '../components/common/TablePagination'
 import { formatCurrency, formatDate } from '../utils/formatters'
-import type { Payroll, PayrollPeriodWorkingDays, PayrollImportStatusResponse, Attendance, Employee, PayrollTimeBreakdown } from '../types'
+import type { Payroll, PayrollPeriodWorkingDays, PayrollImportStatusResponse, Attendance, Employee, PayrollTimeBreakdown, PublicHoliday } from '../types'
 import { PayrollImportDialog } from './PayrollImportDialog'
 import { payrollApi, attendanceApi, employeeApi } from '../services/api'
 import './PayslipPrint.css'
@@ -16,6 +16,9 @@ import './MyPayslipPage.css'
 import {
   PayslipHoverItem,
   ActualBaseSalaryHoverItem,
+  PenaltyDeductionHoverItem,
+  HolidayPaidDaysStatCell,
+  AttendanceViolationHoverItem,
   ManualAdjustmentRow,
   useA4PortraitPrintPage,
   buildPositionAllowanceTooltipLines,
@@ -54,6 +57,31 @@ interface PayrollPeriodCacheEntry {
 // Bộ nhớ đệm phía client giúp chuyển qua lại giữa các kỳ lương vừa xem phản hồi tức thì (0ms)
 const payrollPeriodCache = new Map<string, PayrollPeriodCacheEntry>()
 const annualSummaryCache = new Map<string, any>()
+const holidaysByYearCache = new Map<number, PublicHoliday[]>()
+
+const VALID_PERIOD_RE = /^\d{4}-(0[1-9]|1[0-2])$/
+
+function getCurrentMonthPeriod(): string {
+  const now = new Date()
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
+}
+
+function readStoredPayrollPeriod(storageKey: string): string | null {
+  try {
+    const val = sessionStorage.getItem(storageKey)
+    return val && VALID_PERIOD_RE.test(val) ? val : null
+  } catch {
+    return null
+  }
+}
+
+function writeStoredPayrollPeriod(storageKey: string, period: string) {
+  try {
+    sessionStorage.setItem(storageKey, period)
+  } catch {
+    // ignore storage quota/privacy errors
+  }
+}
 
 
 function getStatusBadgeClass(status?: string): string {
@@ -137,12 +165,56 @@ export function PayrollPage({ user }: PayrollPageProps) {
   const filterEmployeeId = Number(searchParams.get('employee_id'))
   const selectedFilterEmployeeId = Number.isSafeInteger(filterEmployeeId) && filterEmployeeId > 0 ? filterEmployeeId : null
   const company = useCompanyProfile()
+  const periodStorageKey = `techzone_payroll_selected_period:${user?.user_id || 'default'}`
+  const urlPeriodParam = searchParams.get('period')
   const [payrolls, setPayrolls] = useState<Payroll[]>([])
   const [selectedPeriod, setSelectedPeriod] = useState<string>(() => {
-    const now = new Date()
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
+    if (urlPeriodParam && VALID_PERIOD_RE.test(urlPeriodParam)) return urlPeriodParam
+    return readStoredPayrollPeriod(periodStorageKey) || getCurrentMonthPeriod()
   })
+  const [publicHolidays, setPublicHolidays] = useState<PublicHoliday[]>([])
   const [selectedYear, setSelectedYear] = useState<string>(() => String(new Date().getFullYear()))
+
+  // Giữ đồng bộ kỳ lương vừa chủ động xem vào sessionStorage + URL (hỗ trợ cả nút Back lẫn chuyển menu quay lại)
+  const handleSelectPeriod = useCallback((nextPeriod: string) => {
+    if (!VALID_PERIOD_RE.test(nextPeriod)) return
+    setSelectedPeriod(nextPeriod)
+    writeStoredPayrollPeriod(periodStorageKey, nextPeriod)
+    setSelectedPayroll(null)
+    setSkippedEmployees([])
+    const next = new URLSearchParams(searchParams)
+    next.set('period', nextPeriod)
+    setSearchParams(next, { replace: true })
+  }, [periodStorageKey, searchParams, setSearchParams])
+
+  // Đồng bộ khi bấm Back/Forward trình duyệt hoặc deep-link đổi ?period= trên URL
+  useEffect(() => {
+    if (urlPeriodParam && VALID_PERIOD_RE.test(urlPeriodParam)) {
+      setSelectedPeriod((prev) => (prev === urlPeriodParam ? prev : urlPeriodParam))
+      writeStoredPayrollPeriod(periodStorageKey, urlPeriodParam)
+    }
+  }, [urlPeriodParam, periodStorageKey])
+
+  // Tải danh sách ngày nghỉ Lễ/Tết theo năm của kỳ lương đang xem (có cache theo năm)
+  const fetchHolidaysForYear = useCallback(async (yearNum: number, force = false) => {
+    if (!Number.isFinite(yearNum)) return
+    if (!force && holidaysByYearCache.has(yearNum)) {
+      setPublicHolidays(holidaysByYearCache.get(yearNum) || [])
+      return
+    }
+    try {
+      const list = (await payrollApi.getHolidays(yearNum)) || []
+      holidaysByYearCache.set(yearNum, list)
+      setPublicHolidays(list)
+    } catch {
+      setPublicHolidays([])
+    }
+  }, [])
+
+  useEffect(() => {
+    const yearNum = Number(selectedPeriod.slice(0, 4))
+    void fetchHolidaysForYear(yearNum)
+  }, [selectedPeriod, fetchHolidaysForYear])
   const [isLoading, setIsLoading] = useState(true)
   const [actionLoading, setActionLoading] = useState(false)
   const [feedbackMessage, setFeedbackMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
@@ -1223,11 +1295,7 @@ export function PayrollPage({ user }: PayrollPageProps) {
                 value={selectedPeriod}
                 label="Kỳ tính lương"
                 inline
-                onChange={(value) => {
-                  setSelectedPeriod(value)
-                  setSelectedPayroll(null)
-                  setSkippedEmployees([])
-                }}
+                onChange={handleSelectPeriod}
               />
 
               {lastCalculatedAt ? (
@@ -2323,10 +2391,6 @@ export function PayrollPage({ user }: PayrollPageProps) {
                           }
                         }
 
-                        const lates = lateAttendances.filter(a => (a.late_minutes || 0) > 0)
-                        const earlies = lateAttendances.filter(a => (a.early_minutes || 0) > 0)
-                        const lateMin = lates.reduce((s, a) => s + (a.late_minutes || 0), 0)
-                        const earlyMin = earlies.reduce((s, a) => s + (a.early_minutes || 0), 0)
                         const otHours = Number(selectedPayroll.attendance_approved_overtime_hours || 0)
 
                         return (
@@ -2480,16 +2544,13 @@ export function PayrollPage({ user }: PayrollPageProps) {
                                 </div>
                               )}
 
-                              {/* Nghỉ Lễ/Tết có lương */}
-                              <div className="payslip-stats-cell">
-                                <span className="payslip-stats-cell-label">Nghỉ Lễ/Tết</span>
-                                <span
-                                  className="payslip-stats-cell-value"
-                                  style={{ color: (selectedPayroll.holiday_paid_days || 0) > 0 ? 'var(--primary-color, #2563eb)' : 'inherit' }}
-                                >
-                                  {selectedPayroll.holiday_paid_days ?? 0} <span className="payslip-stats-cell-unit">ngày</span>
-                                </span>
-                              </div>
+                              {/* Nghỉ Lễ/Tết có lương (hiển thị tên ngày lễ & ngày nghỉ cụ thể) */}
+                              <HolidayPaidDaysStatCell
+                                salaryPeriod={periodVal}
+                                holidayPaidDays={selectedPayroll.holiday_paid_days}
+                                holidays={publicHolidays}
+                                joinDate={selectedPayroll.join_date || employeeLookupMap.get(selectedPayroll.employee_id)?.join_date}
+                              />
                             </div>
 
                             <div className="payslip-stats-footer">
@@ -2513,18 +2574,20 @@ export function PayrollPage({ user }: PayrollPageProps) {
                                   </>
                                 )}
                               </span>
-                              <span className="payslip-stats-footer-item">
-                                <span>Đi trễ:</span>
-                                <strong style={{ color: lateMin > 0 ? 'var(--status-error)' : undefined }}>
-                                  {lates.length} lần · {lateMin}p
-                                </strong>
-                              </span>
-                              <span className="payslip-stats-footer-item">
-                                <span>Về sớm:</span>
-                                <strong style={{ color: earlyMin > 0 ? 'var(--status-error)' : undefined }}>
-                                  {earlies.length} lần · {earlyMin}p
-                                </strong>
-                              </span>
+                              <AttendanceViolationHoverItem
+                                kind="late"
+                                payroll={selectedPayroll}
+                                lateRecords={lateAttendances}
+                                timeBreakdown={timeBreakdown}
+                                delayMs={1000}
+                              />
+                              <AttendanceViolationHoverItem
+                                kind="early"
+                                payroll={selectedPayroll}
+                                lateRecords={lateAttendances}
+                                timeBreakdown={timeBreakdown}
+                                delayMs={1000}
+                              />
                               {(selectedPayroll.unworked_hours || 0) > 0 && (
                                 <span className="payslip-stats-footer-item">
                                   <span>Giờ thiếu:</span>
@@ -2801,14 +2864,10 @@ export function PayrollPage({ user }: PayrollPageProps) {
                               {(selectedPayroll.penalty_deduction || 0) > 0 && (
                                 <tr>
                                   <td style={{ padding: '8px 12px' }}>
-                                    <PayslipHoverItem
-                                      label="Khấu trừ khác / Phạt vi phạm"
-                                      tooltipTitle="Phạt vi phạm quy chế chấm công"
-                                      tooltipLines={[
-                                        { label: 'Quy định phạt:', value: '50.000 VNĐ / lần đi muộn quá hạn (> 15 phút)' },
-                                        { label: 'Công thức phạt:', value: `${lateAttendances.filter(a => (a.late_minutes || 0) > 15).length || Math.round((selectedPayroll.penalty_deduction || 0) / 50000)} lần × 50.000 VNĐ` },
-                                        { label: 'Tổng tiền phạt:', value: '-' + formatCurrency(selectedPayroll.penalty_deduction), isHighlight: true, color: 'var(--status-error)' }
-                                      ]}
+                                    <PenaltyDeductionHoverItem
+                                      payroll={selectedPayroll}
+                                      lateRecords={lateAttendances}
+                                      timeBreakdown={timeBreakdown}
                                     />
                                   </td>
                                   <td style={{ padding: '8px 12px', textAlign: 'right', fontFamily: 'var(--font-mono)', color: 'var(--status-error)' }}>
@@ -3263,6 +3322,7 @@ export function PayrollPage({ user }: PayrollPageProps) {
             setIsPayrollRegulationOpen(false)
             fetchPayrolls()
             fetchWorkingDays(selectedPeriod)
+            void fetchHolidaysForYear(Number(selectedPeriod.slice(0, 4)), true)
           }}
         />
       )}
