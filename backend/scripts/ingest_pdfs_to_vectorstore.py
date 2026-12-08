@@ -56,7 +56,7 @@ async def ingest_all_pdfs():
     pdf_files.sort()
 
     print("=" * 80)
-    print(f"BẮT ĐẦU INGESTION {len(pdf_files)} TÀI LIỆU PDF VÀO SUPABASE (VECTOR 1024-DIM)")
+    print(f"BẮT ĐẦU INGESTION {len(pdf_files)} TÀI LIỆU PDF VÀO POSTGRESQL ({settings.DATABASE_MODE})")
     print("=" * 80)
 
     embeddings_client = get_embeddings()

@@ -20,16 +20,22 @@ logger = logging.getLogger("techzone_hrm")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Khởi động: Kiểm tra kết nối Supabase Cloud PostgreSQL
+    # Khởi động: Kiểm tra kết nối PostgreSQL theo cấu hình.
     logger.info("=" * 60)
     logger.info("Đang khởi động TechZone HRM Backend FastAPI...")
     try:
         async with engine.connect() as conn:
-            res = await conn.execute(text("SELECT current_database(), current_user, version();"))
-            row = res.first()
-            logger.info(f"-> Kết nối CSDL Supabase thành công! Database: {row[0]} | User: {row[1]}")
+            database = await conn.scalar(text("SELECT current_database()"))
+            if settings.DATABASE_MODE == "local":
+                users_table = await conn.scalar(text("SELECT to_regclass('public.users')"))
+                if users_table is None:
+                    raise RuntimeError("Database local chưa có dữ liệu HRM. Xem docs/local-database.md.")
+            logger.info("Kết nối PostgreSQL (%s) thành công. Database: %s", settings.DATABASE_MODE, database)
     except Exception as e:
-        logger.error(f"-> CẢNH BÁO: Lỗi kết nối CSDL Supabase: {e}")
+        logger.error("Lỗi kết nối PostgreSQL (%s): %s", settings.DATABASE_MODE, e)
+        if settings.DATABASE_MODE == "local":
+            await engine.dispose()
+            raise
     logger.info("=" * 60)
     
     from app.core.fixed_schedule import worker

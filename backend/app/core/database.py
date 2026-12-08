@@ -8,7 +8,7 @@ from app.core.config import settings
 # Giữ pool nhỏ vì session pooler Supabase giới hạn client dùng chung cho
 # cùng database/role. Mỗi process tối đa 3 async + 1 sync connection;
 # không cho overflow tạo thêm client khi tải tăng đột biến.
-# 1. Async Engine kết nối Supabase PostgreSQL qua pooler cổng 5432
+# 1. Async Engine kết nối PostgreSQL theo cấu hình
 engine = create_async_engine(
     settings.DATABASE_URL,
     echo=False,

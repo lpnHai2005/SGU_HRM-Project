@@ -1,15 +1,11 @@
 import os
 import sys
 import psycopg2
-from dotenv import load_dotenv
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from app.core.config import settings
 
 sys.stdout.reconfigure(encoding='utf-8')
-
-env_path = os.path.join(os.path.dirname(__file__), "..", ".env")
-load_dotenv(env_path)
-url = os.getenv("SYNC_DATABASE_URL")
-if not url:
-    raise ValueError(f"SYNC_DATABASE_URL not found in {env_path}")
 
 migration_file = os.path.join(
     os.path.dirname(__file__), "..", "migrations", "20261104_standardize_payroll_shift_hours_and_unpaid_deductions.sql"
@@ -19,12 +15,12 @@ print(f"Reading migration file: {migration_file}...")
 with open(migration_file, "r", encoding="utf-8") as f:
     sql_script = f.read()
 
-print("Connecting to Supabase...")
-conn = psycopg2.connect(url)
+print(f"Connecting to PostgreSQL ({settings.DATABASE_MODE})...")
+conn = psycopg2.connect(settings.SYNC_DATABASE_URL)
 conn.autocommit = True
 cur = conn.cursor()
 
-print("Executing migration script on Supabase...")
+print("Executing migration script...")
 cur.execute(sql_script)
 
 print("Migration script executed successfully!")

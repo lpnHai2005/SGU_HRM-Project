@@ -3,10 +3,12 @@ import re
 import shutil
 import subprocess
 from datetime import datetime
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.core.config import settings
+from sqlalchemy.engine import make_url
+from app.core.config import ENV_PATH, settings
 from app.core.database import get_db
 from app.api.deps import require_roles, record_audit_log
 from app.api.v1.endpoints.contracts import sync_employee_statuses
@@ -31,6 +33,17 @@ def pg_dump_command(db_url: str) -> list[str]:
     if shutil.which("pg_dump"):
         return args
     if shutil.which("docker"):
+        if settings.DATABASE_MODE == "local":
+            local_url = make_url(url)
+            if local_url.host == "127.0.0.1" and local_url.port == 55432:
+                env_path = Path(ENV_PATH)
+                args[1] = local_url.set(port=5432).render_as_string(hide_password=False)
+                return [
+                    "docker", "compose", "--env-file", str(env_path),
+                    "-f", str(env_path.parent.parent / "compose.yaml"),
+                    "exec", "-T", "db", *args,
+                ]
+            raise HTTPException(500, "Cần pg_dump trong PATH để sao lưu PostgreSQL cài trực tiếp.")
         # Supabase đang chạy Postgres 17: pg_dump phải >= 17.
         return ["docker", "run", "--rm", "postgres:17", *args]
     raise HTTPException(500, "Máy chủ không có pg_dump hoặc Docker để tạo bản sao lưu.")

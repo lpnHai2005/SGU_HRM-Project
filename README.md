@@ -591,6 +591,8 @@ python run.py
 >
 > Sau lần chạy đầu, điền `DATABASE_URL`, `SYNC_DATABASE_URL` và `JWT_SECRET_KEY` vào `backend/.env`. Dùng Trợ lý AI cần thêm API key của nhà cung cấp đã chọn.
 
+Để chạy database trên máy bằng file SQL có sẵn trong repo, xem [hướng dẫn PostgreSQL local có Docker và không có Docker](docs/local-database.md).
+
 - **Frontend Web Portal:** `http://localhost:3000` (nhân sự đăng nhập tại `/login`)
 - **Module Quản trị hệ thống:** `http://localhost:3000/admin/login` (chỉ tài khoản `ADMIN`)
 - **Backend API Server:** `http://localhost:8000`

@@ -3,8 +3,10 @@ import json
 from datetime import date
 from typing import Literal, Optional
 from typing import List, Union
-from pydantic import AliasChoices, Field, ValidationError, field_validator, model_validator
+from pydantic import AliasChoices, Field, ValidationError, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 
 # Đường dẫn linh hoạt tới file .env
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -88,18 +90,42 @@ class Settings(BaseSettings):
             os.environ["LANGSMITH_ENDPOINT"] = endpoint
         return self
 
-    @field_validator("DATABASE_URL", "SYNC_DATABASE_URL", "JWT_SECRET_KEY", mode="before")
+    @field_validator("JWT_SECRET_KEY", mode="before")
     @classmethod
     def require_security_configuration(cls, value):
         if not isinstance(value, str) or not value.strip():
             raise ValueError("Required backend setting must not be empty")
         return value.strip()
 
-    # Database credentials and JWT signing key must come from environment/secrets.
-    
-    # Cấu hình CSDL Supabase PostgreSQL
-    DATABASE_URL: str
-    SYNC_DATABASE_URL: str
+    DATABASE_MODE: Literal["supabase", "local"] = "supabase"
+    LOCAL_DATABASE_URL: str = Field(default="", repr=False)
+    DATABASE_URL: str = Field(default="", repr=False)
+    SYNC_DATABASE_URL: str = Field(default="", repr=False)
+
+    @field_validator("LOCAL_DATABASE_URL")
+    @classmethod
+    def validate_local_database_url(cls, value: str, info: ValidationInfo) -> str:
+        if info.data.get("DATABASE_MODE") != "local":
+            return value
+        value = value.strip()
+        message = "Use a postgresql:// URL with an explicit host and database name."
+        try:
+            url = make_url(value)
+        except (ArgumentError, ValueError):
+            raise ValueError(message) from None
+        if url.drivername != "postgresql" or not url.host or not url.database:
+            raise ValueError(message)
+        return value
+
+    @field_validator("DATABASE_URL", "SYNC_DATABASE_URL", mode="before")
+    @classmethod
+    def select_database_url(cls, value, info: ValidationInfo) -> str:
+        if info.data.get("DATABASE_MODE") == "local":
+            local_url = info.data.get("LOCAL_DATABASE_URL", "")
+            if info.field_name == "DATABASE_URL":
+                return local_url.replace("postgresql://", "postgresql+asyncpg://", 1)
+            return local_url
+        return cls.require_security_configuration(value)
     
     # Cấu hình bảo mật JWT Token
     JWT_SECRET_KEY: str

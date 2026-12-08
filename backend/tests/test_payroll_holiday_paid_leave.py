@@ -3,15 +3,13 @@ Comprehensive Test Suite for Holiday Paid-Leave Standardization (TC-H01 -> TC-H1
 Theo kế hoạch: docs/ke_hoach_chuan_hoa_ngay_nghi_le_va_tinh_luong.md
 
 Mọi bài test tích hợp DB đều chạy trong transaction riêng và ROLLBACK ở tearDown,
-không để lại bất kỳ dữ liệu thử nghiệm nào trên Supabase.
+không để lại dữ liệu thử nghiệm trên database.
 """
-import os
 import unittest
 from datetime import date, datetime
 from decimal import Decimal
 
 import psycopg2
-from dotenv import load_dotenv
 from fastapi import HTTPException
 
 from app.api.v1.endpoints.payrolls import (
@@ -21,6 +19,7 @@ from app.api.v1.endpoints.payrolls import (
     ensure_payroll_procedure_supports_import,
     reconcile_leaves_for_added_holiday,
 )
+from app.core.config import settings
 from app.schemas.schemas import PayrollOut, PublicHolidayOut
 
 
@@ -210,16 +209,8 @@ class HolidayPaidLeaveSupabaseIntegrationTests(unittest.TestCase):
     fn_employee_holiday_paid_days và CALL sp_generate_monthly_payroll(...).
     """
 
-    @classmethod
-    def setUpClass(cls):
-        env_path = os.path.join(os.path.dirname(__file__), "..", ".env")
-        load_dotenv(env_path)
-        cls.db_url = os.getenv("SYNC_DATABASE_URL")
-        if not cls.db_url:
-            raise unittest.SkipTest("SYNC_DATABASE_URL không được cấu hình")
-
     def setUp(self):
-        self.conn = psycopg2.connect(self.db_url)
+        self.conn = psycopg2.connect(settings.SYNC_DATABASE_URL)
         self.conn.autocommit = False
         self.cur = self.conn.cursor()
 

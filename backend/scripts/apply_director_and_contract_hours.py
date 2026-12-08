@@ -1,19 +1,15 @@
 import os
 import sys
 import psycopg2
-from dotenv import load_dotenv
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from app.core.config import settings
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
-env_path = os.path.join(os.path.dirname(__file__), "..", ".env")
-load_dotenv(env_path)
-url = os.getenv("SYNC_DATABASE_URL")
-if not url:
-    raise ValueError("SYNC_DATABASE_URL not found")
-
-print("Connecting to Supabase PostgreSQL...")
-conn = psycopg2.connect(url)
+print(f"Connecting to PostgreSQL ({settings.DATABASE_MODE})...")
+conn = psycopg2.connect(settings.SYNC_DATABASE_URL)
 conn.autocommit = True
 cur = conn.cursor()
 

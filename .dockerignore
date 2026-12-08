@@ -24,3 +24,6 @@ mobile/.expo/
 *.log
 tmp/
 temp/
+
+# Local database snapshots
+database/

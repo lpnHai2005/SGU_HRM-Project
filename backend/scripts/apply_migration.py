@@ -12,7 +12,8 @@ import re
 import sys
 
 import psycopg2
-from dotenv import load_dotenv
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -25,10 +26,7 @@ def main():
     args = parser.parse_args()
 
     base = os.path.join(os.path.dirname(__file__), "..")
-    load_dotenv(os.path.join(base, ".env"))
-    url = os.getenv("SYNC_DATABASE_URL")
-    if not url:
-        raise ValueError("SYNC_DATABASE_URL not found in .env")
+    from app.core.config import settings
 
     name = args.name if args.name.endswith(".sql") else args.name + ".sql"
     path = os.path.join(base, "migrations", name)
@@ -37,7 +35,7 @@ def main():
     with open(path, "r", encoding="utf-8") as f:
         sql = re.sub(r"(?m)^\s*(BEGIN|COMMIT);\s*$", "", f.read())
 
-    conn = psycopg2.connect(url)
+    conn = psycopg2.connect(settings.SYNC_DATABASE_URL)
     conn.autocommit = False
     try:
         with conn.cursor() as cur:

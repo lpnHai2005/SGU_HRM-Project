@@ -18,7 +18,16 @@ def test_uses_local_pg_dump_and_strips_driver(monkeypatch):
 
 def test_falls_back_to_docker(monkeypatch):
     monkeypatch.setattr(admin.shutil, "which", fake_which({"docker"}))
+    monkeypatch.setattr(admin.settings, "DATABASE_MODE", "supabase")
     assert admin.pg_dump_command(URL)[:4] == ["docker", "run", "--rm", "postgres:17"]
+
+
+def test_local_docker_backup_connects_inside_compose_service(monkeypatch):
+    monkeypatch.setattr(admin.shutil, "which", fake_which({"docker"}))
+    monkeypatch.setattr(admin.settings, "DATABASE_MODE", "local")
+    cmd = admin.pg_dump_command("postgresql://u:p@127.0.0.1:55432/techzone_hrm")
+    assert cmd[:2] == ["docker", "compose"]
+    assert cmd[6:11] == ["exec", "-T", "db", "pg_dump", "postgresql://u:p@127.0.0.1:5432/techzone_hrm"]
 
 
 def test_errors_without_tools(monkeypatch):

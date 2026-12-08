@@ -2,12 +2,11 @@
 Comprehensive Test Suite for Payroll Shift Hours Standardization & Absent Days Deductions
 Theo Ma trận kiểm thử 12 Test Cases (TC-01 -> TC-12) trong ke_hoach_chuan_hoa_cong_thuc_luong_va_dinh_muc_ca.md
 """
-import os
 import unittest
 import psycopg2
 from decimal import Decimal
-from dotenv import load_dotenv
 
+from app.core.config import settings
 from app.schemas.schemas import PayrollOut
 
 
@@ -132,14 +131,11 @@ class PayrollStandardizationLogicTests(unittest.TestCase):
 
 
 class PayrollSupabaseIntegrationTests(unittest.TestCase):
-    """Kiểm thử trực tiếp trên database Supabase."""
+    """Kiểm thử trực tiếp trên PostgreSQL đã cấu hình."""
 
     @classmethod
     def setUpClass(cls):
-        env_path = os.path.join(os.path.dirname(__file__), "..", ".env")
-        load_dotenv(env_path)
-        cls.db_url = os.getenv("SYNC_DATABASE_URL")
-        cls.conn = psycopg2.connect(cls.db_url)
+        cls.conn = psycopg2.connect(settings.SYNC_DATABASE_URL)
         cls.cur = cls.conn.cursor()
 
     @classmethod
