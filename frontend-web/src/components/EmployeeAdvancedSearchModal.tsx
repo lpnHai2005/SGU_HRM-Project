@@ -7,6 +7,14 @@ import './EmployeeAdvancedSearchModal.css'
 
 export type { SearchCondition, SearchField, SearchFieldType }
 
+export const EMPLOYMENT_STATUS_OPTIONS = [
+  { value: 'ACTIVE', label: 'Đang làm việc' },
+  { value: 'PROBATION', label: 'Thử việc' },
+  { value: 'ON_LEAVE', label: 'Nghỉ thai sản' },
+  { value: 'RESIGNED', label: 'Đã nghỉ việc' },
+  { value: 'TERMINATED', label: 'Đã chấm dứt' },
+]
+
 export const SEARCH_FIELDS: SearchField[] = [
   { key: 'name', label: 'Họ và tên', type: 'text', group: 'Thông tin cá nhân', placeholder: 'VD: Nguyen Van An' },
   { key: 'code', label: 'Mã nhân viên', type: 'text', group: 'Thông tin cá nhân', placeholder: 'VD: TZ-001' },
@@ -19,7 +27,9 @@ export const SEARCH_FIELDS: SearchField[] = [
   { key: 'permanent_province', label: 'Tỉnh/Thành phố thường trú', type: 'province', group: 'Địa chỉ', placeholder: '' },
   { key: 'permanent_ward', label: 'Phường/Xã thường trú', type: 'text', group: 'Địa chỉ', placeholder: 'VD: phuong xuan hoa' },
   { key: 'address', label: 'Số nhà, tên đường (cả 2 địa chỉ)', type: 'text', group: 'Địa chỉ', placeholder: 'VD: le thanh ton' },
-  { key: 'department', label: 'Phòng ban', type: 'text', group: 'Công việc & Lương', placeholder: 'VD: kinh doanh' },
+  { key: 'department_code', label: 'Phòng ban', type: 'select', group: 'Công việc & Lương', placeholder: '' },
+  { key: 'position_code', label: 'Chức vụ', type: 'select', group: 'Công việc & Lương', placeholder: '' },
+  { key: 'employment_status', label: 'Trạng thái', type: 'select', group: 'Công việc & Lương', placeholder: '', options: EMPLOYMENT_STATUS_OPTIONS },
   { key: 'join_date', label: 'Ngày vào làm', type: 'date', group: 'Công việc & Lương', placeholder: '' },
   { key: 'base_salary', label: 'Lương cơ bản (HĐ hiện tại)', type: 'number', group: 'Công việc & Lương', placeholder: 'VD: 15000000' },
   { key: 'bank_name', label: 'Tên ngân hàng', type: 'text', group: 'Tài chính', placeholder: 'VD: vietcombank' },

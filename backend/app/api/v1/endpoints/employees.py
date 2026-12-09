@@ -52,6 +52,9 @@ SEARCH_FIELDS = {
     "permanent_ward": ((_address_part("e.permanent_address", 2),), "text", False),
     "identity_card": (("e.identity_card",), "text", False),
     "department": (("d.department_name",), "text", False),
+    "department_code": (("d.department_code",), "select", False),
+    "position_code": (("pos.position_code",), "select", False),
+    "employment_status": (("e.employment_status",), "select", False),
     "bank_name": (("e.bank_name",), "text", False),
     "tax_code": (("e.tax_code",), "text", True),
     "insurance_code": (("e.insurance_code",), "text", True),
@@ -62,6 +65,7 @@ SEARCH_FIELDS = {
 }
 SEARCH_OPS = {
     "text": {"contains", "eq", "neq", "starts"},
+    "select": {"eq", "neq"},
     "province": {"eq", "neq", "in"},
     "number": {"eq", "neq", "gt", "gte", "lt", "lte", "between"},
     "date": {"eq", "neq", "gt", "gte", "lt", "lte", "between"},

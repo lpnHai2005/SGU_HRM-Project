@@ -82,6 +82,18 @@ def test_or_cannot_escape_store_scope():
     assert db.params["store_id"] == 7
 
 
+@pytest.mark.parametrize("op, prefix", [("eq", ""), ("neq", "NOT ")])
+@pytest.mark.parametrize("field, column, code", [
+    ("employment_status", "e.employment_status", "TERMINATED"),
+    ("department_code", "d.department_code", "HR"),
+    ("position_code", "pos.position_code", "HR_MANAGER"),
+])
+def test_select_fields_compare_exact_code(op, prefix, field, column, code):
+    db = _run([{"field": field, "op": op, "value": code}])
+    assert f"AND ({prefix}COALESCE(({column} = :c0), FALSE))" in _where(db)
+    assert db.params["c0"] == code
+
+
 def test_user_input_stays_in_params_and_like_wildcards_escaped():
     db = _run([{"field": "identity_card", "op": "contains", "value": "079' OR 1=1 -- 50%_"}])
     assert "OR 1=1" not in db.sql
@@ -91,6 +103,7 @@ def test_user_input_stays_in_params_and_like_wildcards_escaped():
 @pytest.mark.parametrize("conditions, status_code", [
     ([{"field": "password_hash", "op": "eq", "value": "x"}], 422),
     ([{"field": "age", "op": "contains", "value": "3"}], 422),
+    ([{"field": "employment_status", "op": "contains", "value": "ACTIVE"}], 422),
     ([{"field": "current_province", "op": "gt", "value": "x"}], 422),
     ([{"field": "age", "op": "gt", "value": "abc"}], 422),
     ([{"field": "base_salary", "op": "between", "value": 9, "value2": 1}], 422),

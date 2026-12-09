@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { Icons } from '../components/common/Icons'
 import { EmptyState } from '../components/common/EmptyState'
@@ -16,6 +16,8 @@ import { EMPTY_ADDRESS, composeAddress, parseAddress, type AddressParts } from '
 import {
   AdvancedSearchFilterBar,
   EmployeeAdvancedSearchModal,
+  EMPLOYMENT_STATUS_OPTIONS,
+  SEARCH_FIELDS,
   type SearchCondition,
   type Province,
 } from '../components/EmployeeAdvancedSearchModal'
@@ -110,6 +112,23 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
 
   // Lookups for dropdowns
   const [lookups, setLookups] = useState<Lookups | null>(null)
+  const advancedSearchFields = useMemo(() => SEARCH_FIELDS.map(field => {
+    if (field.key === 'department_code') {
+      const options = lookups?.departments.map(department => ({
+        value: department.department_code,
+        label: department.department_name,
+      }))
+      return { ...field, options }
+    }
+    if (field.key === 'position_code') {
+      const options = lookups?.positions.map(position => ({
+        value: position.position_code,
+        label: position.position_name,
+      }))
+      return { ...field, options }
+    }
+    return field
+  }), [lookups])
 
   // Danh mục phòng ban - chức vụ - khung lương cho form thêm nhân viên
   const [orgCatalog, setOrgCatalog] = useState<OrgCatalog | null>(null)
@@ -543,20 +562,14 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
       case 'ACTIVE': return 'running'
       case 'PROBATION': return 'paused'
       case 'ON_LEAVE': return 'info'
+      case 'TERMINATED': return 'rejected'
       case 'RESIGNED': return 'rejected'
       default: return ''
     }
   }
 
-  const getStatusText = (status: string | null | undefined) => {
-    switch (status) {
-      case 'ACTIVE': return 'Đang làm việc'
-      case 'PROBATION': return 'Thử việc'
-      case 'ON_LEAVE': return 'Nghỉ thai sản'
-      case 'RESIGNED': return 'Đã nghỉ việc'
-      default: return status || 'N/A'
-    }
-  }
+  const getStatusText = (status: string | null | undefined) =>
+    EMPLOYMENT_STATUS_OPTIONS.find(option => option.value === status)?.label ?? (status || 'N/A')
 
   const renderAddEditModal = (mode: 'add' | 'edit') => {
     const isEdit = mode === 'edit'
@@ -719,7 +732,7 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
                   <option value="ON_LEAVE">Nghỉ thai sản</option>
                   {/* Thôi việc đi qua quy trình nghỉ việc; chỉ hiển thị khi hồ sơ đã ở trạng thái này */}
                   <option value="RESIGNED" disabled>Đã nghỉ việc</option>
-                  <option value="TERMINATED" disabled>Chấm dứt</option>
+                  <option value="TERMINATED" disabled>{getStatusText('TERMINATED')}</option>
                 </>}
               </select>
             </div>
@@ -1017,10 +1030,9 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
                   aria-label="Lọc theo trạng thái"
                 >
                   <option value="all">Tất cả trạng thái</option>
-                  <option value="ACTIVE">Đang làm việc</option>
-                  <option value="PROBATION">Thử việc</option>
-                  <option value="ON_LEAVE">Nghỉ thai sản</option>
-                  <option value="RESIGNED">Đã nghỉ việc</option>
+                  {EMPLOYMENT_STATUS_OPTIONS.map(({ value, label }) => (
+                    <option key={value} value={value}>{label}</option>
+                  ))}
                 </select>
                 {/* Bộ lọc chức vụ */}
                 {lookups?.positions && lookups.positions.length > 0 && (
@@ -1058,6 +1070,7 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
             <AdvancedSearchFilterBar
               conditions={advancedSearch}
               matchMode={searchMatchMode}
+              fields={advancedSearchFields}
               onEdit={() => setShowAdvancedModal(true)}
               onClear={clearAdvancedSearch}
             />
@@ -1262,6 +1275,7 @@ export function EmployeeListPage({ user }: EmployeeListPageProps) {
         onClear={clearAdvancedSearch}
         initialConditions={advancedSearch}
         initialMatchMode={searchMatchMode}
+        fields={advancedSearchFields}
         provinces={provinces}
         canManage={canView}
       />
