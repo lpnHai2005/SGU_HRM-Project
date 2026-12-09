@@ -102,6 +102,15 @@ export interface EmployeeWorkHistoryEntry {
   new_store_name: string | null;
 }
 
+export interface EmployeeWorkHistoryData {
+  entries: EmployeeWorkHistoryEntry[];
+  departure: {
+    status: 'RESIGNED' | 'TERMINATED';
+    date: string | null;
+    reference_id: number | null;
+  } | null;
+}
+
 export type EmployeeOption = Pick<Employee,
   'employee_id' | 'employee_code' | 'first_name' | 'last_name' | 'full_name' |
   'store_id' | 'store_name' | 'department_id' | 'department_name' |

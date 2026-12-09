@@ -412,6 +412,7 @@ async def get_employee_contracts(
 @router.get("/{employee_id}/work-history", summary="Xem lịch sử công tác của nhân viên")
 async def get_employee_work_history(
     employee_id: int,
+    include_departure: bool = False,
     current_user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -443,7 +444,34 @@ async def get_employee_work_history(
     rows = (await db.execute(query, params)).mappings().all()
     if not rows:
         raise HTTPException(status_code=404, detail="Không tìm thấy nhân viên trong phạm vi quản lý")
-    return [dict(row) for row in rows if row["history_id"] is not None]
+    entries = [dict(row) for row in rows if row["history_id"] is not None]
+    if not include_departure:
+        return entries
+
+    departure_query = text(f"""
+        SELECT e.employment_status AS status,
+               CASE WHEN :show_decision THEN e.resignation_date END AS date,
+               CASE WHEN :show_decision THEN CASE e.employment_status
+                   WHEN 'RESIGNED' THEN (
+                       SELECT rr.resignation_id FROM resignation_requests rr
+                       WHERE rr.employee_id = e.employee_id AND rr.status = 'APPROVED'
+                         AND COALESCE(rr.approved_last_working_date, rr.requested_last_working_date) = e.resignation_date
+                       ORDER BY rr.submitted_date DESC, rr.resignation_id DESC
+                       LIMIT 1
+                   )
+                   WHEN 'TERMINATED' THEN (
+                       SELECT c.contract_id FROM contracts c
+                       WHERE c.employee_id = e.employee_id AND c.status = 'TERMINATED'
+                         AND (e.resignation_date IS NULL OR COALESCE(c.termination_date, c.end_date) = e.resignation_date)
+                       ORDER BY COALESCE(c.termination_date, c.end_date) DESC NULLS LAST, c.contract_id DESC
+                       LIMIT 1
+                   )
+               END END AS reference_id
+        FROM employees e
+        {where} AND e.employee_id = :employee_id AND e.employment_status IN ('RESIGNED', 'TERMINATED')
+    """)
+    departure = (await db.execute(departure_query, params)).mappings().one_or_none()
+    return {"entries": entries, "departure": dict(departure) if departure is not None else None}
 
 
 @router.get("/{employee_id}", response_model=EmployeeOut, summary="Xem chi tiết 1 nhân sự")

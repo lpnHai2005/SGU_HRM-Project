@@ -374,6 +374,7 @@ import type {
   Employee,
   EmployeeCreate,
   EmployeeOption,
+  EmployeeWorkHistoryData,
   EmployeeWorkHistoryEntry,
   EmployeeUpdate,
   Contract,
@@ -415,7 +416,7 @@ export const employeeApi = {
   },
 
   getWorkHistory: (employeeId: number) =>
-    api.get<EmployeeWorkHistoryEntry[]>(`/employees/${employeeId}/work-history`),
+    api.get<EmployeeWorkHistoryData | EmployeeWorkHistoryEntry[]>(`/employees/${employeeId}/work-history`, { include_departure: true }),
 
   create: async (data: EmployeeCreate): Promise<Employee> => {
     return api.post<Employee>('/employees', data);

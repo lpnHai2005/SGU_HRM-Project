@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ApiHttpError, employeeApi } from '../services/api'
 import { promotionApi } from '../services/promotionService'
-import type { Employee, EmployeeWorkHistoryEntry } from '../types'
+import type { Employee, EmployeeWorkHistoryData, EmployeeWorkHistoryEntry } from '../types'
 import { PROMOTION_TYPE_LABELS } from '../types/promotion'
 import { formatDate } from '../utils/formatters'
 import { EmptyState } from './common/EmptyState'
@@ -10,29 +10,34 @@ import { Icons } from './common/Icons'
 
 type HistoryEvent = {
   key: string
-  date: string
+  date: string | null
   title: string
   change?: EmployeeWorkHistoryEntry
+  detailUrl?: string
+  detailLabel?: string
 }
 
-type WorkHistory = {
-  entries: EmployeeWorkHistoryEntry[]
+type WorkHistory = EmployeeWorkHistoryData & {
   partial: boolean
 }
 
 async function loadWorkHistory(employeeId: number, canViewDecisions: boolean): Promise<WorkHistory> {
   try {
-    return { entries: await employeeApi.getWorkHistory(employeeId), partial: false }
+    const data = await employeeApi.getWorkHistory(employeeId)
+    return Array.isArray(data)
+      ? { entries: data, departure: null, partial: false }
+      : { ...data, partial: false }
   } catch (error) {
     // FastAPI returns this response when the route itself is missing.
     if (!(error instanceof ApiHttpError && error.status === 404 && error.message === 'Not Found')) throw error
   }
 
-  if (!canViewDecisions) return { entries: [], partial: true }
+  if (!canViewDecisions) return { entries: [], departure: null, partial: true }
 
   const requests = await promotionApi.list({ employee_id: employeeId, status: 'APPLIED', limit: 500 })
   return {
     partial: true,
+    departure: null,
     entries: requests.map(request => ({
       history_id: request.request_id,
       effective_date: request.appointment_date ?? request.effective_date,
@@ -87,8 +92,19 @@ export function EmployeeWorkHistory({ employee, canViewDecisions }: { employee: 
   }
 
   const events: HistoryEvent[] = []
-  if (resignation_date && (employment_status === 'RESIGNED' || employment_status === 'TERMINATED')) {
-    events.push({ key: 'left', date: resignation_date, title: 'Thôi việc' })
+  const departureStatus = history.departure?.status ?? employment_status
+  const hasDeparture = departureStatus === 'RESIGNED' || departureStatus === 'TERMINATED'
+  if (hasDeparture) {
+    const isTerminated = departureStatus === 'TERMINATED'
+    const referenceId = history.departure?.reference_id
+    const detailPath = isTerminated ? '/contracts?contract_id=' : '/resignations?resignation_id='
+    events.push({
+      key: 'left',
+      date: history.departure?.date ?? resignation_date ?? null,
+      title: isTerminated ? 'Hợp đồng đã chấm dứt' : 'Đã nghỉ việc',
+      detailUrl: referenceId ? `${detailPath}${referenceId}` : undefined,
+      detailLabel: isTerminated ? 'Xem chi tiết hợp đồng đã chấm dứt' : 'Xem chi tiết đơn thôi việc đã duyệt',
+    })
   }
   for (const change of history.entries) {
     events.push({
@@ -99,7 +115,7 @@ export function EmployeeWorkHistory({ employee, canViewDecisions }: { employee: 
     })
   }
   if (join_date) events.push({ key: 'joined', date: join_date, title: 'Vào làm' })
-  events.sort((a, b) => b.date.localeCompare(a.date))
+  events.sort((a, b) => a.date === b.date ? 0 : !a.date ? -1 : !b.date ? 1 : b.date.localeCompare(a.date))
 
   if (!events.length && !history.partial) {
     return <EmptyState icon={Icons.briefcase} title="Chưa có lịch sử công tác" />
@@ -117,7 +133,7 @@ export function EmployeeWorkHistory({ employee, canViewDecisions }: { employee: 
       )}
       {events.length > 0 && (
         <ol className="employee-history">
-          {events.map(({ key, date, title, change }) => {
+          {events.map(({ key, date, title, change, detailUrl, detailLabel }) => {
             const changes = change ? [
               { label: 'Chức vụ', changed: change.position_changed, before: change.old_position_name, after: change.new_position_name },
               { label: 'Phòng ban', changed: change.department_changed, before: change.old_department_name, after: change.new_department_name },
@@ -126,8 +142,9 @@ export function EmployeeWorkHistory({ employee, canViewDecisions }: { employee: 
 
             return (
               <li key={key}>
-                <time dateTime={date}>{formatDate(date)}</time>
+                {date && <time dateTime={date}>{formatDate(date)}</time>}
                 <h3>{title}</h3>
+                {detailUrl && <Link to={detailUrl} aria-label={detailLabel}>Xem chi tiết</Link>}
                 {changes.length > 0 && (
                   <dl>
                     {changes.map(({ label, before, after }) => (
@@ -153,7 +170,7 @@ export function EmployeeWorkHistory({ employee, canViewDecisions }: { employee: 
           })}
         </ol>
       )}
-      {!history.partial && !history.entries.length && (
+      {!history.partial && !history.entries.length && !hasDeparture && (
         <p className="employee-history-note">Chưa ghi nhận lần thay đổi công tác nào.</p>
       )}
     </>
