@@ -1,5 +1,5 @@
-import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react'
+import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
   ResponsiveContainer,
@@ -27,11 +27,8 @@ import {
   payrollApi,
 } from '../services/api'
 import {
-  CHART_COLORS,
-  PALETTE_CATEGORIES,
   formatChartCurrency,
   formatFullCurrency,
-  formatChartNumber,
 } from '../components/charts/chartTheme'
 import { CustomChartTooltip } from '../components/charts/CustomChartTooltip'
 import { ReportsPrintModal } from './ReportsPrintModal'
@@ -46,8 +43,9 @@ import {
 } from '../components/EmployeeAdvancedSearchModal'
 import { Icons } from '../components/common/Icons'
 import { canAccessPath } from '../constants/navigation'
-import { fieldsWithData, matchesSearchConditions } from '../utils/searchConditions'
-import { Eye, Table as TableIcon, ExternalLink } from 'lucide-react'
+import { fieldsWithData, matchesSearchConditions, normalizeText } from '../utils/searchConditions'
+import { formatDate } from '../utils/formatters'
+import { ArrowDown, ArrowDownUp, ArrowLeft, ArrowUp, ArrowUpRight, Banknote, ChevronDown, ChevronLeft, ChevronRight, Clock3, Eye, Grid2X2, Table as TableIcon, ExternalLink, UsersRound } from 'lucide-react'
 import type {
   DemographicsReportData,
   HeadcountTrendPoint,
@@ -58,6 +56,7 @@ import type {
   HRStatusReportData,
 } from '../types'
 
+import './EmployeeForm.css'
 import './ReportsPage.css'
 
 export interface ReportsPageProps {
@@ -66,6 +65,81 @@ export interface ReportsPageProps {
 
 // Phạm vi dự án HRM: Cơ cấu nhân sự, Quỹ lương, Chấm công và Bảng Ma trận Thống kê Quý/Năm
 type ReportTab = 'demographics' | 'payroll' | 'attendance' | 'matrix'
+
+const REPORT_TABS = [
+  { id: 'demographics', label: 'Biến động & cơ cấu nhân sự', Icon: UsersRound },
+  { id: 'payroll', label: 'Báo cáo lương tháng', Icon: Banknote },
+  { id: 'attendance', label: 'Chấm công & nghỉ phép', Icon: Clock3 },
+  { id: 'matrix', label: 'So sánh lương theo kỳ', Icon: Grid2X2 },
+] as const
+
+type PayrollSort = { key: string; direction: 'ascending' | 'descending' }
+
+function nextPayrollSort(sort: PayrollSort | undefined, key: string): PayrollSort {
+  return { key, direction: sort?.key === key && sort.direction === 'descending' ? 'ascending' : 'descending' }
+}
+
+function sortPayrollRows<T>(rows: T[], sort: PayrollSort | undefined, getValue: (row: T, key: string) => number) {
+  if (!sort) return rows
+  const order = sort.direction === 'ascending' ? 1 : -1
+  return [...rows].sort((a, b) => order * (getValue(a, sort.key) - getValue(b, sort.key)))
+}
+
+function PayrollSortHeader({ label, column, sort, onSort }: {
+  label: string
+  column: string
+  sort?: PayrollSort
+  onSort: (key: string) => void
+}) {
+  const direction = sort?.key === column ? sort.direction : undefined
+  const SortIcon = direction === 'ascending' ? ArrowUp : direction === 'descending' ? ArrowDown : ArrowDownUp
+  return (
+    <th scope="col" aria-sort={direction} style={{ textAlign: 'right' }}>
+      <button type="button" className="reports-payroll-sort" onClick={() => onSort(column)}>
+        {label} <SortIcon size={14} aria-hidden="true" />
+      </button>
+    </th>
+  )
+}
+
+interface ReportChartRow {
+  label: string
+  metrics: { label: string; value: string; sortValue?: number }[]
+  onOpen?: () => void
+}
+
+interface ReportChartDetail {
+  title: string
+  description: string
+  rows: ReportChartRow[]
+  onOpenAll?: () => void
+}
+
+const REPORT_RECORDS_PER_PAGE = 25
+const formatReportNumber = (value: number) => value.toLocaleString('vi-VN', { maximumFractionDigits: 2 })
+const PAYROLL_COMPONENTS = [
+  { key: 'actual_base_salary', label: 'Lương theo ngày công' },
+  { key: 'total_allowances', label: 'Phụ cấp' },
+  { key: 'commission_amount', label: 'Hoa hồng doanh số' },
+  { key: 'bonus_amount', label: 'Thưởng KPI & hiệu suất' },
+  { key: 'overtime_salary', label: 'Tăng ca (OT)' },
+] as const
+function distributionRows<T>(
+  entries: T[], label: (entry: T) => string, value: (entry: T) => number,
+  unit: string, format: (value: number) => string, onOpen: (entry: T) => void,
+  extras?: (entry: T) => { label: string; value: string }[],
+): ReportChartRow[] {
+  const total = entries.reduce((sum, entry) => sum + Number(value(entry)), 0)
+  return entries.map(entry => {
+    const amount = Number(value(entry))
+    const share = total ? (amount / total) * 100 : 0
+    return {
+      label: label(entry),
+      metrics: [{ label: unit, value: format(amount) }, { label: 'Tỷ trọng', value: `${formatReportNumber(share)}%` }, ...(extras?.(entry) ?? [])],
+      onOpen: () => onOpen(entry),
+    }
+  })
+}
 
 // Bảng màu trầm tinh tế cho biểu đồ (nổi rõ dữ liệu trên nền trắng-đen Vero, tự tối ưu cho Light/Dark)
 const MUTED_CHART_PALETTE = [
@@ -173,12 +247,27 @@ const PAYROLL_FILTER_FIELDS: SearchFieldConfig[] = [
   { key: 'net_salary', label: 'Thực lĩnh Net', type: 'number', placeholder: 'vd: 12000000' },
   { key: 'contract_salary', label: 'Lương thỏa thuận HĐ', type: 'number', placeholder: 'vd: 10000000' },
   { key: 'actual_working_days', label: 'Số ngày công thực tế', type: 'number', placeholder: 'vd: 22' },
-  { key: 'total_allowances', label: 'Tổng tiền phụ cấp', type: 'number', placeholder: 'vd: 1000000' },
-  { key: 'bonus_amount', label: 'Tiền khen thưởng', type: 'number', placeholder: 'vd: 2000000' },
+  ...PAYROLL_COMPONENTS.map(({ key, label }) => ({ key, label, type: 'number' as const })),
   { key: 'total_insurance', label: 'Trích nộp BHXH', type: 'number', placeholder: 'vd: 800000' },
   { key: 'employee_name', label: 'Họ và tên nhân sự', type: 'string', placeholder: 'Tên nhân sự...' },
   { key: 'employee_code', label: 'Mã NV', type: 'string', placeholder: 'TZ-...' },
 ]
+
+const REPORT_CHART_TITLES = {
+  headcount: 'Xu hướng biến động quân số',
+  education: 'Cơ cấu trình độ học vấn',
+  salary: 'Phân khúc mức lương thỏa thuận theo HĐ',
+  seniority: 'Thâm niên gắn bó với TechZone',
+  payrollTrend: 'Biến động quỹ chi trả tiền lương qua các kỳ',
+  leave: 'Cơ cấu loại nghỉ phép (Số ngày nghỉ)',
+}
+
+const REPORT_PAYROLL_STATUSES = new Map([
+  ['DRAFT', { label: 'Bản nháp', badge: 'badge-warning' }],
+  ['NEEDS_RECALCULATION', { label: 'Cần tính lại', badge: 'badge-warning' }],
+  ['CONFIRMED', { label: 'Đã duyệt', badge: 'badge-primary' }],
+  ['PAID', { label: 'Đã chi trả', badge: 'badge-success' }],
+])
 
 const PAYROLL_DRILLDOWN_COLUMNS: DrilldownColumn[] = [
   {
@@ -221,20 +310,12 @@ const PAYROLL_DRILLDOWN_COLUMNS: DrilldownColumn[] = [
   {
     key: 'payment_status',
     title: 'Trạng thái',
-    align: 'center',
-    render: (r: any) => (
-      <span
-        className={`badge ${r.payment_status === 'PAID'
-            ? 'badge-success'
-            : r.payment_status === 'CONFIRMED'
-              ? 'badge-primary'
-              : 'badge-warning'
-          }`}
-        style={{ fontSize: '11px' }}
-      >
-        {r.payment_status === 'PAID' ? 'Đã chi trả' : r.payment_status === 'CONFIRMED' ? 'Đã duyệt' : 'Bản nháp'}
-      </span>
-    ),
+    render: (r: any) => {
+      const status = REPORT_PAYROLL_STATUSES.get(r.payment_status)
+      return status
+        ? <span className={`badge ${status.badge}`} style={{ fontSize: '11px' }}>{status.label}</span>
+        : <span>Chưa rõ</span>
+    },
   },
 ]
 
@@ -252,12 +333,15 @@ const MONTHLY_STATUS_DRILLDOWN_COLUMNS: DrilldownColumn[] = [
   {
     key: 'status_label',
     title: 'Tình trạng trong kỳ',
-    align: 'center',
     render: (r: any) => {
       const cat = r.status_category
       const isResigned = cat
         ? (cat === 'RESIGNED_IN_PERIOD' || cat === 'RESIGNED')
         : (r.employment_status === 'RESIGNED' || r.employment_status === 'TERMINATED')
+      const isTerminated = r.employment_status === 'TERMINATED'
+      const detailUrl = isTerminated
+        ? (r.terminated_contract_id ? `/contracts?contract_id=${r.terminated_contract_id}` : null)
+        : (r.approved_resignation_id ? `/resignations?resignation_id=${r.approved_resignation_id}` : null)
       const isOnLeave = cat
         ? cat === 'ON_LEAVE'
         : r.employment_status === 'ON_LEAVE'
@@ -277,14 +361,18 @@ const MONTHLY_STATUS_DRILLDOWN_COLUMNS: DrilldownColumn[] = [
               : 'badge-success'
 
       return (
-        <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', gap: '3px' }}>
-          <span className={`badge ${badgeClass}`} style={{ fontSize: '11px', padding: '3px 8px', fontWeight: 600 }}>
+        <div className="reports-period-status">
+          <span className={`badge ${badgeClass}`} style={{ fontSize: '11px', padding: '3px 0', fontWeight: 600 }}>
             {r.status_label || (isResigned ? 'Thôi việc' : isOnLeave ? 'Nghỉ phép' : 'Đang làm việc')}
           </span>
-          {r.status_note && (
-            <span style={{ fontSize: '10.5px', color: isResigned ? 'var(--status-danger)' : 'var(--text-tertiary)', fontWeight: isResigned ? 600 : 400 }}>
-              {r.status_note}
-            </span>
+          {isResigned && r.resignation_date && (
+            <span>{formatDate(r.resignation_date)}</span>
+          )}
+          {isResigned && detailUrl && (
+            <Link className="reports-table-source" to={detailUrl}
+              aria-label={isTerminated ? 'Xem chi tiết hợp đồng đã chấm dứt' : 'Xem chi tiết đơn thôi việc đã duyệt'}>
+              Xem chi tiết <ExternalLink size={12} aria-hidden="true" />
+            </Link>
           )}
         </div>
       )
@@ -294,13 +382,11 @@ const MONTHLY_STATUS_DRILLDOWN_COLUMNS: DrilldownColumn[] = [
   {
     key: 'education_level',
     title: 'Trình độ',
-    align: 'center',
     render: (r: any) => <span>{r.education_level || '—'}</span>,
   },
   {
     key: 'seniority_years',
     title: 'Thâm niên',
-    align: 'center',
     render: (r: any) => (
       <span style={{ fontWeight: 600 }}>
         {r.seniority_label || (r.seniority_years ? `${r.seniority_years} năm` : 'Dưới 1 năm')}
@@ -345,7 +431,6 @@ interface ReportsData {
 }
 
 export function ReportsPage({ user }: ReportsPageProps) {
-  const navigate = useNavigate()
   const canOpenPayroll = useMemo(() => canAccessPath('/payroll', user), [user])
   const canOpenEmployees = useMemo(() => canAccessPath('/employees', user), [user])
   const canOpenAttendance = useMemo(() => canAccessPath('/attendance', user), [user])
@@ -357,9 +442,13 @@ export function ReportsPage({ user }: ReportsPageProps) {
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
   })
   const [stores, setStores] = useState<any[]>([])
+  const payrollBreakdownTitle = `Cơ cấu thu nhập Gross tháng ${period}`
+  const attendanceChartTitle = `Tỷ lệ trạng thái chấm công tháng ${period}`
   const [selectedStoreId, setSelectedStoreId] = useState<number | undefined>(undefined)
   const [isExportingExcel, setIsExportingExcel] = useState<boolean>(false)
   const [isPrintModalOpen, setIsPrintModalOpen] = useState<boolean>(false)
+  const printTrigger = useRef<HTMLButtonElement>(null)
+  const [attendanceRetry, setAttendanceRetry] = useState(0)
 
   // Ổn định Animation biểu đồ: Chỉ chạy hiệu ứng lần đầu khi load (900ms), sau đó giữ nguyên trạng thái
   // để khi click vào không bị giật nhấp nháy hay reset ẩn hiện nhãn (ví dụ tspan Đi muộn)
@@ -373,28 +462,48 @@ export function ReportsPage({ user }: ReportsPageProps) {
 
   // State quản lý Giao diện Main - Subform (Master - Detail side-by-side)
   const [isSubformOpen, setIsSubformOpen] = useState<boolean>(false)
-  const [isClosingSubform, setIsClosingSubform] = useState<boolean>(false)
+  const [chartDetail, setChartDetail] = useState<ReportChartDetail | null>(null)
+  const [isLoadingRecordDetail, setIsLoadingRecordDetail] = useState(false)
+  const recordRequest = useRef(0)
+  const [recordPage, setRecordPage] = useState<{ rows: unknown[]; index: number }>()
+  const [recordColumnGroup, setRecordColumnGroup] = useState('0')
+  const [payrollColumns, setPayrollColumns] = useState('all')
+  const [unitPayrollSort, setUnitPayrollSort] = useState<PayrollSort>()
+  const [recordPayrollSort, setRecordPayrollSort] = useState<PayrollSort>()
+  const [trendPayrollSort, setTrendPayrollSort] = useState<PayrollSort>()
+  const pageWrapperRef = useRef<HTMLDivElement>(null)
+  const reportsMaster = useRef<HTMLDivElement>(null)
+  const subformPanel = useRef<HTMLElement>(null)
+  const subformHeading = useRef<HTMLHeadingElement>(null)
+  const subformBody = useRef<HTMLDivElement>(null)
+  const subformTrigger = useRef<HTMLElement | null>(null)
+  const hasSubform = isSubformOpen || chartDetail !== null
   const [subformConfig, setSubformConfig] = useState<{
     title: string;
+    chartSource?: string;
     subtitle?: string;
-    tag?: string;
+    showBranchHeadcount?: boolean;
+    hideSalaryPeriod?: boolean;
     columns: DrilldownColumn[];
     data: any[];
     filterFields: SearchFieldConfig[];
+    onOpenAll?: () => void;
   }>({
     title: '',
     columns: [],
     data: [],
     filterFields: [],
   })
+  const activeChartTitle = isSubformOpen ? subformConfig.chartSource : chartDetail?.title
   const [subformSearch, setSubformSearch] = useState<string>('')
   const [subformConditions, setSubformConditions] = useState<SearchCondition[]>([])
   const [subformMatchMode, setSubformMatchMode] = useState<'AND' | 'OR'>('AND')
   const [showSubformSearch, setShowSubformSearch] = useState<boolean>(false)
+  const [showQuickFilters, setShowQuickFilters] = useState<boolean>(false)
   // Dropdown lọc nhanh luôn cộng dồn (VÀ), tách riêng với điều kiện tìm kiếm nâng cao
   const [subformQuickFilters, setSubformQuickFilters] = useState<Record<string, string>>({})
 
-  // State quản lý Tab 4: Báo cáo Quỹ lương theo kỳ (Pivot + Top 5 Bar Chart)
+  // So sánh lương theo kỳ
   const [matrixYear, setMatrixYear] = useState<number>(() => new Date().getFullYear())
   const [matrixViewMode, setMatrixViewMode] = useState<MatrixViewMode>('store')
   const [matrixPayroll, setMatrixPayroll] = useState<any>(null)
@@ -406,45 +515,140 @@ export function ReportsPage({ user }: ReportsPageProps) {
 
   const openSubform = (config: {
     title: string;
+    chartSource?: string;
     subtitle?: string;
-    tag?: string;
+    showBranchHeadcount?: boolean;
+    hideSalaryPeriod?: boolean;
     columns: DrilldownColumn[];
     data: any[];
     filterFields?: SearchFieldConfig[];
     initialQuickFilters?: Record<string, string>;
+    onOpenAll?: () => void;
+    keepChart?: boolean;
   }) => {
+    recordRequest.current += 1
+    setIsLoadingRecordDetail(false)
+    if (!config.keepChart && !subformPanel.current?.contains(document.activeElement)) {
+      subformTrigger.current = document.activeElement as HTMLElement | null
+      setChartDetail(null)
+    }
     setSubformConfig({
       title: config.title,
+      chartSource: config.chartSource,
       subtitle: config.subtitle,
-      tag: config.tag,
+      showBranchHeadcount: config.showBranchHeadcount,
+      hideSalaryPeriod: config.hideSalaryPeriod,
       columns: config.columns,
       data: config.data || [],
       filterFields: config.filterFields || EMPLOYEE_FILTER_FIELDS,
+      onOpenAll: config.onOpenAll,
     })
     setSubformSearch('')
+    setRecordPayrollSort(undefined)
     setSubformConditions([])
+    const isNarrow = (pageWrapperRef.current?.clientWidth ?? window.innerWidth) <= 860
+    setRecordColumnGroup(isNarrow ? '0' : 'all')
     setSubformMatchMode('AND')
     setSubformQuickFilters(config.initialQuickFilters || {})
-    setIsClosingSubform(false)
+    setShowSubformSearch(false)
+    setShowQuickFilters(false)
     setIsSubformOpen(true)
   }
 
+  const openChartDetail = (detail: ReportChartDetail) => {
+    recordRequest.current += 1
+    setIsLoadingRecordDetail(false)
+    subformTrigger.current = document.activeElement as HTMLElement | null
+    setChartDetail(detail)
+    setTrendPayrollSort(undefined)
+    setIsSubformOpen(false)
+  }
+
   const closeSubform = useCallback(() => {
-    setIsClosingSubform(true)
-    setTimeout(() => {
-      setIsSubformOpen(false)
-      setIsClosingSubform(false)
-    }, 200)
+    recordRequest.current += 1
+    setIsLoadingRecordDetail(false)
+    setIsSubformOpen(false)
+    setChartDetail(null)
+    setShowSubformSearch(false)
+    setShowQuickFilters(false)
+    const trigger = subformTrigger.current
+    requestAnimationFrame(() => trigger?.focus())
   }, [])
 
+  const selectReportTab = (tab: ReportTab) => {
+    if (tab === activeTab) return
+    subformTrigger.current = null
+    closeSubform()
+    setActiveTab(tab)
+  }
+
+  const changePeriod = (nextPeriod: string) => {
+    if (nextPeriod === period) return
+    subformTrigger.current = null
+    closeSubform()
+    setPeriod(nextPeriod)
+  }
+
+  const loadDetailRows = async (load: () => Promise<any[]>) => {
+    const request = ++recordRequest.current
+    setIsLoadingRecordDetail(true)
+    try {
+      const rows = await load()
+      return request === recordRequest.current ? rows : null
+    } catch {
+      if (request === recordRequest.current) toast.error('Không tải được bản ghi. Hãy thử lại.')
+      return null
+    } finally {
+      if (request === recordRequest.current) setIsLoadingRecordDetail(false)
+    }
+  }
+
   useEffect(() => {
-    if (!isSubformOpen) return
+    if (!hasSubform) return
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !showSubformSearch) closeSubform()
+      if (e.key !== 'Escape' || showSubformSearch) return
+      if (chartDetail && isSubformOpen) setIsSubformOpen(false)
+      else closeSubform()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [isSubformOpen, showSubformSearch, closeSubform])
+  }, [hasSubform, isSubformOpen, chartDetail, showSubformSearch, closeSubform])
+
+  useLayoutEffect(() => {
+    if (!hasSubform) return
+    const master = reportsMaster.current
+    const panel = subformPanel.current
+    if (!master || !panel) return
+    if (master.clientWidth === 0) {
+      panel.scrollIntoView({ block: 'start' })
+    } else if (activeChartTitle) {
+      const chart = master.querySelector('.chart-card:has(.reports-chart-link[aria-expanded="true"]), .period-chart-panel[data-active-chart]')
+      if (chart) {
+        const remainingHeight = master.getBoundingClientRect().bottom - chart.getBoundingClientRect().top
+        const scrollRoom = Math.max(0, Math.ceil(panel.getBoundingClientRect().height - remainingHeight))
+        if (scrollRoom) master.style.paddingBottom = `${scrollRoom}px`
+        chart.scrollIntoView({ block: 'start' })
+      }
+    }
+    subformHeading.current?.focus({ preventScroll: true })
+    return () => { master.style.removeProperty('padding-bottom') }
+  }, [activeChartTitle, hasSubform, isSubformOpen, chartDetail])
+
+  useEffect(() => {
+    const el = pageWrapperRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    let wasNarrow = el.clientWidth <= 860
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? el.clientWidth
+      const isNarrow = width <= 860
+      if (isNarrow !== wasNarrow) {
+        wasNarrow = isNarrow
+        setRecordColumnGroup(prev => (isNarrow && prev === 'all' ? '0' : !isNarrow && prev === '0' ? 'all' : prev))
+      }
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
 
   // Tự động trích xuất các lựa chọn thực tế cho trường đang chọn (hỗ trợ lấy danh sách chi nhánh đầy đủ từ DB)
   const getOptionsForField = useCallback((fieldKey: string): { label: string; value: string; count: number }[] => {
@@ -518,12 +722,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
 
     const options: { label: string; value: string; count: number }[] = []
     counts.forEach((count, val) => {
-      let displayLabel = val
-      if (fieldKey === 'payment_status') {
-        if (val === 'PAID') displayLabel = 'Đã chi trả'
-        else if (val === 'CONFIRMED') displayLabel = 'Đã duyệt'
-        else if (val === 'DRAFT') displayLabel = 'Bản nháp'
-      }
+      const displayLabel = fieldKey === 'payment_status' ? REPORT_PAYROLL_STATUSES.get(val)?.label ?? 'Chưa rõ' : val
       options.push({
         label: `${displayLabel} (${count})`,
         value: val,
@@ -585,6 +784,28 @@ export function ReportsPage({ user }: ReportsPageProps) {
     toast.success(`Đã xuất thành công ${filteredSubformData.length} bản ghi sang file CSV/Excel!`)
   }
 
+  const openPayrollTrendPeriods = async (periods: string[]) => {
+    const keepChart = Boolean(subformPanel.current?.contains(document.activeElement))
+    const payrolls = await loadDetailRows(async () => (await Promise.all(periods.map(async salaryPeriod => {
+      const cacheKey = `${salaryPeriod}_${selectedStoreId ?? 'all'}`
+      return payrollsCacheRef.current[cacheKey] ?? (payrollsCacheRef.current[cacheKey] = await payrollApi.getAll({ period: salaryPeriod, store_id: selectedStoreId }) ?? [])
+    }))).flat())
+    if (!payrolls) return
+    openSubform({
+      title: periods.length === 1 ? `Chi tiết bảng lương: Kỳ ${periods[0]}` : 'Toàn bộ phiếu lương trong xu hướng quỹ lương',
+      hideSalaryPeriod: periods.length === 1,
+      chartSource: REPORT_CHART_TITLES.payrollTrend,
+      subtitle: `${payrolls.length} phiếu lương · ${periods.length} kỳ · Tổng Gross ${formatFullCurrency(payrolls.reduce((sum, row) => sum + Number(row.gross_income || 0), 0))}`,
+      filterFields: PAYROLL_FILTER_FIELDS,
+      columns: PAYROLL_DRILLDOWN_COLUMNS,
+      data: payrolls,
+      keepChart,
+      onOpenAll: periods.length === 1 && payrollTrend.length > 1 ? openAllPayrollTrend : undefined,
+    })
+  }
+
+  const openAllPayrollTrend = () => { void openPayrollTrendPeriods(payrollTrend.map(point => point.period)) }
+
   // Xử lý Drilldown khi nhấp vào Biểu đồ Xu hướng quỹ lương
   const handlePayrollTrendClick = async (chartEvent: any) => {
     // Recharts ComposedChart click event có thể là activeLabel, hoặc trong activePayload, hoặc trên Bar entry
@@ -598,64 +819,28 @@ export function ReportsPage({ user }: ReportsPageProps) {
 
     if (!clickedPeriod) return
 
-    const cacheKey = `${clickedPeriod}_${selectedStoreId || 'all'}`
-    let payrolls = payrollsCacheRef.current[cacheKey]
-
-    if (!payrolls) {
-      try {
-        payrolls = await payrollApi.getAll({ period: clickedPeriod, store_id: selectedStoreId })
-        payrollsCacheRef.current[cacheKey] = payrolls || []
-      } catch (err: any) {
-        console.warn('Lỗi tải chi tiết bảng lương kỳ:', err)
-        payrolls = []
-      }
-    }
-
-    openSubform({
-      title: `Chi tiết bảng lương: Kỳ ${clickedPeriod}`,
-      subtitle: payrolls && payrolls.length > 0
-        ? `Ghi nhận ${payrolls.length} nhân sự | Tổng quỹ lương: ${formatFullCurrency(payrolls.reduce((sum: number, p: any) => sum + (p.gross_income || 0), 0))}`
-        : `Kỳ ${clickedPeriod} chưa phát sinh bảng lương hoặc chưa được chốt lương.`,
-      tag: 'Quỹ lương kỳ',
-      filterFields: PAYROLL_FILTER_FIELDS,
-      columns: PAYROLL_DRILLDOWN_COLUMNS,
-      data: payrolls || [],
-    })
+    await openPayrollTrendPeriods([clickedPeriod])
   }
 
   // Xử lý Drilldown khi nhấp vào Biểu đồ Cơ cấu quỹ lương tháng
-  const handlePayrollBreakdownClick = async (entry: any) => {
-    const sliceName = entry?.name || entry?.payload?.name
-    if (!sliceName) return
+  const handlePayrollBreakdownClick = async (entry: { name: string; value: number; field: typeof PAYROLL_COMPONENTS[number]['key'] }) => {
+    const sliceName = entry.name
 
-    const cacheKey = `${period}_${selectedStoreId || 'all'}`
-    let payrolls = payrollsCacheRef.current[cacheKey]
+    const cacheKey = `${period}_${selectedStoreId ?? 'all'}`
+    const payrolls = payrollsCacheRef.current[cacheKey] ?? await loadDetailRows(async () => {
+      const rows = await payrollApi.getAll({ period, store_id: selectedStoreId })
+      return payrollsCacheRef.current[cacheKey] = rows ?? []
+    })
+    if (!payrolls) return
 
-    if (!payrolls) {
-      try {
-        payrolls = await payrollApi.getAll({ period, store_id: selectedStoreId })
-        payrollsCacheRef.current[cacheKey] = payrolls || []
-      } catch (err: any) {
-        console.warn('Lỗi tải chi tiết cấu phần lương:', err)
-        payrolls = []
-      }
-    }
-
-    let sorted = [...(payrolls || [])]
-    if (sliceName.includes('phụ cấp') || sliceName.includes('Phụ cấp')) {
-      sorted.sort((a, b) => (b.total_allowances || 0) - (a.total_allowances || 0))
-    } else if (sliceName.includes('Thưởng') || sliceName.includes('hoa hồng')) {
-      sorted.sort((a, b) => ((b.bonus_amount || 0) + (b.commission_amount || 0)) - ((a.bonus_amount || 0) + (a.commission_amount || 0)))
-    } else if (sliceName.includes('Bảo hiểm')) {
-      sorted.sort((a, b) => (b.total_insurance || 0) - (a.total_insurance || 0))
-    } else {
-      sorted.sort((a, b) => (b.gross_income || 0) - (a.gross_income || 0))
-    }
+    const sorted = [...payrolls].sort((a, b) => Number(b[entry.field] || 0) - Number(a[entry.field] || 0))
 
     openSubform({
       title: `Chi tiết cơ cấu: ${sliceName}`,
+      hideSalaryPeriod: true,
+      chartSource: payrollBreakdownTitle,
       subtitle: `Kỳ ${period} - Tổng giá trị: ${formatFullCurrency(entry?.value || 0)} (${sorted.length} nhân sự)`,
-      tag: 'Cơ cấu lương',
+      onOpenAll: () => handlePayrollKpiClick(payrollBreakdownTitle),
       filterFields: PAYROLL_FILTER_FIELDS,
       columns: PAYROLL_DRILLDOWN_COLUMNS,
       data: sorted,
@@ -665,19 +850,20 @@ export function ReportsPage({ user }: ReportsPageProps) {
   // Lọc dữ liệu hiển thị trong Subform: Kết hợp Search nhanh + Dropdown lọc nhanh + Tìm kiếm nâng cao
   const filteredSubformData = useMemo(() => {
     let result = subformConfig.data || []
-    if (subformSearch.trim()) {
-      const term = subformSearch.toLowerCase().trim()
+    const term = normalizeText(subformSearch)
+    if (term) {
       result = result.filter((row: any) =>
-        Object.values(row).some((val) => String(val || '').toLowerCase().includes(term))
+        Object.values(row).some((val) => normalizeText(val).includes(term))
       )
     }
     Object.entries(subformQuickFilters).forEach(([fieldKey, value]) => {
       if (value) result = result.filter((row: any) => String(row[fieldKey] ?? '').trim() === value.trim())
     })
-    return result.filter((row: any) =>
+    result = result.filter((row: any) =>
       matchesSearchConditions(row, subformConditions, subformSearchFields, subformMatchMode)
     )
-  }, [subformConfig.data, subformSearch, subformQuickFilters, subformConditions, subformSearchFields, subformMatchMode])
+    return sortPayrollRows(result, recordPayrollSort, (row, key) => Number(row[key] ?? 0))
+  }, [subformConfig.data, subformSearch, subformQuickFilters, subformConditions, subformSearchFields, subformMatchMode, recordPayrollSort])
 
   // Backward compatibility cho print modal
   const [drilldownConfig, setDrilldownConfig] = useState<any>({ isOpen: false, title: '', columns: [], data: [] })
@@ -691,10 +877,18 @@ export function ReportsPage({ user }: ReportsPageProps) {
     dashboardStats, monthlyStatusFull, demographics = null, headcountTrend = [],
     payrollTrend = [], payrollFund, attendanceSummary, leaveSummary = null, salesReport = null,
   } = values
+  const attendanceRate = attendanceSummary?.total_records && typeof attendanceSummary.on_time_rate === 'number'
+    ? `${attendanceSummary.on_time_rate.toFixed(1)}%`
+    : '—'
+  const retryAttendance = () => {
+    delete scope.values.attendanceSummary
+    setLoaded({ scope, values: { ...scope.values } })
+    setAttendanceRetry(attempt => attempt + 1)
+  }
   const monthlyStatus: HRStatusReportData[] = Array.isArray(monthlyStatusFull)
     ? monthlyStatusFull
     : monthlyStatusFull?.by_store || []
-  const isLoading = activeTab === 'demographics' ? !('monthlyStatusFull' in values)
+  const isLoading = activeTab === 'demographics' ? !('monthlyStatusFull' in values) || !('demographics' in values) || !('headcountTrend' in values)
     : activeTab === 'payroll' ? !('payrollTrend' in values) || !('payrollFund' in values)
     : activeTab === 'attendance' ? !('leaveSummary' in values) || !('attendanceSummary' in values)
     : false
@@ -731,7 +925,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
       const primary = load('monthlyStatusFull', () => reportApi.getMonthlyStatus(period, selectedStoreId), null)
       if (activeTab === 'demographics' || isPrintModalOpen) {
         void load('demographics', async () => {
-          const data = await reportApi.getDemographics(selectedStoreId, false)
+          const data = await reportApi.getDemographics(selectedStoreId, false, period)
           return data ? {
             ...data,
             education: data.education || data.education_distribution || [],
@@ -744,12 +938,13 @@ export function ReportsPage({ user }: ReportsPageProps) {
       }
       if (activeTab === 'demographics') {
         void load('headcountTrend', async () => {
-          const data = await reportApi.getHeadcountTrend(6)
-          return (data || []).map((point: any) => ({
+          const data = await reportApi.getHeadcountTrend(6, period, selectedStoreId)
+          const points: HeadcountTrendPoint[] = (data || []).map((point: any) => ({
             ...point, month: point.month || point.period || '',
             hired: point.hired ?? point.new_hires ?? 0, resigned: point.resigned ?? 0,
             active_total: point.active_total ?? point.active_count ?? 0,
           }))
+          return points.some(point => point.active_total || point.hired || point.resigned) ? points : []
         }, [])
         await primary
         if (!live) return
@@ -768,7 +963,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
       void load('attendanceSummary', async () => {
         const data = await reportApi.getAttendanceSummary(period, selectedStoreId)
         return data ? {
-          ...data, on_time_rate: data.on_time_rate ?? data.ontime_rate ?? 100,
+          ...data, on_time_rate: data.on_time_rate ?? data.ontime_rate,
           total_working_hours: data.total_working_hours ?? 0,
           total_ot_hours: data.total_ot_hours ?? 0,
           by_status: data.by_status || data.status_distribution || [],
@@ -776,7 +971,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
       }, null)
       if (activeTab === 'payroll') {
         void load('payrollTrend', async () => {
-          const rows = await reportApi.getPayrollTrend(6)
+          const rows = await reportApi.getPayrollTrend(6, period, selectedStoreId)
           return (rows || []).map((point: any) => ({
             ...point, period: point.period || point.salary_period || '',
             employee_count: point.employee_count ?? 0,
@@ -816,7 +1011,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
 
     void loadReports()
     return () => { live = false }
-  }, [activeTab, isPrintModalOpen, period, scope, selectedStoreId])
+  }, [activeTab, isPrintModalOpen, period, scope, selectedStoreId, attendanceRetry])
 
   useEffect(() => {
     if (activeTab !== 'matrix') return
@@ -847,7 +1042,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
       setIsExportingExcel(true)
       toast.info('Đang kết xuất báo cáo Excel đa sheet TechZone...')
       const blob = await reportApi.exportOverviewExcel(period, selectedStoreId)
-      const filename = `Bao_cao_tong_hop_TechZone_${period}${selectedStoreId ? `_CN${selectedStoreId}` : ''}.xlsx`
+      const filename = `Bao_cao_tong_hop_TechZone_${period}${selectedStoreId !== undefined ? `_CN${selectedStoreId}` : ''}.xlsx`
       triggerBlobDownload(blob, filename)
       toast.success('Đã tải xuống file Excel báo cáo tổng hợp!')
     } catch (err: any) {
@@ -880,6 +1075,9 @@ export function ReportsPage({ user }: ReportsPageProps) {
       ? base
       : [{ store_id: 0, store_name: 'Văn phòng chính', store_code: 'HQ' }, ...base]
   }, [stores, monthlyStatusList])
+  const monthlyStoreLabel = selectedStoreId === undefined
+    ? 'Toàn hệ thống'
+    : availableStores.find(store => store.store_id === selectedStoreId)?.store_name ?? `Cơ sở ${selectedStoreId}`
 
   const totalEmployeesCount = useMemo(() => {
     if (dashboardStats?.total_employees !== undefined) {
@@ -918,13 +1116,9 @@ export function ReportsPage({ user }: ReportsPageProps) {
     const bonuses = Number(payrollFund.total_bonuses ?? ct.total_bonus_fund ?? 0)
     const workBase = Math.max(0, Math.round(totalGross - allowances - overtime - commissions - bonuses))
 
-    return [
-      { name: 'Lương theo ngày công', value: workBase, color: 'var(--chart-1)' },
-      { name: 'Phụ cấp', value: allowances, color: 'var(--chart-2)' },
-      { name: 'Hoa hồng doanh số', value: commissions, color: 'var(--chart-3)' },
-      { name: 'Thưởng KPI & hiệu suất', value: bonuses, color: 'var(--chart-4)' },
-      { name: 'Tăng ca (OT)', value: overtime, color: 'var(--chart-5)' },
-    ].filter((item) => item.value > 0)
+    const amounts = [workBase, allowances, commissions, bonuses, overtime]
+    return PAYROLL_COMPONENTS.map(({ key, label }, index) => ({ name: label, field: key, value: amounts[index], color: MUTED_CHART_PALETTE[index] }))
+      .filter(item => item.value > 0)
   }, [payrollFund])
 
   const latestPopulatedPayrollPeriod = useMemo(() => {
@@ -989,21 +1183,21 @@ export function ReportsPage({ user }: ReportsPageProps) {
   }, [salesReport])
 
   // Xử lý Drilldown khi nhấp vào Biểu đồ Nghỉ phép
-  const handleLeavePieClick = (entry: any) => {
-    if (!entry) return
-    const typeName = entry.name || entry.type_name || entry.payload?.name || entry.payload?.type_name
+  const handleLeavePieClick = (entry?: any) => {
+    const typeName = entry?.name || entry?.type_name || entry?.payload?.name || entry?.payload?.type_name
     const detailsList = Array.isArray(leaveSummary?.details) ? leaveSummary.details : []
-    const filtered = detailsList.filter((d: any) => {
+    const filtered = entry ? detailsList.filter((d: any) => {
       if (!typeName) return false
       return (
         d.type_name === typeName ||
         (d.type_name && typeName && (d.type_name.includes(typeName) || typeName.includes(d.type_name)))
       )
-    })
+    }) : detailsList
     openSubform({
-      title: `Chi tiết đơn nghỉ phép: ${typeName}`,
-      subtitle: `Kỳ ${period} - Tổng cộng ${entry.value || entry.days || 0} ngày nghỉ (${filtered.length} đơn)`,
-      tag: 'Nghỉ phép',
+      title: entry ? `Chi tiết đơn nghỉ phép: ${typeName}` : `Toàn bộ đơn nghỉ phép: Kỳ ${period}`,
+      chartSource: REPORT_CHART_TITLES.leave,
+      subtitle: entry ? `Kỳ ${period} · ${entry.value ?? entry.days ?? 0} ngày nghỉ · ${filtered.length} đơn` : `${filtered.length} đơn trong phạm vi báo cáo`,
+      onOpenAll: entry ? () => handleLeavePieClick() : undefined,
       filterFields: LEAVE_FILTER_FIELDS,
       columns: [
         {
@@ -1016,6 +1210,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
             </div>
           ),
         },
+        { key: 'type_name', title: 'Loại nghỉ' },
         {
           key: 'time',
           title: 'Thời gian nghỉ',
@@ -1063,8 +1258,8 @@ export function ReportsPage({ user }: ReportsPageProps) {
     const detailsList = Array.isArray(attendanceSummary?.details) ? attendanceSummary.details : []
 
     const filtered = detailsList.filter((d: any) => {
-      // 1. So khớp mã trạng thái chính xác
-      if (statusVal && d.status === statusVal) return true
+      // Giữ cùng một phạm vi với số lượt của mỗi trạng thái trên biểu đồ.
+      if (statusVal && d.status) return d.status === statusVal
       // 2. So khớp nhãn tiếng Việt
       if (statusLabel && (d.status_label === statusLabel || d.status === statusLabel)) return true
       // 3. Mapping dự phòng hai chiều
@@ -1081,8 +1276,9 @@ export function ReportsPage({ user }: ReportsPageProps) {
 
     openSubform({
       title: `Chi tiết lượt chấm công: ${statusLabel || statusVal}`,
+      chartSource: attendanceChartTitle,
       subtitle: `Kỳ ${period} - Ghi nhận ${filtered.length} lượt công`,
-      tag: 'Chấm công',
+      onOpenAll: () => handleAttendanceKpiClick(attendanceChartTitle),
       filterFields: ATTENDANCE_FILTER_FIELDS,
       columns: [
         {
@@ -1190,8 +1386,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
 
     openSubform({
       title: `${titlePrefix}: Kỳ ${period}`,
-      subtitle: `Hiển thị ${filtered.length} nhân sự | Toàn kỳ: Đang làm ${activeCount} • Nghỉ phép ${onLeaveCount} • Nghỉ việc ${resignedCount}`,
-      tag: 'Tình hình nhân sự theo tháng',
+      subtitle: `${filtered.length} nhân sự trong phạm vi báo cáo · Toàn kỳ: Đang làm ${activeCount} • Nghỉ phép ${onLeaveCount} • Nghỉ việc ${resignedCount}`,
       filterFields: MONTHLY_STATUS_FILTER_FIELDS,
       columns: MONTHLY_STATUS_DRILLDOWN_COLUMNS,
       data: filtered,
@@ -1199,12 +1394,12 @@ export function ReportsPage({ user }: ReportsPageProps) {
   }
 
   // Mở bảng tổng hợp thông tin nhân sự: Trình độ, Mức lương, Thâm niên
-  const handleDemographicsOverviewClick = () => {
+  const handleDemographicsOverviewClick = (chartSource?: string) => {
     const detailsList = Array.isArray(demographics?.details) ? demographics.details : []
     openSubform({
       title: `Thông tin nhân sự: Trình độ, Mức lương & Thâm niên`,
+      chartSource,
       subtitle: `Tổng cộng ${detailsList.length} nhân sự đang công tác | Lương HĐ TB: ${formatFullCurrency(demographics?.summary?.avg_basic_salary || 0)} • Thâm niên TB: ${demographics?.summary?.avg_seniority_years || 0} năm`,
-      tag: 'Cơ cấu nhân sự',
       filterFields: EMPLOYEE_FILTER_FIELDS,
       columns: [
         {
@@ -1259,13 +1454,14 @@ export function ReportsPage({ user }: ReportsPageProps) {
     })
   }
 
-  const handlePayrollKpiClick = () => {
+  const handlePayrollKpiClick = (chartSource?: string) => {
     setActiveTab('payroll')
     if (payrollFund?.details && payrollFund.details.length > 0) {
       openSubform({
-        title: `Chi tiết bảng lương toàn hệ thống: Kỳ ${period}`,
+        title: `Chi tiết bảng lương: Kỳ ${period}`,
+        hideSalaryPeriod: true,
+        chartSource,
         subtitle: `Tổng cộng ${payrollFund.details.length} bảng lương | Quỹ Net: ${formatFullCurrency(payrollFund.total_net_salary || 0)}`,
-        tag: 'Quỹ lương kỳ',
         filterFields: PAYROLL_FILTER_FIELDS,
         columns: PAYROLL_DRILLDOWN_COLUMNS,
         data: payrollFund.details,
@@ -1273,13 +1469,13 @@ export function ReportsPage({ user }: ReportsPageProps) {
     }
   }
 
-  const handleAttendanceKpiClick = () => {
+  const handleAttendanceKpiClick = (chartSource?: string) => {
     setActiveTab('attendance')
     if (attendanceSummary?.details && attendanceSummary.details.length > 0) {
       openSubform({
         title: `Chi tiết chấm công chuyên cần: Kỳ ${period}`,
-        subtitle: `Tổng cộng ${attendanceSummary.details.length} bản ghi | Tỷ lệ đúng giờ: ${attendanceSummary.on_time_rate ? `${attendanceSummary.on_time_rate.toFixed(1)}%` : '100%'}`,
-        tag: 'Chuyên cần kỳ',
+        chartSource,
+        subtitle: `Tổng cộng ${attendanceSummary.details.length} bản ghi | Tỷ lệ đúng giờ: ${attendanceRate}`,
         filterFields: ATTENDANCE_FILTER_FIELDS,
         columns: [
           {
@@ -1304,43 +1500,43 @@ export function ReportsPage({ user }: ReportsPageProps) {
   }
 
   // Xử lý Drilldown khi nhấp vào Biểu đồ Xu hướng quân số hệ thống
-  const handleHeadcountTrendClick = (chartEvent: any) => {
-    const clickedMonth = chartEvent?.activePayload?.[0]?.payload?.month || chartEvent?.month
-    if (!clickedMonth) return
-    const allList = Array.isArray(monthlyStatusFull?.details)
-      ? monthlyStatusFull.details
-      : (Array.isArray(demographics?.details) ? demographics.details : [])
+  const handleHeadcountTrendClick = async (chartEvent: any) => {
+    const clickedMonth = chartEvent?.activeLabel || chartEvent?.activePayload?.[0]?.payload?.month || chartEvent?.month
+    if (clickedMonth) await openHeadcountPeriods([clickedMonth])
+  }
 
-    // Lọc đúng nhân sự đã gia nhập tính đến tháng được chọn và chưa thôi việc trước tháng đó
-    const filteredByMonth = allList.filter((d: any) => {
-      const joinMonth = d.join_date ? String(d.join_date).slice(0, 7) : ''
-      const resignMonth = d.resignation_date ? String(d.resignation_date).slice(0, 7) : ''
-      if (joinMonth && joinMonth > clickedMonth) return false
-      if (resignMonth && resignMonth < clickedMonth) return false
-      return true
-    })
+  const openAllHeadcount = () => { void openHeadcountPeriods(headcountTrend.map(point => point.month)) }
 
-    const newHiresInMonth = filteredByMonth.filter(
-      (d: any) => d.join_date && String(d.join_date).slice(0, 7) === clickedMonth
-    ).length
+  const openHeadcountPeriods = async (months: string[]) => {
+    const keepChart = Boolean(subformPanel.current?.contains(document.activeElement))
+    const records = await loadDetailRows(async () => (await Promise.all(months.map(async month => {
+      const response = await reportApi.getMonthlyStatus(month, selectedStoreId)
+      const rows = Array.isArray(response?.details) ? response.details : []
+      return rows.filter((row: any) => row.is_in_end_headcount)
+        .map((row: any) => ({ ...row, report_month: month }))
+    }))).flat())
+    if (!records) return
+    const multipleMonths = months.length > 1
 
     openSubform({
-      title: `Danh sách quân số: Tháng ${clickedMonth}`,
-      subtitle: `Ghi nhận ${filteredByMonth.length} nhân sự trong tháng ${clickedMonth} (Tuyển mới: ${newHiresInMonth} NS)`,
-      tag: 'Quân số hệ thống',
+      title: multipleMonths ? 'Toàn bộ bản ghi quân số theo tháng' : `Danh sách quân số: Tháng ${months[0]}`,
+      chartSource: REPORT_CHART_TITLES.headcount,
+      subtitle: multipleMonths ? `${records.length} bản ghi quân số cuối tháng · ${months.length} tháng` : `${records.length} nhân sự cuối tháng`,
       filterFields: EMPLOYEE_FILTER_FIELDS,
+      keepChart,
+      onOpenAll: !multipleMonths && headcountTrend.length > 1 ? openAllHeadcount : undefined,
       columns: [
         {
           key: 'full_name',
           title: 'Họ và Tên',
           render: (r: any) => {
-            const isJoinedThisMonth = r.join_date && String(r.join_date).slice(0, 7) === clickedMonth
+            const isJoinedThisMonth = r.join_date && String(r.join_date).slice(0, 7) === r.report_month
             return (
               <div>
-                <div style={{ fontWeight: 600, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <div style={{ fontWeight: 600, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '4px 6px' }}>
                   <span>{r.full_name}</span>
                   {isJoinedThisMonth && (
-                    <span className="badge badge-info" style={{ fontSize: '10px', padding: '1px 6px' }}>Mới tuyển</span>
+                    <span className="badge badge-info" style={{ fontSize: '10px', padding: '1px 6px', flexShrink: 0, whiteSpace: 'nowrap' }}>Mới tuyển</span>
                   )}
                 </div>
                 <div style={{ fontSize: '11px', color: 'var(--text-tertiary)' }}>{r.employee_code}</div>
@@ -1348,6 +1544,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
             )
           },
         },
+        ...(multipleMonths ? [{ key: 'report_month', title: 'Tháng' }] : []),
         { key: 'position_name', title: 'Chức vụ' },
         { key: 'store_name', title: 'Cơ sở / Chi nhánh' },
         {
@@ -1369,7 +1566,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
           ),
         },
       ],
-      data: filteredByMonth,
+      data: records,
     })
   }
 
@@ -1381,9 +1578,10 @@ export function ReportsPage({ user }: ReportsPageProps) {
     const filtered = detailsList.filter((d: any) => d.education_level === levelName)
     openSubform({
       title: `Danh sách nhân sự: Trình độ ${levelName}`,
+      chartSource: REPORT_CHART_TITLES.education,
       subtitle: `Tổng cộng ${filtered.length} nhân sự có trình độ này`,
-      tag: 'Trình độ học vấn',
       filterFields: EDUCATION_FILTER_FIELDS,
+      onOpenAll: () => handleDemographicsOverviewClick(REPORT_CHART_TITLES.education),
       columns: [
         {
           key: 'full_name',
@@ -1429,9 +1627,10 @@ export function ReportsPage({ user }: ReportsPageProps) {
     const filtered = detailsList.filter((d: any) => d.seniority_group === groupName)
     openSubform({
       title: `Danh sách nhân sự: Thâm niên ${groupName}`,
+      chartSource: REPORT_CHART_TITLES.seniority,
       subtitle: `Tổng cộng ${filtered.length} nhân sự thuộc nhóm thâm niên này`,
-      tag: 'Thâm niên công tác',
       filterFields: SENIORITY_FILTER_FIELDS,
+      onOpenAll: () => handleDemographicsOverviewClick(REPORT_CHART_TITLES.seniority),
       columns: [
         {
           key: 'full_name',
@@ -1484,9 +1683,10 @@ export function ReportsPage({ user }: ReportsPageProps) {
     const filtered = detailsList.filter((d: any) => d.salary_bracket === bracketName)
     openSubform({
       title: `Danh sách nhân sự: Mức lương ${bracketName}`,
+      chartSource: REPORT_CHART_TITLES.salary,
       subtitle: `Tổng cộng ${filtered.length} nhân sự thuộc phân khúc lương này`,
-      tag: 'Khung lương hợp đồng',
       filterFields: SALARY_BRACKET_FILTER_FIELDS,
+      onOpenAll: () => handleDemographicsOverviewClick(REPORT_CHART_TITLES.salary),
       columns: [
         {
           key: 'full_name',
@@ -1534,7 +1734,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
     openSubform({
       title: `Nhân sự cơ sở: ${storeName}`,
       subtitle: `Tổng biên chế: ${store.total_staff || 0} NS (Chính thức: ${store.active_staff || 0} • Thử việc: ${store.probation_staff || 0} • Nghỉ phép: ${store.on_leave_staff || 0} • Nghỉ việc: ${store.resigned_staff || 0}) | Quỹ lương HĐ: ${formatFullCurrency(store.total_contract_salary || 0)}`,
-      tag: 'Chi nhánh',
+      showBranchHeadcount: true,
       filterFields: MONTHLY_STATUS_FILTER_FIELDS,
       columns: MONTHLY_STATUS_DRILLDOWN_COLUMNS,
       data: detailsList,
@@ -1608,7 +1808,6 @@ export function ReportsPage({ user }: ReportsPageProps) {
     openSubform({
       title: `Chấm công cơ sở: ${storeName}`,
       subtitle: `Kỳ ${period} - Ghi nhận ${storeAttList.length} lượt chấm công`,
-      tag: 'Chấm công',
       filterFields: ATTENDANCE_FILTER_FIELDS,
       columns: [
         {
@@ -1679,108 +1878,120 @@ export function ReportsPage({ user }: ReportsPageProps) {
     })
   }
 
+  const chartHeader = (detail: ReportChartDetail) => (
+    <div className="chart-card-header">
+      <div>
+        <h3 className="chart-card-title">{detail.title}</h3>
+        <p className="chart-card-desc">{detail.description}</p>
+      </div>
+      <button type="button" className="reports-chart-link" aria-label={`Xem chi tiết: ${detail.title}`} aria-controls={hasSubform ? "reports-subform" : undefined} aria-expanded={activeChartTitle === detail.title} onClick={() => openChartDetail(detail)}>
+        Chi tiết <ArrowUpRight size={14} aria-hidden="true" />
+      </button>
+    </div>
+  )
+
+  const currentRecordPage = recordPage?.rows === filteredSubformData ? recordPage.index : 0
+  const recordPageInput = useRef<HTMLInputElement>(null)
+  const recordColumns = subformConfig.hideSalaryPeriod
+    ? subformConfig.columns.filter(column => column.key !== 'salary_period')
+    : subformConfig.columns
+  const recordGroupSize = subformConfig.filterFields === PAYROLL_FILTER_FIELDS ? 4 : 3
+  const recordColumnGroups = recordColumns.filter((_, index) => index > 0 && (index - 1) % recordGroupSize === 0)
+  const columnStart = 1 + Number(recordColumnGroup) * recordGroupSize
+  const visibleRecordColumns = recordColumnGroups.length > 1 && recordColumnGroup !== 'all'
+    ? [recordColumns[0], ...recordColumns.slice(columnStart, columnStart + recordGroupSize)]
+    : recordColumns
+  const recordOffset = currentRecordPage * REPORT_RECORDS_PER_PAGE
+  const recordPageCount = Math.ceil(filteredSubformData.length / REPORT_RECORDS_PER_PAGE)
+  const compactDetail = (isSubformOpen ? filteredSubformData.length : chartDetail?.rows.length ?? 0) <= 5
+  const updateRecordPage = (index: number) => {
+    setRecordPage({ rows: filteredSubformData, index })
+    subformBody.current?.scrollTo({ top: 0 })
+  }
+  useEffect(() => {
+    if (recordPageInput.current) recordPageInput.current.value = String(currentRecordPage + 1)
+  }, [currentRecordPage, filteredSubformData, isSubformOpen])
+
+  const goToRecordPage = (input: HTMLInputElement) => {
+    const value = input.value.trim()
+    const page = /^\d+$/.test(value) ? Math.max(1, Math.min(Number(value), recordPageCount)) : currentRecordPage + 1
+    input.value = String(page)
+    if (page !== currentRecordPage + 1) updateRecordPage(page - 1)
+  }
+  const subformCloseButton = (
+    <button type="button" className="reports-subform-close employee-profile-close" onClick={closeSubform} aria-label="Đóng chi tiết" title="Đóng (Esc)">{Icons.x}</button>
+  )
+
   return (
-    <div className="page-container reports-page-wrapper">
+    <div ref={pageWrapperRef} className={`page-container reports-page-wrapper employees-page${hasSubform ? ' has-profile' : ''}`}>
       {/* Header trang */}
-      <div className="page-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+      <div className="page-header reports-page-heading employees-page-header">
         <div>
           <h1 className="page-title">Trung tâm báo cáo & thống kê</h1>
           <p className="page-subtitle" style={{ fontSize: '13px', color: 'var(--text-secondary)', marginTop: '4px' }}>
-            Hệ thống phân tích nguồn nhân lực, chi phí quỹ lương và hiệu suất chuỗi cửa hàng TechZone
+            Nhân sự, quỹ lương và chuyên cần của TechZone
           </p>
         </div>
-        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-          <button
-            className="btn btn-secondary btn-sm"
-            disabled={printLoading}
-            onClick={() => setIsPrintModalOpen(true)}
-            style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
-          >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <polyline points="6 9 6 2 18 2 18 9" />
-              <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
-              <rect x="6" y="14" width="12" height="8" />
-            </svg>
-            {printLoading ? 'Đang tải dữ liệu…' : 'Bản in / Xuất PDF (A4)'}
-          </button>
-          <button
-            className="btn btn-primary btn-sm"
-            disabled={isExportingExcel}
-            onClick={handleExportOverviewExcel}
-            style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
-          >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="7 10 12 15 17 10" />
-              <line x1="12" y1="15" x2="12" y2="3" />
-            </svg>
-            {isExportingExcel ? 'Đang xuất...' : 'Xuất Excel'}
-          </button>
+        <div className="reports-page-actions">
+          {activeTab === 'matrix' && (
+            <p id="reports-monthly-export-scope" className="reports-monthly-export-scope">Báo cáo tổng hợp tháng {period} · {monthlyStoreLabel}</p>
+          )}
+          <div className="reports-heading-actions">
+            <button
+              ref={printTrigger}
+              className="btn btn-secondary btn-sm"
+              aria-describedby={activeTab === 'matrix' ? 'reports-monthly-export-scope' : undefined}
+              disabled={printLoading}
+              onClick={() => setIsPrintModalOpen(true)}
+              style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <polyline points="6 9 6 2 18 2 18 9" />
+                <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+                <rect x="6" y="14" width="12" height="8" />
+              </svg>
+              {printLoading ? 'Đang tải dữ liệu…' : activeTab === 'matrix' ? 'In báo cáo tháng' : 'In / PDF (A4)'}
+            </button>
+            <button
+              className="btn btn-primary btn-sm"
+              aria-describedby={activeTab === 'matrix' ? 'reports-monthly-export-scope' : undefined}
+              disabled={isExportingExcel}
+              onClick={handleExportOverviewExcel}
+              style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+              {isExportingExcel ? 'Đang xuất...' : activeTab === 'matrix' ? 'Excel báo cáo tháng' : 'Xuất Excel'}
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Thanh chuyển đổi 4 phân hệ báo cáo */}
-      <div className="reports-tab-nav" role="tablist" aria-label="Danh mục báo cáo">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'demographics'}
-          className={`reports-tab-btn ${activeTab === 'demographics' ? 'active' : ''}`}
-          onClick={() => setActiveTab('demographics')}
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-            <circle cx="9" cy="7" r="4" />
-            <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
-            <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-          </svg>
-          1. Nhân sự & Cơ cấu
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'payroll'}
-          className={`reports-tab-btn ${activeTab === 'payroll' ? 'active' : ''}`}
-          onClick={() => setActiveTab('payroll')}
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <line x1="12" y1="1" x2="12" y2="23" />
-            <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
-          </svg>
-          2. Quỹ lương theo tháng
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'attendance'}
-          className={`reports-tab-btn ${activeTab === 'attendance' ? 'active' : ''}`}
-          onClick={() => setActiveTab('attendance')}
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <circle cx="12" cy="12" r="10" />
-            <polyline points="12 6 12 12 16 14" />
-          </svg>
-          3. Chấm công & Nghỉ phép
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'matrix'}
-          className={`reports-tab-btn ${activeTab === 'matrix' ? 'active' : ''}`}
-          onClick={() => setActiveTab('matrix')}
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <rect x="3" y="3" width="18" height="18" rx="2" />
-            <path d="M3 9h18" />
-            <path d="M3 15h18" />
-            <path d="M9 3v18" />
-            <path d="M15 3v18" />
-          </svg>
-          4. Quỹ lương theo kỳ
-        </button>
+      <div className="employees-layout reports-layout" data-compact-detail={hasSubform && compactDetail || undefined}>
+        <div className="employees-list reports-master" ref={reportsMaster}>
+      <div className="reports-tab-nav" role="tablist" aria-label="Danh mục báo cáo" onKeyDown={event => {
+        const tabs = REPORT_TABS.map(tab => tab.id)
+        const index = tabs.indexOf(activeTab)
+        const offsets = { ArrowLeft: -1, ArrowRight: 1 } as const
+        const nextIndex = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
+          : (index + (offsets[event.key as keyof typeof offsets] ?? 0) + tabs.length) % tabs.length
+        if (nextIndex === index) return
+        event.preventDefault()
+        selectReportTab(tabs[nextIndex])
+        event.currentTarget.querySelectorAll('button')[nextIndex]?.focus()
+      }}>
+        {REPORT_TABS.map(({ id, label, Icon }) => (
+          <button type="button" role="tab" key={id} id={`reports-tab-${id}`}
+            aria-selected={activeTab === id} aria-controls="reports-active-panel"
+            tabIndex={activeTab === id ? 0 : -1}
+            className={`reports-tab-btn ${activeTab === id ? 'active' : ''}`}
+            onClick={() => selectReportTab(id)}>
+            <Icon size={16} aria-hidden="true" /> {label}
+          </button>
+        ))}
       </div>
 
       {/* Bộ lọc Tháng & Cơ sở + 3 KPI cốt lõi (chỉ hiển thị cho các báo cáo theo tháng Tab 1–3) */}
@@ -1790,11 +2001,11 @@ export function ReportsPage({ user }: ReportsPageProps) {
             <div className="reports-filter-left">
               <MonthPicker
                 value={period}
-                onChange={setPeriod}
+                onChange={changePeriod}
                 label="Kỳ thống kê"
                 inline
               />
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <div className="reports-store-filter">
                 <label
                   htmlFor="reports-store-filter"
                   style={{ fontSize: '13px', fontWeight: 500, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}
@@ -1804,11 +2015,12 @@ export function ReportsPage({ user }: ReportsPageProps) {
                 <select
                   id="reports-store-filter"
                   name="storeId"
-                  className="form-select"
-                  style={{ minWidth: 'min(240px, 100%)' }}
+                  className="form-select reports-store-select"
                   value={selectedStoreId !== undefined ? String(selectedStoreId) : ''}
                   onChange={(e) => {
                     const val = e.target.value
+                    subformTrigger.current = null
+                    closeSubform()
                     setSelectedStoreId(val === '' ? undefined : Number(val))
                   }}
                 >
@@ -1822,11 +2034,6 @@ export function ReportsPage({ user }: ReportsPageProps) {
               </div>
             </div>
 
-            <div className="reports-filter-right">
-              <span style={{ fontSize: '12.5px', color: 'var(--text-tertiary)' }}>
-                Dữ liệu tự động cập nhật từ CSDL Supabase
-              </span>
-            </div>
           </div>
 
           <div className="stat-grid-3 kpi-hover-grid">
@@ -1842,24 +2049,26 @@ export function ReportsPage({ user }: ReportsPageProps) {
               label={`Quỹ thực chi Net (${period})`}
               value={payrollFund === undefined ? '—' : formatFullCurrency(payrollFund?.total_net_salary || 0)}
               iconColor="green"
-              onClick={payrollFund === undefined ? () => setActiveTab('payroll') : handlePayrollKpiClick}
+              onClick={payrollFund === undefined ? () => setActiveTab('payroll') : () => handlePayrollKpiClick()}
               className="cursor-pointer"
               footerNote={`Tổng Gross: ${formatFullCurrency(payrollFund?.total_gross_income || 0)} • Bấm xem bảng lương`}
             />
             <StatCard
               label="Tỷ lệ chuyên cần đúng giờ"
-              value={attendanceSummary === undefined ? '—' : typeof attendanceSummary?.on_time_rate === 'number' ? `${attendanceSummary.on_time_rate.toFixed(1)}%` : '100%'}
+              value={attendanceSummary === null ? 'Không tải được' : attendanceRate}
               iconColor="amber"
-              onClick={attendanceSummary === undefined ? () => setActiveTab('attendance') : handleAttendanceKpiClick}
-              className="cursor-pointer"
-              footerNote={`Tổng giờ làm: ${(attendanceSummary?.total_working_hours || 0).toLocaleString('vi-VN')}h (OT: ${(attendanceSummary?.total_ot_hours || 0).toLocaleString('vi-VN')}h) • Bấm xem`}
+              onClick={attendanceSummary === null ? retryAttendance : attendanceSummary?.total_records ? () => handleAttendanceKpiClick() : undefined}
+              footerNote={attendanceSummary === null ? 'Thử lại'
+                : attendanceSummary === undefined ? 'Đang tải dữ liệu chấm công…'
+                  : attendanceSummary.total_records === 0 ? 'Chưa có lượt chấm công trong kỳ'
+                    : `Tổng giờ làm: ${attendanceSummary.total_working_hours.toLocaleString('vi-VN')}h (OT: ${attendanceSummary.total_ot_hours.toLocaleString('vi-VN')}h) • Bấm xem`}
             />
           </div>
         </>
       )}
 
       {/* NỘI DUNG CHÍNH FULL-WIDTH (Chi tiết 1-N mở dạng Slide-over Drawer không làm co bảng) */}
-      <div className="mypayslip-main-pane">
+      <div className="mypayslip-main-pane" id="reports-active-panel" role="tabpanel" aria-labelledby={`reports-tab-${activeTab}`}>
 
           {/* Nội dung từng Tab */}
           {isLoading ? (
@@ -1874,117 +2083,23 @@ export function ReportsPage({ user }: ReportsPageProps) {
               {/* ========================================================================= */}
               {activeTab === 'demographics' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                  {/* PHẦN 1: BÁO CÁO THỐNG KÊ TÌNH HÌNH NHÂN SỰ THEO THÁNG */}
-                  <div className="card reports-summary-panel">
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '14px' }}>
-                      <div>
-                        <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 600, color: 'var(--text-primary)' }}>
-                          Báo cáo thống kê tình hình nhân sự theo tháng: Kỳ {period}
-                        </h3>
-                        <p style={{ margin: '4px 0 0 0', fontSize: '12.5px', color: 'var(--text-secondary)' }}>
-                          Thống kê nhân sự còn đang làm việc, đang nghỉ phép và đã nghỉ việc (Bấm vào từng thẻ để xem danh sách chi tiết từng người)
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => handleHeadcountKpiClick()}
-                        style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
-                      >
-                        <Eye size={14} />
-                        Xem toàn bộ nhân sự kỳ này ({monthlyStatusFull?.total_headcount ?? totalEmployeesCount})
-                      </button>
-                    </div>
-
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '12px' }}>
-                      <div
-                        onClick={() => handleHeadcountKpiClick('ACTIVE')}
-                        className="reports-summary-tile"
-                        data-tone="success"
-                        title="Bấm để xem danh sách nhân sự đang đi làm trong kỳ"
-                      >
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <span className="reports-summary-label">Đang đi làm</span>
-                          <span className="badge reports-summary-badge">ACTIVE</span>
-                        </div>
-                        <div className="reports-summary-count">
-                          {monthlyStatusFull?.total_active_employees ?? activeEmployeesCount} <span style={{ fontSize: '12px', fontWeight: 400, color: 'var(--text-secondary)' }}>nhân sự</span>
-                        </div>
-                        <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                          Chính thức: {monthlyStatusFull?.total_official_employees ?? ((monthlyStatusFull?.total_active_employees || 0) - (monthlyStatusFull?.total_probation_employees || 0))} • Thử việc: {monthlyStatusFull?.total_probation_employees ?? 0} ({monthlyStatusFull?.active_percent || 0}%)
-                        </div>
-                      </div>
-
-                      <div
-                        onClick={() => handleHeadcountKpiClick('ON_LEAVE')}
-                        className="reports-summary-tile"
-                        data-tone="warning"
-                        title="Bấm để xem danh sách nhân sự đang nghỉ phép trong tháng"
-                      >
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <span className="reports-summary-label">Nghỉ phép trong tháng</span>
-                          <span className="badge reports-summary-badge">ON_LEAVE</span>
-                        </div>
-                        <div className="reports-summary-count">
-                          {monthlyStatusFull?.total_on_leave_employees ?? 0} <span style={{ fontSize: '12px', fontWeight: 400, color: 'var(--text-secondary)' }}>nhân sự</span>
-                        </div>
-                        <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                          Phép năm, thai sản, ốm đau có duyệt ({monthlyStatusFull?.on_leave_percent || 0}%)
-                        </div>
-                      </div>
-
-                      <div
-                        onClick={() => handleHeadcountKpiClick('RESIGNED')}
-                        className="reports-summary-tile"
-                        data-tone="error"
-                        title="Bấm để xem danh sách nhân sự đã nghỉ việc / thôi việc"
-                      >
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <span className="reports-summary-label">Nghỉ việc / Thôi việc</span>
-                          <span className="badge reports-summary-badge">RESIGNED</span>
-                        </div>
-                        <div className="reports-summary-count">
-                          {monthlyStatusFull?.total_resigned_employees ?? dashboardStats?.resigned_employees ?? 0} <span style={{ fontSize: '12px', fontWeight: 400, color: 'var(--text-secondary)' }}>nhân sự</span>
-                        </div>
-                        <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                          Trong kỳ: {monthlyStatusFull?.resigned_in_period_employees ?? 0} • Trước đó: {Math.max(0, (monthlyStatusFull?.total_resigned_employees || 0) - (monthlyStatusFull?.resigned_in_period_employees || 0))} ({monthlyStatusFull?.resigned_percent || 0}%)
-                        </div>
-                      </div>
-
-                      <div
-                        onClick={() => handleHeadcountKpiClick('NEW_HIRE')}
-                        className="reports-summary-tile"
-                        data-tone="info"
-                        title="Bấm để xem danh sách nhân sự mới tuyển trong kỳ"
-                      >
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <span className="reports-summary-label">Tuyển mới trong kỳ</span>
-                          <span className="badge reports-summary-badge">NEW HIRE</span>
-                        </div>
-                        <div className="reports-summary-count">
-                          {monthlyStatusFull?.total_new_hires ?? dashboardStats?.new_hires ?? 0} <span style={{ fontSize: '12px', fontWeight: 400, color: 'var(--text-secondary)' }}>nhân sự</span>
-                        </div>
-                        <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                          Tiếp nhận gia nhập mới trong tháng {period}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
                   {/* Thanh tiêu đề gọn cho 4 biểu đồ cơ cấu nhân sự (không lặp 3 thẻ thừa) */}
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
                     <div>
                       <h3 style={{ margin: 0, fontSize: '15.5px', fontWeight: 700, color: 'var(--text-primary)' }}>
-                        Phân tích cơ cấu nhân sự đang công tác ({demographics?.total_employees || 0} nhân sự)
+                        Cơ cấu nhân sự cuối kỳ {period} ({demographics?.total_employees || 0} nhân sự)
                       </h3>
                       <p style={{ margin: '3px 0 0 0', fontSize: '12.5px', color: 'var(--text-secondary)' }}>
-                        Lương HĐ trung bình: <strong>{formatFullCurrency(demographics?.summary?.avg_basic_salary || 0)}</strong> ({formatChartCurrency(demographics?.summary?.min_basic_salary || 0)} → {formatChartCurrency(demographics?.summary?.max_basic_salary || 0)}) · Thâm niên TB: <strong>{demographics?.summary?.avg_seniority_years || 0} năm</strong> (nhóm chủ đạo: {demographics?.summary?.top_seniority_group || '—'})
+                        {demographics?.total_employees ? (
+                          <>Lương HĐ trung bình: <strong>{formatFullCurrency(demographics.summary?.avg_basic_salary || 0)}</strong> ({formatChartCurrency(demographics.summary?.min_basic_salary || 0)} → {formatChartCurrency(demographics.summary?.max_basic_salary || 0)}) · Thâm niên TB: <strong>{demographics.summary?.avg_seniority_years || 0} năm</strong> (nhóm chủ đạo: {demographics.summary?.top_seniority_group || '—'}). Cơ sở, chức vụ và học vấn theo hồ sơ hiện tại.</>
+                        ) : 'Chưa có nhân sự trong phạm vi đã chọn.'}
                       </p>
                     </div>
                     <button
                       type="button"
                       className="btn btn-secondary btn-sm"
-                      onClick={handleDemographicsOverviewClick}
+                      onClick={() => handleDemographicsOverviewClick()}
+                      disabled={!demographics?.total_employees}
                       style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
                     >
                       <TableIcon size={14} />
@@ -1995,12 +2110,20 @@ export function ReportsPage({ user }: ReportsPageProps) {
                   <div className="charts-grid-2">
                     {/* Biểu đồ 1: AreaChart Biến động quân số */}
                     <div className="chart-card">
-                      <div className="chart-card-header">
-                        <div>
-                          <h3 className="chart-card-title">Xu hướng biến động quân số hệ thống</h3>
-                          <p className="chart-card-desc">Lịch sử tiếp nhận tuyển mới và số lượng nhân sự qua các tháng (Bấm vào để xem chi tiết)</p>
-                        </div>
-                      </div>
+                      {chartHeader({
+                        title: REPORT_CHART_TITLES.headcount,
+                      onOpenAll: headcountTrend.length ? openAllHeadcount : undefined,
+                        description: `${monthlyStoreLabel} · 6 tháng đến ${period}`,
+                        rows: headcountTrend.map(point => ({
+                          label: point.month,
+                          metrics: [
+                            { label: 'Quân số cuối kỳ', value: formatReportNumber(point.active_total) },
+                            { label: 'Tuyển mới', value: formatReportNumber(point.hired) },
+                            { label: 'Nghỉ việc', value: formatReportNumber(point.resigned) },
+                          ],
+                          onOpen: () => handleHeadcountTrendClick(point),
+                        })),
+                      })}
                       <div className="chart-container-wrapper">
                         {headcountTrend.length === 0 ? (
                           <div className="chart-empty-state">Chưa có dữ liệu lịch sử quân số</div>
@@ -2055,12 +2178,12 @@ export function ReportsPage({ user }: ReportsPageProps) {
 
                     {/* Biểu đồ 2: BarChart Học vấn */}
                     <div className="chart-card">
-                      <div className="chart-card-header">
-                        <div>
-                          <h3 className="chart-card-title">Cơ cấu trình độ học vấn</h3>
-                          <p className="chart-card-desc">Tỷ lệ bằng cấp của đội ngũ nhân viên đang công tác</p>
-                        </div>
-                      </div>
+                      {chartHeader({
+                        title: REPORT_CHART_TITLES.education,
+                      onOpenAll: demographics?.details?.length ? () => handleDemographicsOverviewClick(REPORT_CHART_TITLES.education) : undefined,
+                      description: 'Nhân sự đang công tác theo bằng cấp',
+                      rows: distributionRows(demographics?.education ?? [], item => item.education_level, item => item.total, 'Nhân sự', formatReportNumber, handleEducationBarClick),
+                      })}
                       <div className="chart-container-wrapper">
                         {!demographics?.education || demographics.education.length === 0 ? (
                           <div className="chart-empty-state">Chưa ghi nhận dữ liệu học vấn</div>
@@ -2094,12 +2217,12 @@ export function ReportsPage({ user }: ReportsPageProps) {
 
                     {/* Biểu đồ 3: BarChart Ngang Mức lương hợp đồng */}
                     <div className="chart-card">
-                      <div className="chart-card-header">
-                        <div>
-                          <h3 className="chart-card-title">Phân khúc mức lương thỏa thuận theo HĐ</h3>
-                          <p className="chart-card-desc">Thống kê mức lương cơ bản ghi nhận trên hợp đồng lao động</p>
-                        </div>
-                      </div>
+                      {chartHeader({
+                        title: REPORT_CHART_TITLES.salary,
+                      onOpenAll: demographics?.details?.length ? () => handleDemographicsOverviewClick(REPORT_CHART_TITLES.salary) : undefined,
+                      description: 'Nhân sự theo mức lương thỏa thuận',
+                      rows: distributionRows(demographics?.salary_range ?? [], item => item.salary_range, item => item.total, 'Nhân sự', formatReportNumber, handleSalaryBarClick),
+                      })}
                       <div className="chart-container-wrapper">
                         {!demographics?.salary_range || demographics.salary_range.length === 0 ? (
                           <div className="chart-empty-state">Chưa có thông tin hợp đồng</div>
@@ -2131,12 +2254,12 @@ export function ReportsPage({ user }: ReportsPageProps) {
 
                     {/* Biểu đồ 4: PieChart Thâm niên công tác (fix lỗi 4000% + legend sạch) */}
                     <div className="chart-card">
-                      <div className="chart-card-header">
-                        <div>
-                          <h3 className="chart-card-title">Thâm niên gắn bó với TechZone</h3>
-                          <p className="chart-card-desc">Phân bố nhân sự đang công tác theo thời gian làm việc thực tế (Bấm để xem chi tiết)</p>
-                        </div>
-                      </div>
+                      {chartHeader({
+                        title: REPORT_CHART_TITLES.seniority,
+                      onOpenAll: demographics?.details?.length ? () => handleDemographicsOverviewClick(REPORT_CHART_TITLES.seniority) : undefined,
+                      description: 'Nhân sự đang công tác theo số năm làm việc',
+                      rows: distributionRows(demographics?.seniority ?? [], item => item.seniority_group, item => item.total, 'Nhân sự', formatReportNumber, handleSeniorityPieClick),
+                      })}
                       <div className="chart-container-wrapper">
                         {!demographics?.seniority || demographics.seniority.length === 0 ? (
                           <div className="chart-empty-state">Chưa có dữ liệu thâm niên</div>
@@ -2144,7 +2267,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
                           const totalSen = demographics.seniority.reduce((s: number, it: any) => s + Number(it.total || 0), 0) || 1
                           return (
                             <div className="reports-donut-split">
-                              <div style={{ width: '100%', height: '240px' }}>
+                              <div className="reports-donut-canvas">
                                 <ResponsiveContainer width="100%" height="100%">
                                   <PieChart>
                                     <Pie
@@ -2206,6 +2329,96 @@ export function ReportsPage({ user }: ReportsPageProps) {
                     </div>
                   </div>
 
+                  {/* PHẦN 1: BÁO CÁO THỐNG KÊ TÌNH HÌNH NHÂN SỰ THEO THÁNG */}
+                  <div className="card reports-summary-panel">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '14px' }}>
+                      <div>
+                        <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 600, color: 'var(--text-primary)' }}>
+                          Tình hình nhân sự · {period}
+                        </h3>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => handleHeadcountKpiClick()}
+                        style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
+                      >
+                        <Eye size={14} />
+                        Xem toàn bộ nhân sự kỳ này ({monthlyStatusFull?.total_headcount ?? totalEmployeesCount})
+                      </button>
+                    </div>
+
+                    <div className="reports-summary-grid">
+                      <button type="button"
+                        onClick={() => handleHeadcountKpiClick('ACTIVE')}
+                        className="reports-summary-tile"
+                        data-tone="success"
+                        title="Bấm để xem danh sách nhân sự đang đi làm trong kỳ"
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <span className="reports-summary-label">Đang đi làm</span>
+                        </div>
+                        <div className="reports-summary-count">
+                          {monthlyStatusFull?.total_active_employees ?? activeEmployeesCount} <span style={{ fontSize: '12px', fontWeight: 400, color: 'var(--text-secondary)' }}>nhân sự</span>
+                        </div>
+                        <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                          Chính thức: {monthlyStatusFull?.total_official_employees ?? ((monthlyStatusFull?.total_active_employees || 0) - (monthlyStatusFull?.total_probation_employees || 0))} • Thử việc: {monthlyStatusFull?.total_probation_employees ?? 0} ({monthlyStatusFull?.active_percent || 0}%)
+                        </div>
+                      </button>
+
+                      <button type="button"
+                        onClick={() => handleHeadcountKpiClick('ON_LEAVE')}
+                        className="reports-summary-tile"
+                        data-tone="warning"
+                        title="Bấm để xem danh sách nhân sự đang nghỉ phép trong tháng"
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <span className="reports-summary-label">Nghỉ phép trong tháng</span>
+                        </div>
+                        <div className="reports-summary-count">
+                          {monthlyStatusFull?.total_on_leave_employees ?? 0} <span style={{ fontSize: '12px', fontWeight: 400, color: 'var(--text-secondary)' }}>nhân sự</span>
+                        </div>
+                        <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                          Phép năm, thai sản, ốm đau có duyệt ({monthlyStatusFull?.on_leave_percent || 0}%)
+                        </div>
+                      </button>
+
+                      <button type="button"
+                        onClick={() => handleHeadcountKpiClick('RESIGNED')}
+                        className="reports-summary-tile"
+                        data-tone="error"
+                        title="Bấm để xem danh sách nhân sự đã nghỉ việc / thôi việc"
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <span className="reports-summary-label">Nghỉ việc / Thôi việc</span>
+                        </div>
+                        <div className="reports-summary-count">
+                          {monthlyStatusFull?.total_resigned_employees ?? dashboardStats?.resigned_employees ?? 0} <span style={{ fontSize: '12px', fontWeight: 400, color: 'var(--text-secondary)' }}>nhân sự</span>
+                        </div>
+                        <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                          Trong kỳ: {monthlyStatusFull?.resigned_in_period_employees ?? 0} • Trước đó: {Math.max(0, (monthlyStatusFull?.total_resigned_employees || 0) - (monthlyStatusFull?.resigned_in_period_employees || 0))} ({monthlyStatusFull?.resigned_percent || 0}%)
+                        </div>
+                      </button>
+
+                      <button type="button"
+                        onClick={() => handleHeadcountKpiClick('NEW_HIRE')}
+                        className="reports-summary-tile"
+                        data-tone="info"
+                        title="Bấm để xem danh sách nhân sự mới tuyển trong kỳ"
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <span className="reports-summary-label">Tuyển mới trong kỳ</span>
+                        </div>
+                        <div className="reports-summary-count">
+                          {monthlyStatusFull?.total_new_hires ?? dashboardStats?.new_hires ?? 0} <span style={{ fontSize: '12px', fontWeight: 400, color: 'var(--text-secondary)' }}>nhân sự</span>
+                        </div>
+                        <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                          Tiếp nhận gia nhập mới trong tháng {period}
+                        </div>
+                      </button>
+                    </div>
+                  </div>
+
                   {/* Bảng phân bổ cơ sở (đồng bộ header xanh navy) */}
                   <div className="card">
                     <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -2248,15 +2461,15 @@ export function ReportsPage({ user }: ReportsPageProps) {
                                   style={{ cursor: 'pointer' }}
                                   title="Bấm vào để xem danh sách nhân sự cơ sở này"
                                 >
-                                  <td style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
+                                  <td style={{ fontWeight: 600, color: 'var(--text-primary)' }} data-entity="">
                                     {s.store_name}
                                   </td>
-                                  <td style={{ textAlign: 'center', fontWeight: 700 }}>{s.total_staff}</td>
-                                  <td style={{ textAlign: 'center', fontWeight: 600, color: 'var(--text-primary)' }}>{s.active_staff}</td>
-                                  <td style={{ textAlign: 'center', color: 'var(--text-secondary)' }}>{s.probation_staff || 0}</td>
-                                  <td style={{ textAlign: 'center', color: 'var(--text-secondary)' }}>{s.on_leave_staff || 0}</td>
-                                  <td style={{ textAlign: 'center', color: s.resigned_staff ? 'var(--status-error)' : 'var(--text-tertiary)', fontWeight: s.resigned_staff ? 600 : 400 }}>{s.resigned_staff || 0}</td>
-                                  <td style={{ textAlign: 'right', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                                  <td style={{ textAlign: 'center', fontWeight: 700 }} data-field="Tổng biên chế">{s.total_staff}</td>
+                                  <td style={{ textAlign: 'center', fontWeight: 600, color: 'var(--text-primary)' }} data-field="Chính thức">{s.active_staff}</td>
+                                  <td style={{ textAlign: 'center', color: 'var(--text-secondary)' }} data-field="Thử việc">{s.probation_staff || 0}</td>
+                                  <td style={{ textAlign: 'center', color: 'var(--text-secondary)' }} data-field="Nghỉ phép">{s.on_leave_staff || 0}</td>
+                                  <td style={{ textAlign: 'center', color: s.resigned_staff ? 'var(--status-error)' : 'var(--text-tertiary)', fontWeight: s.resigned_staff ? 600 : 400 }} data-field="Nghỉ việc">{s.resigned_staff || 0}</td>
+                                  <td style={{ textAlign: 'right', fontWeight: 600, whiteSpace: 'nowrap' }} data-field="Quỹ lương cơ bản HĐ">
                                     {formatFullCurrency(s.total_contract_salary || 0)}
                                   </td>
                                 </tr>
@@ -2266,23 +2479,23 @@ export function ReportsPage({ user }: ReportsPageProps) {
                           {monthlyStatusList.length > 0 && (
                             <tfoot>
                               <tr>
-                                <td>TỔNG CỘNG TOÀN HỆ THỐNG</td>
-                                <td style={{ textAlign: 'center' }}>
+                                <td data-entity="">Tổng trong phạm vi đã chọn</td>
+                                <td style={{ textAlign: 'center' }} data-field="Tổng biên chế">
                                   {monthlyStatusList.reduce((acc, s) => acc + (s.total_staff || 0), 0)}
                                 </td>
-                                <td style={{ textAlign: 'center' }}>
+                                <td style={{ textAlign: 'center' }} data-field="Chính thức">
                                   {monthlyStatusList.reduce((acc, s) => acc + (s.active_staff || 0), 0)}
                                 </td>
-                                <td style={{ textAlign: 'center' }}>
+                                <td style={{ textAlign: 'center' }} data-field="Thử việc">
                                   {monthlyStatusList.reduce((acc, s) => acc + (s.probation_staff || 0), 0)}
                                 </td>
-                                <td style={{ textAlign: 'center' }}>
+                                <td style={{ textAlign: 'center' }} data-field="Nghỉ phép">
                                   {monthlyStatusList.reduce((acc, s) => acc + (s.on_leave_staff || 0), 0)}
                                 </td>
-                                <td style={{ textAlign: 'center' }}>
+                                <td style={{ textAlign: 'center' }} data-field="Nghỉ việc">
                                   {monthlyStatusList.reduce((acc, s) => acc + (s.resigned_staff || 0), 0)}
                                 </td>
-                                <td style={{ textAlign: 'right' }}>
+                                <td style={{ textAlign: 'right' }} data-field="Quỹ lương cơ bản HĐ">
                                   {formatFullCurrency(monthlyStatusList.reduce((acc, s) => acc + (s.total_contract_salary || 0), 0))}
                                 </td>
                               </tr>
@@ -2303,12 +2516,12 @@ export function ReportsPage({ user }: ReportsPageProps) {
                   {(!payrollFund?.total_gross_income || payrollFund.total_gross_income === 0) && latestPopulatedPayrollPeriod && latestPopulatedPayrollPeriod !== period && (
                     <div className="reports-empty-period-banner">
                       <span>
-                        Kỳ <strong>{period}</strong> chưa phát sinh bảng lương chi trả. Bạn có thể chuyển nhanh sang kỳ gần nhất đã chốt lương.
+                        Kỳ <strong>{period}</strong> chưa phát sinh bảng lương chi trả. Có thể xem kỳ trước có bảng lương.
                       </span>
                       <button
                         type="button"
                         className="btn btn-primary btn-sm"
-                        onClick={() => setPeriod(latestPopulatedPayrollPeriod)}
+                        onClick={() => changePeriod(latestPopulatedPayrollPeriod)}
                       >
                         Xem kỳ gần nhất ({latestPopulatedPayrollPeriod})
                       </button>
@@ -2318,12 +2531,21 @@ export function ReportsPage({ user }: ReportsPageProps) {
                   <div className="charts-grid-2">
                     {/* Biểu đồ 1: ComposedChart Xu hướng quỹ lương */}
                     <div className="chart-card">
-                      <div className="chart-card-header">
-                        <div>
-                          <h3 className="chart-card-title">Biến động quỹ chi trả tiền lương qua các kỳ</h3>
-                          <p className="chart-card-desc">So sánh tổng thu nhập Gross, thực chi Net và trích nộp BHXH (Bấm vào cột tháng để xem phiếu lương)</p>
-                        </div>
-                      </div>
+                      {chartHeader({
+                        title: REPORT_CHART_TITLES.payrollTrend,
+                      onOpenAll: payrollTrend.length ? openAllPayrollTrend : undefined,
+                        description: `${monthlyStoreLabel} · Tối đa 6 kỳ lương đến ${period}`,
+                        rows: payrollTrend.map(point => ({
+                          label: point.period,
+                          metrics: [
+                            { label: 'Gross', value: formatFullCurrency(point.gross_total), sortValue: point.gross_total },
+                            { label: 'Net', value: formatFullCurrency(point.net_total), sortValue: point.net_total },
+                            { label: 'Bảo hiểm', value: formatFullCurrency(point.insurance_total) },
+                            { label: 'Phiếu lương', value: formatReportNumber(point.employee_count) },
+                          ],
+                          onOpen: () => { void handlePayrollTrendClick(point) },
+                        })),
+                      })}
                       <div className="chart-container-wrapper">
                         {payrollTrend.length === 0 ? (
                           <div className="chart-empty-state">Chưa có lịch sử bảng lương</div>
@@ -2384,12 +2606,12 @@ export function ReportsPage({ user }: ReportsPageProps) {
 
                     {/* Biểu đồ 2: Cơ cấu thu nhập Gross (100% Gross, không trộn khấu trừ) */}
                     <div className="chart-card">
-                      <div className="chart-card-header">
-                        <div>
-                          <h3 className="chart-card-title">Cơ cấu thu nhập Gross tháng {period}</h3>
-                          <p className="chart-card-desc">Tỷ trọng cấu phần thu nhập trước khấu trừ (tổng = 100% Gross · Bấm để xem chi tiết)</p>
-                        </div>
-                      </div>
+                      {chartHeader({
+                        title: payrollBreakdownTitle,
+                      onOpenAll: payrollFund?.details?.length ? () => handlePayrollKpiClick(payrollBreakdownTitle) : undefined,
+                      description: `Các khoản thu nhập trước khấu trừ · ${period}`,
+                      rows: distributionRows(payrollBreakdownData, item => item.name, item => item.value, 'Số tiền', formatFullCurrency, handlePayrollBreakdownClick),
+                      })}
                       <div className="chart-container-wrapper">
                         {payrollBreakdownData.length === 0 ? (
                           <div className="chart-empty-state">Kỳ lương {period} chưa phát sinh dữ liệu chi trả</div>
@@ -2397,7 +2619,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
                           const totalVal = payrollBreakdownData.reduce((s, it) => s + Number(it.value || 0), 0) || 1
                           return (
                             <div className="reports-donut-split">
-                              <div style={{ width: '100%', height: '240px' }}>
+                              <div className="reports-donut-canvas">
                                 <ResponsiveContainer width="100%" height="100%">
                                   <PieChart>
                                     <Pie
@@ -2411,7 +2633,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
                                       paddingAngle={3}
                                       label={false}
                                       isAnimationActive={isChartAnimated}
-                                      onClick={(entry) => handlePayrollBreakdownClick(entry)}
+                                      onClick={(entry) => handlePayrollBreakdownClick(entry.payload ?? entry)}
                                       style={{ cursor: 'pointer' }}
                                     >
                                       {payrollBreakdownData.map((entry, index) => (
@@ -2483,17 +2705,27 @@ export function ReportsPage({ user }: ReportsPageProps) {
                       </button>
                     </div>
                     <div className="card-body" style={{ paddingTop: '12px' }}>
+                      <label className="reports-table-view">
+                        Cột trong bảng
+                        <select className="form-select" value={payrollColumns} onChange={event => setPayrollColumns(event.target.value)}>
+                          <option value="all">Tất cả</option>
+                          <option value="overview">Tổng Gross và Net</option>
+                          <option value="deductions">Các khoản khấu trừ</option>
+                        </select>
+                      </label>
                       <div className="reports-pro-table-wrap">
-                        <table className="reports-pro-table">
+                        <table className="reports-pro-table reports-classic-table" data-view={payrollColumns}>
                           <thead>
                             <tr>
                               <th style={{ textAlign: 'left' }}>Chi nhánh / Đơn vị</th>
                               <th style={{ textAlign: 'center' }}>Số NS</th>
-                              <th style={{ textAlign: 'right' }}>Tổng Gross</th>
+                              <PayrollSortHeader label="Tổng Gross" column="total_gross" sort={unitPayrollSort}
+                                onSort={key => setUnitPayrollSort(sort => nextPayrollSort(sort, key))} />
                               <th style={{ textAlign: 'right' }}>BHXH (NLĐ)</th>
                               <th style={{ textAlign: 'right' }}>Thuế TNCN</th>
                               <th style={{ textAlign: 'right' }}>Giảm trừ khác</th>
-                              <th style={{ textAlign: 'right' }}>Thực lĩnh (Net)</th>
+                              <PayrollSortHeader label="Thực lĩnh (Net)" column="total_net" sort={unitPayrollSort}
+                                onSort={key => setUnitPayrollSort(sort => nextPayrollSort(sort, key))} />
                             </tr>
                           </thead>
                           <tbody>
@@ -2504,7 +2736,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
                                 </td>
                               </tr>
                             ) : (
-                              payrollFund.by_unit.map((u: any) => {
+                              sortPayrollRows(payrollFund.by_unit, unitPayrollSort, (unit: any, key) => Number(unit[key] ?? 0)).map((u: any) => {
                                 const otherDed = Number(
                                   u.other_deductions ?? Math.max(0, (u.total_gross || 0) - (u.total_net || 0) - (u.total_insurance || 0) - (u.total_tax || 0))
                                 )
@@ -2521,8 +2753,8 @@ export function ReportsPage({ user }: ReportsPageProps) {
                                       }))
                                       openSubform({
                                         title: `Bảng lương đơn vị: ${u.unit_name}`,
+                                        hideSalaryPeriod: true,
                                         subtitle: `Kỳ ${period} · ${u.employee_count} nhân sự · Thực lĩnh Net: ${formatFullCurrency(u.total_net || 0)}`,
-                                        tag: 'Quỹ lương kỳ',
                                         filterFields: PAYROLL_FILTER_FIELDS,
                                         columns: PAYROLL_DRILLDOWN_COLUMNS,
                                         data: unitRows,
@@ -2586,20 +2818,25 @@ export function ReportsPage({ user }: ReportsPageProps) {
                   <div className="charts-grid-2">
                     {/* Biểu đồ 1: Donut Chấm công + Legend sạch bên phải (không chồng nhãn) */}
                     <div className="chart-card">
-                      <div className="chart-card-header">
-                        <div>
-                          <h3 className="chart-card-title">Tỷ lệ trạng thái chấm công tháng {period}</h3>
-                          <p className="chart-card-desc">Tổng {attendanceSummary?.total_records || 0} lượt chấm công (Bấm vào từng trạng thái để xem chi tiết)</p>
-                        </div>
-                      </div>
+                      {chartHeader({
+                        title: attendanceChartTitle,
+                      description: attendanceSummary === null ? period : `${formatReportNumber(attendanceSummary?.total_records ?? 0)} lượt chấm công · ${period}`,
+                      rows: distributionRows(attendancePieData, item => item.name, item => item.value, 'Số lượt', formatReportNumber, handleAttendancePieClick),
+                      onOpenAll: attendanceSummary?.details?.length ? () => handleAttendanceKpiClick(attendanceChartTitle) : undefined,
+                      })}
                       <div className="chart-container-wrapper">
-                        {attendancePieData.length === 0 ? (
+                        {attendanceSummary === null ? (
+                          <div className="chart-empty-state">
+                            <p role="status">Không tải được dữ liệu chấm công.</p>
+                            <button type="button" className="btn btn-secondary btn-sm" onClick={retryAttendance}>Thử lại</button>
+                          </div>
+                        ) : attendancePieData.length === 0 ? (
                           <div className="chart-empty-state">Chưa có dữ liệu chấm công kỳ này</div>
                         ) : (() => {
                           const totalAtt = attendancePieData.reduce((s, it) => s + Number(it.value || 0), 0) || 1
                           return (
                             <div className="reports-donut-split">
-                              <div style={{ width: '100%', height: '240px' }}>
+                              <div className="reports-donut-canvas">
                                 <ResponsiveContainer width="100%" height="100%">
                                   <PieChart>
                                     <Pie
@@ -2659,12 +2896,14 @@ export function ReportsPage({ user }: ReportsPageProps) {
 
                     {/* Biểu đồ 2: Donut Nghỉ phép + Legend sạch bên phải (không cắt chữ) */}
                     <div className="chart-card">
-                      <div className="chart-card-header">
-                        <div>
-                          <h3 className="chart-card-title">Cơ cấu loại nghỉ phép (Số ngày nghỉ)</h3>
-                          <p className="chart-card-desc">Tổng {leaveSummary?.total_requests || 0} đơn nghỉ phép trong kỳ (Bấm để xem danh sách đơn)</p>
-                        </div>
-                      </div>
+                      {chartHeader({
+                        title: REPORT_CHART_TITLES.leave,
+                      onOpenAll: leaveSummary?.details?.length ? () => handleLeavePieClick() : undefined,
+                      description: `Số ngày theo loại nghỉ · ${period}`,
+                      rows: distributionRows(leavePieData, item => item.name, item => item.days, 'Số ngày', formatReportNumber, handleLeavePieClick, item => [
+                        { label: 'Số đơn', value: formatReportNumber(item.count) },
+                      ]),
+                      })}
                       <div className="chart-container-wrapper">
                         {leavePieData.length === 0 ? (
                           <div className="chart-empty-state">Không có đơn xin nghỉ phép trong kỳ</div>
@@ -2672,7 +2911,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
                           const totalDays = leavePieData.reduce((s, it) => s + Number(it.value || 0), 0) || 1
                           return (
                             <div className="reports-donut-split">
-                              <div style={{ width: '100%', height: '240px' }}>
+                              <div className="reports-donut-canvas">
                                 <ResponsiveContainer width="100%" height="100%">
                                   <PieChart>
                                     <Pie
@@ -2732,7 +2971,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
                   </div>
 
                   {/* Bảng tổng hợp chuyên cần theo điểm bán (bỏ lặp KPI đã có trên cùng, đồng bộ bảng xanh navy) */}
-                  <div className="card">
+                  {attendanceSummary !== null && <div className="card">
                     <div className="card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
                       <div>
                         <h3 className="card-title">Chi tiết chuyên cần & nghỉ phép theo điểm bán — Tháng {period}</h3>
@@ -2787,23 +3026,23 @@ export function ReportsPage({ user }: ReportsPageProps) {
                                   style={{ cursor: 'pointer' }}
                                   title="Bấm vào để xem danh sách chấm công của cơ sở này"
                                 >
-                                  <td style={{ textAlign: 'center', color: 'var(--text-tertiary)' }}>{idx + 1}</td>
-                                  <td style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
+                                  <td style={{ textAlign: 'center', color: 'var(--text-tertiary)' }} data-field="STT">{idx + 1}</td>
+                                  <td style={{ fontWeight: 600, color: 'var(--text-primary)' }} data-entity="">
                                     {store.store_name}
                                   </td>
-                                  <td style={{ textAlign: 'center' }}>{store.working_staff ?? store.active_staff ?? 0} NS</td>
-                                  <td style={{ textAlign: 'center' }}>
+                                  <td style={{ textAlign: 'center' }} data-field="Quân số công tác">{store.working_staff ?? store.active_staff ?? 0} NS</td>
+                                  <td style={{ textAlign: 'center' }} data-field="Đúng giờ">
                                     <span className={`badge ${badgeColor}`} style={{ fontSize: '11px' }}>
                                       {stats.totalRecords > 0 ? `${stats.onTimeRate.toFixed(1)}%` : '—'}
                                     </span>
                                   </td>
-                                  <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                  <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }} data-field="Giờ làm thực tế">
                                     {stats.workingHours.toLocaleString('vi-VN')}h
                                   </td>
-                                  <td style={{ textAlign: 'right', whiteSpace: 'nowrap', color: stats.otHours > 0 ? 'var(--reports-warning-text)' : 'var(--text-tertiary)', fontWeight: stats.otHours > 0 ? 600 : 400 }}>
+                                  <td data-field="Giờ tăng ca (OT)" style={{ textAlign: 'right', whiteSpace: 'nowrap', color: stats.otHours > 0 ? 'var(--reports-warning-text)' : 'var(--text-tertiary)', fontWeight: stats.otHours > 0 ? 600 : 400 }}>
                                     {stats.otHours.toLocaleString('vi-VN')}h
                                   </td>
-                                  <td style={{ textAlign: 'center' }}>
+                                  <td style={{ textAlign: 'center' }} data-field="Đơn nghỉ phép">
                                     <span className="badge badge-info" style={{ fontSize: '11px' }}>
                                       {stats.leaveRequests} đơn
                                     </span>
@@ -2815,20 +3054,20 @@ export function ReportsPage({ user }: ReportsPageProps) {
                           {monthlyStatusList.length > 0 && (
                             <tfoot>
                               <tr>
-                                <td colSpan={2} style={{ textAlign: 'left' }}>TỔNG CỘNG / TRUNG BÌNH HỆ THỐNG</td>
-                                <td style={{ textAlign: 'center' }}>
+                                <td colSpan={2} style={{ textAlign: 'left' }} data-entity="">Tổng / Trung bình trong phạm vi đã chọn</td>
+                                <td style={{ textAlign: 'center' }} data-field="Quân số công tác">
                                   {monthlyStatusList.reduce((acc, s) => acc + (s.working_staff ?? s.active_staff ?? 0), 0)} NS
                                 </td>
-                                <td style={{ textAlign: 'center' }}>
-                                  {attendanceSummary?.on_time_rate ? `${attendanceSummary.on_time_rate.toFixed(1)}%` : '0%'}
+                                <td style={{ textAlign: 'center' }} data-field="Đúng giờ">
+                                  {attendanceRate}
                                 </td>
-                                <td style={{ textAlign: 'right' }}>
+                                <td style={{ textAlign: 'right' }} data-field="Giờ làm thực tế">
                                   {(attendanceSummary?.total_working_hours || 0).toLocaleString('vi-VN')}h
                                 </td>
-                                <td style={{ textAlign: 'right' }}>
+                                <td style={{ textAlign: 'right' }} data-field="Giờ tăng ca (OT)">
                                   {(attendanceSummary?.total_ot_hours || 0).toLocaleString('vi-VN')}h
                                 </td>
-                                <td style={{ textAlign: 'center' }}>
+                                <td style={{ textAlign: 'center' }} data-field="Đơn nghỉ phép">
                                   {leaveSummary?.total_requests || 0} đơn
                                 </td>
                               </tr>
@@ -2837,7 +3076,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
                         </table>
                       </div>
                     </div>
-                  </div>
+                  </div>}
                 </div>
               )}
 
@@ -2846,6 +3085,7 @@ export function ReportsPage({ user }: ReportsPageProps) {
               {/* ========================================================================= */}
               {activeTab === 'matrix' && (
                 <PeriodPayrollReport
+                  activeChartTitle={activeChartTitle}
                   year={matrixYear}
                   onYearChange={setMatrixYear}
                   viewMode={matrixViewMode}
@@ -2854,14 +3094,16 @@ export function ReportsPage({ user }: ReportsPageProps) {
                   matrixPayroll={matrixPayroll}
                   matrixByStore={matrixByStore}
                   matrixByEmployee={matrixByEmployee}
-                  onOpenDetail={({ title, subtitle, tag, data }) =>
+                  onOpenDetail={({ title, subtitle, data, chartSource, onOpenAll, hideSalaryPeriod }) =>
                     openSubform({
                       title,
+                      chartSource,
                       subtitle,
-                      tag,
+                      hideSalaryPeriod,
                       columns: PAYROLL_DRILLDOWN_COLUMNS,
                       data,
                       filterFields: PAYROLL_FILTER_FIELDS,
+                      onOpenAll,
                     })
                   }
                 />
@@ -2870,31 +3112,80 @@ export function ReportsPage({ user }: ReportsPageProps) {
           )}
       </div>
 
-      {/* SLIDE-OVER DRAWER CHI TIẾT 1-N (KHÔNG LÀM CO BẢNG CHÍNH HAY CẮT TAB) */}
-      {isSubformOpen && (
-        <div
-          className={`reports-drawer-backdrop ${isClosingSubform ? 'is-closing' : ''}`}
-          onClick={(e) => {
-            if (e.target === e.currentTarget) closeSubform()
-          }}
-        >
-          <div className={`reports-drawer-panel ${isClosingSubform ? 'is-closing' : ''}`}>
+        </div>
+
+        {hasSubform && (
+          <section className="employee-profile reports-profile" id="reports-subform" ref={subformPanel} aria-labelledby="reports-subform-title">
+            {!isSubformOpen && chartDetail ? (
+              <div className="reports-subform-card">
+                <div className="reports-subform-header">
+                  <button type="button" className="btn btn-secondary employee-profile-back" onClick={closeSubform}>
+                    <ArrowLeft size={15} aria-hidden="true" /> Báo cáo
+                  </button>
+                  <div>
+                    <h2 id="reports-subform-title" className="reports-subform-title" ref={subformHeading} tabIndex={-1}>{chartDetail.title}</h2>
+                    <p className="reports-subform-subtitle">{chartDetail.description}</p>
+                  </div>
+                  <div className="reports-subform-header-actions">
+                    {chartDetail.onOpenAll && (
+                      <button type="button" className="reports-chart-link" onClick={chartDetail.onOpenAll} disabled={isLoadingRecordDetail}>
+                        <TableIcon size={14} aria-hidden="true" /> Xem toàn bộ
+                      </button>
+                    )}
+                    {subformCloseButton}
+                  </div>
+                </div>
+                <div className="reports-subform-body" aria-busy={isLoadingRecordDetail}>
+                  {isLoadingRecordDetail && <p className="reports-detail-empty" role="status">Đang tải bản ghi…</p>}
+                  {chartDetail.rows.length === 0 ? <p className="reports-detail-empty">Chưa có dữ liệu trong phạm vi này.</p> : (
+                    <table className="reports-subform-table reports-overview-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">Nhóm / Kỳ</th>
+                          {chartDetail.rows[0].metrics.map(metric => metric.sortValue === undefined
+                            ? <th scope="col" key={metric.label}>{metric.label}</th>
+                            : <PayrollSortHeader key={metric.label} label={metric.label} column={metric.label} sort={trendPayrollSort}
+                                onSort={key => setTrendPayrollSort(sort => nextPayrollSort(sort, key))} />)}
+                          <th scope="col" aria-label="Mở danh sách" />
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {sortPayrollRows(chartDetail.rows, trendPayrollSort, (row, key) =>
+                          row.metrics.find(metric => metric.label === key)?.sortValue ?? 0
+                        ).map((row, index) => (
+                          <tr key={`${row.label}-${index}`}>
+                            <th scope="row">{row.label}</th>
+                            {row.metrics.map(metric => <td key={metric.label}>{metric.value}</td>)}
+                            <td>
+                              {row.onOpen && (
+                                <button type="button" className="reports-overview-action" aria-label={`Xem bản ghi: ${row.label}`}
+                                  title={`Xem bản ghi: ${row.label}`} onClick={row.onOpen} disabled={isLoadingRecordDetail}>
+                                  <span>Xem</span><ChevronRight size={15} aria-hidden="true" />
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              </div>
+            ) : (
             <div className="reports-subform-card">
               {/* Header Subform */}
               <div className="reports-subform-header">
+                <button type="button" className="btn btn-secondary employee-profile-back" onClick={closeSubform}>
+                  <ArrowLeft size={15} aria-hidden="true" /> Báo cáo
+                </button>
                 <div>
-                  <h4 className="reports-subform-title">
-                    {subformConfig.tag === 'Chi nhánh' && subformQuickFilters['store_name']
+                  <h2 id="reports-subform-title" className="reports-subform-title" ref={subformHeading} tabIndex={-1}>
+                    {subformConfig.showBranchHeadcount && subformQuickFilters['store_name']
                       ? `Nhân sự cơ sở: ${subformQuickFilters['store_name']}`
                       : subformConfig.title}
-                    {subformConfig.tag && (
-                      <span className="badge badge-primary" style={{ fontSize: '11px', padding: '2px 8px' }}>
-                        {subformConfig.tag}
-                      </span>
-                    )}
-                  </h4>
+                  </h2>
                   {(() => {
-                    if (subformConfig.tag === 'Chi nhánh') {
+                    if (subformConfig.showBranchHeadcount) {
                       const activeStoreName = subformQuickFilters['store_name']
                       if (activeStoreName) {
                         const sMatch = monthlyStatusList.find(
@@ -2919,214 +3210,159 @@ export function ReportsPage({ user }: ReportsPageProps) {
                     ) : null
                   })()}
                 </div>
-                <button
-                  type="button"
-                  className="reports-subform-close"
-                  onClick={closeSubform}
-                  title="Đóng chi tiết (Esc)"
-                >
-                  {Icons.x}
-                </button>
+                <div className="reports-subform-header-actions">
+                  {chartDetail && (
+                    <button type="button" className="reports-chart-link" onClick={() => setIsSubformOpen(false)} title="Về số liệu biểu đồ">
+                      <ArrowLeft size={14} aria-hidden="true" /> Biểu đồ
+                    </button>
+                  )}
+                  {subformConfig.onOpenAll && (
+                    <button type="button" className="reports-chart-link" onClick={subformConfig.onOpenAll} disabled={isLoadingRecordDetail}>
+                      <TableIcon size={14} aria-hidden="true" /> Xem toàn bộ
+                    </button>
+                  )}
+                  {subformCloseButton}
+                </div>
               </div>
 
               {/* Toolbar Tìm kiếm & Lọc nâng cao */}
-              <div className="reports-subform-toolbar">
-                <div className="reports-subform-search-row">
-                  <div className="reports-subform-input-wrap">
-                    <span className="reports-subform-search-icon">
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                        <circle cx="11" cy="11" r="8" />
-                        <line x1="21" y1="21" x2="16.65" y2="16.65" />
-                      </svg>
-                    </span>
-                    <input
-                      id="reports-subform-search"
-                      name="subformSearch"
-                      type="text"
-                      aria-label="Tìm nhanh trong danh sách chi tiết"
-                      placeholder="Tìm nhanh theo từ khóa..."
-                      value={subformSearch}
-                      onChange={(e) => setSubformSearch(e.target.value)}
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    className={`btn ${subformConditions.length > 0 ? 'btn-primary' : 'btn-secondary'}`}
-                    onClick={() => setShowSubformSearch(true)}
-                    disabled={subformSearchFields.length === 0}
-                    title={subformSearchFields.length === 0 ? 'Không có dữ liệu để tìm kiếm' : 'Tìm kiếm nâng cao'}
-                  >
-                    {Icons.search}
-                    <span>Tìm kiếm nâng cao</span>
-                    {subformConditions.length > 0 && (
-                      <span className="search-count-badge">{subformConditions.length}</span>
-                    )}
-                  </button>
-                </div>
+              {(() => {
+                const quickFields = subformConfig.filterFields
+                  .filter(field => ['store_name', 'position_name', 'education_level', 'payment_status', 'status_label', 'type_name'].includes(field.key))
+                  .map(field => ({ ...field, options: getOptionsForField(field.key) }))
+                  .filter(field => field.options.length > 1 || getActiveFilterValue(field.key))
+                const activeQuickCount = quickFields.filter(field => getActiveFilterValue(field.key)).length
 
-                {/* Thanh lọc nhanh theo Dropdown danh mục thực tế (Cơ sở / Chi nhánh từ DB, Chức vụ, Trạng thái...) */}
-                {(() => {
-                  const hasStoreField = subformConfig.filterFields.some((f) => f.key === 'store_name')
-                  const storeOptions = hasStoreField ? getOptionsForField('store_name') : []
-
-                  const hasPositionField = subformConfig.filterFields.some((f) => f.key === 'position_name')
-                  const positionOptions = hasPositionField ? getOptionsForField('position_name') : []
-
-                  const hasEduField = subformConfig.filterFields.some((f) => f.key === 'education_level')
-                  const eduOptions = hasEduField ? getOptionsForField('education_level') : []
-
-                  const statusField = subformConfig.filterFields.find((f) => f.key === 'payment_status' || f.key === 'status_label')
-                  const statusOptions = statusField ? getOptionsForField(statusField.key) : []
-
-                  const hasLeaveType = subformConfig.filterFields.some((f) => f.key === 'type_name')
-                  const leaveTypeOptions = hasLeaveType ? getOptionsForField('type_name') : []
-
-                  if (!hasStoreField && positionOptions.length <= 1 && eduOptions.length <= 1 && statusOptions.length <= 1 && leaveTypeOptions.length <= 1) {
-                    return null
-                  }
-
-                  return (
-                    <div className="reports-quick-dropdowns-bar">
-                      {hasStoreField && (
-                        <div className="reports-quick-select-wrap">
-                          <span className="reports-quick-select-label">Cơ sở / Chi nhánh:</span>
-                          <select
-                            className={`reports-quick-select ${getActiveFilterValue('store_name') ? 'active' : ''}`}
-                            value={getActiveFilterValue('store_name')}
-                            onChange={(e) => handleQuickDropdownFilter('store_name', e.target.value)}
-                          >
-                            <option value="">
-                              Tất cả chi nhánh ({subformConfig.data.length || storeOptions.reduce((acc, opt) => acc + opt.count, 0)})
-                            </option>
-                            {storeOptions.map((opt) => (
-                              <option key={opt.value} value={opt.value}>
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
+                return (
+                  <div className="reports-subform-toolbar">
+                    <div className="reports-subform-search-row">
+                      <div className="reports-subform-input-wrap">
+                        <span className="reports-subform-search-icon">
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                            <circle cx="11" cy="11" r="8" />
+                            <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                          </svg>
+                        </span>
+                        <input
+                          id="reports-subform-search"
+                          name="subformSearch"
+                          type="text"
+                          aria-label="Tìm nhanh trong danh sách chi tiết"
+                          placeholder="Tìm tên, mã hoặc từ khóa…"
+                          value={subformSearch}
+                          onChange={(e) => setSubformSearch(e.target.value)}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        className={`btn ${subformConditions.length > 0 ? 'btn-primary' : 'btn-secondary'}`}
+                        onClick={() => setShowSubformSearch(true)}
+                        disabled={subformSearchFields.length === 0}
+                        title={subformSearchFields.length === 0 ? 'Không có dữ liệu để tìm kiếm' : 'Tìm kiếm nâng cao'}
+                      >
+                        {Icons.search}
+                        <span>Tìm kiếm nâng cao</span>
+                        {subformConditions.length > 0 && (
+                          <span className="search-count-badge">{subformConditions.length}</span>
+                        )}
+                      </button>
+                      {quickFields.length > 0 && (
+                        <button
+                          type="button"
+                          className={`reports-chart-link ${showQuickFilters || activeQuickCount > 0 ? 'is-active' : ''}`}
+                          aria-expanded={showQuickFilters}
+                          onClick={() => setShowQuickFilters(open => !open)}
+                        >
+                          <span>Lọc nhanh{activeQuickCount > 0 ? ` (${activeQuickCount})` : ''}</span>
+                          <ChevronDown size={14} className={showQuickFilters ? 'reports-chevron-open' : undefined} aria-hidden="true" />
+                        </button>
                       )}
-
-                      {hasPositionField && positionOptions.length > 1 && (
-                        <div className="reports-quick-select-wrap">
-                          <span className="reports-quick-select-label">Chức vụ:</span>
-                          <select
-                            className={`reports-quick-select ${getActiveFilterValue('position_name') ? 'active' : ''}`}
-                            value={getActiveFilterValue('position_name')}
-                            onChange={(e) => handleQuickDropdownFilter('position_name', e.target.value)}
-                          >
-                            <option value="">Tất cả chức vụ ({positionOptions.length})</option>
-                            {positionOptions.map((opt) => (
-                              <option key={opt.value} value={opt.value}>
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      )}
-
-                      {hasEduField && eduOptions.length > 1 && (
-                        <div className="reports-quick-select-wrap">
-                          <span className="reports-quick-select-label">Học vấn:</span>
-                          <select
-                            className={`reports-quick-select ${getActiveFilterValue('education_level') ? 'active' : ''}`}
-                            value={getActiveFilterValue('education_level')}
-                            onChange={(e) => handleQuickDropdownFilter('education_level', e.target.value)}
-                          >
-                            <option value="">Tất cả học vấn ({eduOptions.length})</option>
-                            {eduOptions.map((opt) => (
-                              <option key={opt.value} value={opt.value}>
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      )}
-
-                      {statusField && statusOptions.length > 1 && (
-                        <div className="reports-quick-select-wrap">
-                          <span className="reports-quick-select-label">{statusField.label}:</span>
-                          <select
-                            className={`reports-quick-select ${getActiveFilterValue(statusField.key) ? 'active' : ''}`}
-                            value={getActiveFilterValue(statusField.key)}
-                            onChange={(e) => handleQuickDropdownFilter(statusField.key, e.target.value)}
-                          >
-                            <option value="">Tất cả {statusField.label.toLowerCase()} ({statusOptions.length})</option>
-                            {statusOptions.map((opt) => (
-                              <option key={opt.value} value={opt.value}>
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      )}
-
-                      {hasLeaveType && leaveTypeOptions.length > 1 && (
-                        <div className="reports-quick-select-wrap">
-                          <span className="reports-quick-select-label">Loại nghỉ:</span>
-                          <select
-                            className={`reports-quick-select ${getActiveFilterValue('type_name') ? 'active' : ''}`}
-                            value={getActiveFilterValue('type_name')}
-                            onChange={(e) => handleQuickDropdownFilter('type_name', e.target.value)}
-                          >
-                            <option value="">Tất cả loại nghỉ ({leaveTypeOptions.length})</option>
-                            {leaveTypeOptions.map((opt) => (
-                              <option key={opt.value} value={opt.value}>
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
+                      {recordColumnGroups.length > 1 && (
+                        <select
+                          className="form-select reports-subform-col-select"
+                          aria-label="Cột chi tiết"
+                          title="Chọn nhóm cột hiển thị"
+                          value={recordColumnGroup}
+                          onChange={event => {
+                            setRecordColumnGroup(event.target.value)
+                            subformBody.current?.scrollTo({ left: 0 })
+                          }}
+                        >
+                          {recordColumnGroups.map((column, index) => {
+                            const start = 1 + index * recordGroupSize
+                            return <option key={column.key} value={String(index)}>{recordColumns.slice(start, start + recordGroupSize).map(item => item.title).join(' · ')}</option>
+                          })}
+                          <option value="all">Tất cả cột</option>
+                        </select>
                       )}
                     </div>
-                  )
-                })()}
 
-                <AdvancedSearchFilterBar
-                  conditions={subformConditions}
-                  matchMode={subformMatchMode}
-                  fields={subformSearchFields}
-                  onEdit={() => setShowSubformSearch(true)}
-                  onClear={() => setSubformConditions([])}
-                  style={{ margin: '8px 0 0' }}
-                />
+                    {showQuickFilters && quickFields.length > 0 && (
+                      <div className="reports-quick-filter-grid">
+                        {quickFields.map(field => (
+                          <label className="reports-quick-select-wrap" key={field.key}>
+                            <span className="reports-quick-select-label">{field.label}</span>
+                            <select className="reports-quick-select" value={getActiveFilterValue(field.key)}
+                              onChange={event => handleQuickDropdownFilter(field.key, event.target.value)}>
+                              <option value="">Tất cả</option>
+                              {field.options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                            </select>
+                          </label>
+                        ))}
+                      </div>
+                    )}
 
-                <EmployeeAdvancedSearchModal
-                  isOpen={showSubformSearch && subformSearchFields.length > 0}
-                  onClose={() => setShowSubformSearch(false)}
-                  onApply={(conditions, matchMode) => {
-                    setSubformMatchMode(matchMode)
-                    setSubformConditions(conditions)
-                  }}
-                  onClear={() => setSubformConditions([])}
-                  initialConditions={subformConditions}
-                  initialMatchMode={subformMatchMode}
-                  fields={subformSearchFields}
-                  title={`Tìm kiếm nâng cao: ${subformConfig.title}`}
-                  entityLabel="bản ghi"
-                />
-              </div>
+                    <AdvancedSearchFilterBar
+                      conditions={subformConditions}
+                      matchMode={subformMatchMode}
+                      fields={subformSearchFields}
+                      onEdit={() => setShowSubformSearch(true)}
+                      onClear={() => setSubformConditions([])}
+                      style={{ margin: '4px 0 0' }}
+                    />
 
-              {/* Bảng dữ liệu con (Subform Table) */}
-              <div className="reports-subform-table-wrap">
-                {filteredSubformData.length === 0 ? (
-                  <div style={{ textAlign: 'center', padding: '36px 16px', color: 'var(--text-tertiary)' }}>
-                    Không tìm thấy bản ghi nào phù hợp với điều kiện tìm kiếm.
+                    <EmployeeAdvancedSearchModal
+                      isOpen={showSubformSearch && subformSearchFields.length > 0}
+                      onClose={() => setShowSubformSearch(false)}
+                      onApply={(conditions, matchMode) => {
+                        setSubformMatchMode(matchMode)
+                        setSubformConditions(conditions)
+                      }}
+                      onClear={() => setSubformConditions([])}
+                      initialConditions={subformConditions}
+                      initialMatchMode={subformMatchMode}
+                      fields={subformSearchFields}
+                      title={`Tìm kiếm nâng cao: ${subformConfig.title}`}
+                      entityLabel="bản ghi"
+                    />
                   </div>
+                )
+              })()}
+              <div className="reports-subform-body" ref={subformBody}>
+                {filteredSubformData.length === 0 ? (
+                  <p className="reports-detail-empty" role="status">
+                    {subformConfig.data.length === 0 ? 'Chưa có bản ghi trong phạm vi này.' : 'Không tìm thấy bản ghi phù hợp. Thử thay đổi bộ lọc hoặc từ khóa.'}
+                  </p>
                 ) : (
-                  <table className="reports-subform-table">
+                  <table className={`reports-subform-table${subformConfig.filterFields === PAYROLL_FILTER_FIELDS ? ' reports-payroll-table' : ''}`}>
                     <thead>
                       <tr>
-                        <th style={{ width: '40px', textAlign: 'center' }}>STT</th>
-                        {subformConfig.columns.map((col) => (
-                          <th key={col.key} style={{ textAlign: col.align || 'left', width: col.width }}>
-                            {col.title}
-                          </th>
-                        ))}
+                        <th scope="col" className="reports-record-index">STT</th>
+                        {visibleRecordColumns.map((column, index) => {
+                          if (column.key === 'gross_income' || column.key === 'net_salary') {
+                            return <PayrollSortHeader key={column.key} label={column.title} column={column.key} sort={recordPayrollSort}
+                              onSort={key => {
+                                setRecordPayrollSort(sort => nextPayrollSort(sort, key))
+                                subformBody.current?.scrollTo({ top: 0 })
+                              }} />
+                          }
+                          return <th key={column.key} scope="col" className={index === 0 ? 'reports-identity-column' : undefined}
+                            style={{ textAlign: column.align }}>{column.title}</th>
+                        })}
                       </tr>
                     </thead>
                     <tbody>
-                      {filteredSubformData.map((row, idx) => {
+                      {filteredSubformData.slice(recordOffset, recordOffset + REPORT_RECORDS_PER_PAGE).map((row, idx) => {
                         const ff = subformConfig.filterFields
                         let targetUrl: string | null = null
                         let linkTitle: string | undefined
@@ -3186,34 +3422,19 @@ export function ReportsPage({ user }: ReportsPageProps) {
                           linkTitle = `Nhấp để mở Hồ sơ nhân sự của ${row.full_name || row.employee_code}`
                         }
 
-                        const isLinkable = Boolean(targetUrl)
-
                         return (
-                          <tr
-                            key={`${row.payroll_id ?? row.attendance_id ?? row.request_id ?? row.leave_id ?? row.employee_id ?? 'row'}-${idx}`}
-                            className={isLinkable ? 'reports-subform-row-linkable' : undefined}
-                            onClick={isLinkable ? () => navigate(targetUrl!) : undefined}
-                            title={linkTitle}
-                          >
-                            <td style={{ textAlign: 'center', color: 'var(--text-tertiary)' }}>{idx + 1}</td>
-                            {subformConfig.columns.map((col, colIdx) => (
-                              <td key={col.key} style={{ textAlign: col.align || 'left' }}>
-                                {colIdx === 0 && isLinkable ? (
-                                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                    <div style={{ flex: 1, minWidth: 0 }}>
-                                      {col.render ? col.render(row) : (row[col.key] ?? '—')}
-                                    </div>
-                                    <ExternalLink
-                                      size={13}
-                                      className="reports-subform-link-icon"
-                                      aria-hidden="true"
-                                    />
-                                  </div>
-                                ) : col.render ? (
-                                  col.render(row)
-                                ) : (
-                                  (row[col.key] ?? '—')
-                                )}
+                          <tr key={`${row.payroll_id ?? row.attendance_id ?? row.request_id ?? row.leave_id ?? row.employee_id ?? 'row'}-${recordOffset + idx}`}>
+                            <td className="reports-record-index">{recordOffset + idx + 1}</td>
+                            {visibleRecordColumns.map((column, index) => (
+                              <td
+                                key={column.key}
+                                className={index === 0 ? 'reports-identity-column' : undefined}
+                                data-field={column.title}
+                                data-entity={index === 0 ? 'true' : undefined}
+                                style={{ textAlign: column.align }}
+                              >
+                                {column.render ? column.render(row) : (row[column.key] ?? '—')}
+                                {index === 0 && targetUrl && <Link className="reports-table-source" to={targetUrl} title={linkTitle}>Mở chi tiết <ExternalLink size={12} aria-hidden="true" /></Link>}
                               </td>
                             ))}
                           </tr>
@@ -3224,49 +3445,49 @@ export function ReportsPage({ user }: ReportsPageProps) {
                 )}
               </div>
 
-              {/* Footer Subform */}
               <div className="reports-subform-footer">
-                <span>
-                  Hiển thị <strong>{filteredSubformData.length}</strong> / {subformConfig.data?.length || 0} bản ghi
-                  {filteredSubformData.length > 0 && (() => {
-                    const ff = subformConfig.filterFields
-                    const hint =
-                      ff === PAYROLL_FILTER_FIELDS && canOpenPayroll
-                        ? 'Nhấp vào dòng để mở bảng lương chi tiết'
-                        : ff === ATTENDANCE_FILTER_FIELDS && canOpenAttendance
-                          ? 'Nhấp vào dòng để mở chi tiết chấm công'
-                          : ff === LEAVE_FILTER_FIELDS && canOpenLeave
-                            ? 'Nhấp vào dòng để mở đơn nghỉ phép'
-                            : canOpenEmployees
-                              ? 'Nhấp vào dòng để mở hồ sơ nhân sự'
-                              : null
-                    return hint ? (
-                      <span style={{ marginLeft: '8px', color: 'var(--text-tertiary)' }}>
-                        · {hint}
-                      </span>
-                    ) : null
-                  })()}
-                </span>
+                <span aria-live="polite"><strong>{filteredSubformData.length}</strong> / {subformConfig.data.length} bản ghi</span>
+                {recordPageCount > 1 && (
+                  <nav className="reports-record-pagination" aria-label="Trang bản ghi">
+                    <button type="button" className="reports-chart-link" aria-label="Trang trước" disabled={currentRecordPage === 0}
+                      onClick={() => updateRecordPage(currentRecordPage - 1)}><ChevronLeft size={16} /></button>
+                    <form className="reports-page-jump" onSubmit={event => {
+                      event.preventDefault()
+                      if (recordPageInput.current) goToRecordPage(recordPageInput.current)
+                    }}>
+                      <input ref={recordPageInput} type="text" inputMode="numeric" defaultValue={currentRecordPage + 1}
+                        aria-label="Đi đến trang" title="Nhập số trang rồi nhấn Enter"
+                        onBlur={event => { event.currentTarget.value = String(currentRecordPage + 1) }} />
+                      <span>/ {recordPageCount}</span>
+                    </form>
+                    <button type="button" className="reports-chart-link" aria-label="Trang tiếp" disabled={currentRecordPage + 1 >= recordPageCount}
+                      onClick={() => updateRecordPage(currentRecordPage + 1)}><ChevronRight size={16} /></button>
+                  </nav>
+                )}
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
-                  style={{ fontSize: '11.5px', padding: '4px 10px' }}
                   onClick={handleExportSubformData}
-                  title="Tải xuống toàn bộ dữ liệu chi tiết trong bảng dưới định dạng CSV/Excel"
+                  title="Tải tất cả bản ghi khớp bộ lọc dưới định dạng CSV"
                 >
-                  Xuất dữ liệu Excel (CSV)
+                  Xuất CSV
                 </button>
               </div>
             </div>
-          </div>
-        </div>
-      )}
+            )}
+          </section>
+        )}
+      </div>
 
       {/* Modal In & Xuất PDF A4 */}
       <ReportsPrintModal
         isOpen={isPrintModalOpen && !printLoading}
-        onClose={() => setIsPrintModalOpen(false)}
+        onClose={() => {
+          setIsPrintModalOpen(false)
+          requestAnimationFrame(() => printTrigger.current?.focus())
+        }}
         period={period}
+        storeLabel={monthlyStoreLabel}
         stats={dashboardStats}
         demographics={demographics}
         payrollFund={payrollFund}

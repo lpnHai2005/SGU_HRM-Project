@@ -1089,19 +1089,20 @@ export const reportApi = {
     return api.getShared('/reports/monthly-status', Object.keys(params).length ? params : undefined);
   },
 
-  getDemographics: async (storeId?: number, includeResigned: boolean = false): Promise<any> => {
+  getDemographics: async (storeId?: number, includeResigned: boolean = false, period?: string): Promise<any> => {
     const params: Record<string, any> = {};
     if (storeId !== undefined) params.store_id = storeId;
     if (includeResigned) params.include_resigned = true;
+    if (period) params.period = period;
     return api.getShared('/reports/demographics', Object.keys(params).length ? params : undefined);
   },
 
-  getHeadcountTrend: async (months: number = 6): Promise<any> => {
-    return api.getShared('/reports/headcount-trend', { months });
+  getHeadcountTrend: async (months: number = 6, period?: string, storeId?: number): Promise<any> => {
+    return api.getShared('/reports/headcount-trend', { months, period, store_id: storeId });
   },
 
-  getPayrollTrend: async (limit: number = 6): Promise<any> => {
-    return api.getShared('/reports/payroll-trend', { limit });
+  getPayrollTrend: async (limit: number = 6, period?: string, storeId?: number): Promise<any> => {
+    return api.getShared('/reports/payroll-trend', { limit, period, store_id: storeId });
   },
 
   getAttendanceSummary: async (period?: string, storeId?: number): Promise<any> => {

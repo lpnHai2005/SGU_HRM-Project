@@ -44,6 +44,7 @@ interface MenuPosition {
 export function ResignationManagementPage({ user }: ResignationManagementPageProps) {
   const navigate = useNavigate()
   const location = useLocation()
+  const resignationId = Number(new URLSearchParams(location.search).get('resignation_id'))
   const intakeEmployee: ResignationCreateDialogProps['fixedEmployee'] = location.state?.intakeEmployee
 
   // State
@@ -197,6 +198,19 @@ export function ResignationManagementPage({ user }: ResignationManagementPagePro
     fetchResignations()
     fetchStats()
   }, [fetchResignations, fetchStats])
+
+  useEffect(() => {
+    if (!Number.isSafeInteger(resignationId) || resignationId <= 0) return
+    let active = true
+    resignationApi.get(resignationId).then(resignation => {
+      if (!active) return
+      setSelectedResignation(resignation)
+      setShowDetailModal(true)
+    }).catch(() => {
+      if (active) toast.error('Không tải được chi tiết đơn thôi việc.')
+    })
+    return () => { active = false }
+  }, [resignationId])
 
   // Toggle 3-dots action menu
   const handleToggleMenu = (e: React.MouseEvent, resignationId: number, rowIndex: number, totalRows: number) => {

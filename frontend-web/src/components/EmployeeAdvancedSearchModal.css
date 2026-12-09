@@ -4,6 +4,11 @@
    Font synchronization: Be Vietnam Pro + JetBrains Mono
    ========================================================================== */
 
+.modal-overlay.employee-advanced-search-overlay {
+  /* Reports opens this dialog over its detail drawer (1050). */
+  z-index: 1100;
+}
+
 .advanced-search-modal-wrap {
   max-width: 840px;
   width: 100%;
@@ -522,6 +527,12 @@
   .condition-card-row {
     flex-direction: column;
     align-items: stretch;
+  }
+  .condition-field-select,
+  .condition-op-select,
+  .condition-value-cell {
+    flex: none;
+    min-width: 0;
   }
   .condition-index-badge {
     margin-top: 0;

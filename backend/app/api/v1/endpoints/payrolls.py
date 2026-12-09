@@ -657,7 +657,9 @@ async def list_payrolls(
     roles = current_user.get("roles", [])
 
     if "HR_MANAGER" in roles or "DIRECTOR" in roles:
-        if store_id:
+        if store_id == 0:
+            query += " AND e.store_id IS NULL"
+        elif store_id is not None:
             query += " AND e.store_id = :store_id"
             params["store_id"] = store_id
         if employee_id:

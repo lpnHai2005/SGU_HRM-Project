@@ -296,7 +296,7 @@ export const EmployeeAdvancedSearchModal: React.FC<EmployeeAdvancedSearchModalPr
   // Portal để modal không bị kẹt trong panel có hiệu ứng trượt của trang gọi
   return createPortal(
     <div
-      className="modal-overlay"
+      className="modal-overlay employee-advanced-search-overlay"
       onClick={e => e.target === e.currentTarget && onClose()}
       role="dialog"
       aria-modal="true"

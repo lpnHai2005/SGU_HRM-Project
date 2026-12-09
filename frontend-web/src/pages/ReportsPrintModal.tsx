@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { formatFullCurrency } from '../components/charts/chartTheme';
 import { useCompanyProfile } from '../hooks/useCompanyProfile';
@@ -8,6 +8,7 @@ export interface ReportsPrintModalProps {
   isOpen: boolean;
   onClose: () => void;
   period: string;
+  storeLabel: string;
   stats: any;
   demographics: any;
   payrollFund: any;
@@ -22,6 +23,7 @@ export const ReportsPrintModal: React.FC<ReportsPrintModalProps> = ({
   isOpen,
   onClose,
   period,
+  storeLabel,
   stats,
   demographics,
   payrollFund,
@@ -32,6 +34,14 @@ export const ReportsPrintModal: React.FC<ReportsPrintModalProps> = ({
   leaveSummary,
 }) => {
   const company = useCompanyProfile();
+  const dialogRef = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!isOpen || !dialog) return;
+    dialog.showModal();
+    return () => dialog.close();
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -54,7 +64,9 @@ export const ReportsPrintModal: React.FC<ReportsPrintModalProps> = ({
   const resignedStaff = storeList.reduce((acc, s) => acc + (s.resigned_staff || 0), 0);
   const netSalaryTotal = payrollFund?.total_net_salary || 0;
   const grossSalaryTotal = payrollFund?.total_gross_income || 0;
-  const onTimeRate = attendance?.on_time_rate ? `${attendance.on_time_rate.toFixed(1)}%` : '100%';
+  const onTimeRate = attendance?.total_records && typeof attendance.on_time_rate === 'number'
+    ? `${attendance.on_time_rate.toFixed(1)}%`
+    : '—';
   const grandSalesRevenue = sales?.summary?.grand_total_revenue || 0;
 
   const handlePrint = () => {
@@ -62,8 +74,10 @@ export const ReportsPrintModal: React.FC<ReportsPrintModalProps> = ({
   };
 
   return createPortal(
-    <div className="report-a4-preview-backdrop print-active-overlay" onClick={onClose}>
-      <div className="report-preview-actions no-print" onClick={(e) => e.stopPropagation()}>
+    <dialog ref={dialogRef} className="report-a4-preview-backdrop print-active-overlay" aria-labelledby="report-a4-title"
+      onClick={event => { if (event.target === event.currentTarget) onClose(); }}
+      onCancel={event => { event.preventDefault(); onClose(); }}>
+      <div className="report-preview-actions no-print">
         <button
           className="btn btn-primary"
           style={{
@@ -89,6 +103,7 @@ export const ReportsPrintModal: React.FC<ReportsPrintModalProps> = ({
         </button>
         <button
           className="btn btn-secondary"
+          autoFocus
           style={{
             backgroundColor: '#ffffff',
             color: '#334155',
@@ -104,7 +119,7 @@ export const ReportsPrintModal: React.FC<ReportsPrintModalProps> = ({
         </button>
       </div>
 
-      <div className="report-a4-paper print-modal" onClick={(e) => e.stopPropagation()}>
+      <div className="report-a4-paper print-modal">
         {/* Header Pháp nhân */}
         <div className="report-a4-header">
           <div>
@@ -125,8 +140,8 @@ export const ReportsPrintModal: React.FC<ReportsPrintModalProps> = ({
 
         {/* Tiêu đề chính */}
         <div className="report-a4-title-block">
-          <div className="report-a4-main-title">BÁO CÁO TỔNG HỢP NHÂN SỰ & QUỸ LƯƠNG DOANH NGHIỆP</div>
-          <div className="report-a4-subtitle">Kỳ đánh giá & quyết toán: Tháng {period} (Bảo mật nội bộ)</div>
+          <div id="report-a4-title" className="report-a4-main-title">BÁO CÁO TỔNG HỢP NHÂN SỰ & QUỸ LƯƠNG DOANH NGHIỆP</div>
+          <div className="report-a4-subtitle">Tháng {period} · {storeLabel} · Bảo mật nội bộ</div>
         </div>
 
         {/* 4 Thẻ KPI */}
@@ -141,17 +156,17 @@ export const ReportsPrintModal: React.FC<ReportsPrintModalProps> = ({
           </div>
           <div className="report-a4-kpi-box">
             <div className="report-a4-kpi-label">Tỷ lệ đúng giờ</div>
-            <div className="report-a4-kpi-value">{onTimeRate}</div>
+            <div className="report-a4-kpi-value">{attendance ? onTimeRate : 'Không tải được'}</div>
           </div>
           <div className="report-a4-kpi-box">
             <div className="report-a4-kpi-label">Tổng giờ làm việc</div>
-            <div className="report-a4-kpi-value">{attendance?.total_working_hours ? `${attendance.total_working_hours} giờ` : 'Chưa ghi nhận'}</div>
+            <div className="report-a4-kpi-value">{attendance ? `${attendance.total_working_hours ?? 0} giờ` : '—'}</div>
           </div>
         </div>
 
         {/* Bảng 1: Phân bổ tình hình nhân sự theo chi nhánh */}
         <div className="report-a4-section-title">I. THỐNG KÊ TÌNH HÌNH NHÂN SỰ THEO THÁNG (ĐANG LÀM, NGHỈ PHÉP, NGHỈ VIỆC)</div>
-        <table className="report-a4-table">
+        <table className="report-a4-table report-a4-staff-table">
           <thead>
             <tr>
               <th style={{ width: '36px' }}>STT</th>
@@ -184,7 +199,7 @@ export const ReportsPrintModal: React.FC<ReportsPrintModalProps> = ({
               </tr>
             )}
             <tr className="total-row">
-              <td colSpan={2} className="text-center">TỔNG CỘNG HỆ THỐNG</td>
+              <td colSpan={2} className="text-center">TỔNG CỘNG</td>
               <td className="text-center">{totalStaff}</td>
               <td className="text-center">{activeStaff}</td>
               <td className="text-center">{probationStaff}</td>
@@ -199,7 +214,7 @@ export const ReportsPrintModal: React.FC<ReportsPrintModalProps> = ({
 
         {/* Bảng 1B: Cơ cấu thông tin nhân sự: Trình độ, Mức lương, Thâm niên */}
         <div className="report-a4-section-title">II. THỐNG KÊ THÔNG TIN NHÂN SỰ: TRÌNH ĐỘ, MỨC LƯƠNG & THÂM NIÊN</div>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px', marginBottom: '14px' }}>
+        <div className="report-a4-demographics-grid">
           <table className="report-a4-table" style={{ margin: 0 }}>
             <thead>
               <tr>
@@ -311,7 +326,7 @@ export const ReportsPrintModal: React.FC<ReportsPrintModalProps> = ({
 
         {/* Bảng 3: Kỷ luật Chấm công & Tình hình Nghỉ phép */}
         <div className="report-a4-section-title">IV. KỶ LUẬT LAO ĐỘNG, CHẤM CÔNG & NGHỈ PHÉP</div>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '14px' }}>
+        <div className="report-a4-attendance-grid">
           {/* Bảng trái: Chuyên cần */}
           <table className="report-a4-table" style={{ margin: 0 }}>
             <thead>
@@ -319,7 +334,7 @@ export const ReportsPrintModal: React.FC<ReportsPrintModalProps> = ({
                 <th colSpan={2} style={{ backgroundColor: '#e2e8f0', color: '#1e3a8a' }}>CHUYÊN CẦN & GIỜ LÀM VIỆC</th>
               </tr>
             </thead>
-            <tbody>
+            {attendance ? <tbody>
               <tr>
                 <td>Tổng số ca làm việc ghi nhận</td>
                 <td className="text-right" style={{ fontWeight: 600 }}>{attendance?.total_records || 0} ca</td>
@@ -342,7 +357,7 @@ export const ReportsPrintModal: React.FC<ReportsPrintModalProps> = ({
                   {attendance?.total_working_hours || 0}h / <span style={{ color: '#d97706' }}>{attendance?.total_ot_hours || 0}h OT</span>
                 </td>
               </tr>
-            </tbody>
+            </tbody> : <tbody><tr><td colSpan={2}>Không tải được dữ liệu chấm công.</td></tr></tbody>}
           </table>
 
           {/* Bảng phải: Nghỉ phép */}
@@ -407,7 +422,7 @@ export const ReportsPrintModal: React.FC<ReportsPrintModalProps> = ({
           </div>
         </div>
       </div>
-    </div>,
+    </dialog>,
     document.body
   );
 };

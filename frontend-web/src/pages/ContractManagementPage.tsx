@@ -56,6 +56,7 @@ export function ContractManagementPage({ user }: ContractManagementPageProps) {
   const [expiringDaysFilter, setExpiringDaysFilter] = useState<string>('')
   const [expiredFilter, setExpiredFilter] = useState(false)
   const employeeIdParam = searchParams.get('employee_id')
+  const contractId = Number(searchParams.get('contract_id'))
   const [employeeFilter, setEmployeeFilter] = useState<string>(employeeIdParam || '')
 
   // Modal states
@@ -110,6 +111,19 @@ export function ContractManagementPage({ user }: ContractManagementPageProps) {
   const branchOnly = userRoles.includes('STORE_MANAGER') && !canManage
   const departmentOptions = (branchOnly ? stats?.filter_options?.departments : lookups?.departments) ?? []
   const positionOptions = (branchOnly ? stats?.filter_options?.positions : lookups?.positions) ?? []
+
+  useEffect(() => {
+    if (!Number.isSafeInteger(contractId) || contractId <= 0) return
+    let active = true
+    contractApi.get(contractId).then(contract => {
+      if (!active) return
+      setSelectedContract(contract)
+      setShowDetailModal(true)
+    }).catch(() => {
+      if (active) toast.error('Không tải được chi tiết hợp đồng.')
+    })
+    return () => { active = false }
+  }, [contractId])
 
   // Load lookups and employees
   useEffect(() => {
@@ -1064,6 +1078,12 @@ export function ContractManagementPage({ user }: ContractManagementPageProps) {
                     ĐÃ CHẤM DỨT HỢP ĐỒNG NGÀY {formatDate(selectedContract.termination_date)}
                   </div>
                   <div>Lý do: {selectedContract.termination_reason || 'Không có lý do cụ thể'}</div>
+                  {canView && selectedContract.termination_document_url && (
+                    <a href={selectedContract.termination_document_url} target="_blank" rel="noopener noreferrer"
+                      className="btn btn-secondary btn-sm" style={{ marginTop: '8px' }}>
+                      Xem chứng từ chấm dứt
+                    </a>
+                  )}
                 </div>
               )}
 

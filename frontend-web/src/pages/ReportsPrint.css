@@ -7,14 +7,27 @@
 .report-a4-preview-backdrop {
   position: fixed;
   inset: 0;
-  background-color: rgba(15, 23, 42, 0.7);
-  backdrop-filter: blur(4px);
-  z-index: 9999;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  background: transparent;
   padding: 24px;
   overflow-y: auto;
+}
+
+.report-a4-preview-backdrop[open] {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.report-a4-preview-backdrop::backdrop {
+  background-color: rgba(15, 23, 42, 0.7);
+  backdrop-filter: blur(4px);
 }
 
 .report-a4-paper {
@@ -31,6 +44,7 @@
   line-height: 1.45;
   box-sizing: border-box;
   position: relative;
+  flex: none;
 }
 
 /* Header Quốc hiệu / Pháp nhân */
@@ -167,6 +181,16 @@
   font-weight: 700;
 }
 
+.report-a4-demographics-grid,
+.report-a4-attendance-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.report-a4-demographics-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
 /* Khung 3 chữ ký cuối trang */
 .report-a4-signatures {
   display: grid;
@@ -206,12 +230,31 @@
 
 /* Thanh điều khiển khi xem trước trong modal */
 .report-preview-actions {
-  position: absolute;
-  top: 16px;
-  right: 16px;
+  position: sticky;
+  top: 0;
   display: flex;
+  justify-content: flex-end;
+  width: 100%;
+  max-width: 820px;
+  flex-wrap: wrap;
   gap: 8px;
   z-index: 10;
+}
+
+@media screen and (max-width: 640px) {
+  .report-a4-preview-backdrop { padding: 12px; }
+  .report-a4-paper { padding: 16px 12px; overflow-wrap: anywhere; }
+  .report-a4-header { flex-wrap: wrap; gap: 8px; }
+  .report-a4-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .report-a4-demographics-grid,
+  .report-a4-attendance-grid { grid-template-columns: minmax(0, 1fr); }
+  .report-a4-table { table-layout: fixed; }
+  .report-a4-table th { width: auto !important; }
+  .report-a4-staff-table th:first-child { width: 8% !important; }
+  .report-a4-staff-table th:nth-child(2),
+  .report-a4-staff-table th:last-child { width: 22% !important; }
+  .report-a4-table th,
+  .report-a4-table td { padding: 4px; }
 }
 
 /* ===============================================================================
@@ -255,6 +298,8 @@
     visibility: visible !important;
   }
 
+  .report-a4-preview-backdrop::backdrop { display: none; }
+
   .report-a4-paper {
     box-shadow: none !important;
     padding: 0 !important;
@@ -270,6 +315,12 @@
   .report-a4-paper * {
     visibility: visible !important;
   }
+
+  .report-a4-table th,
+  .report-a4-table td { padding-block: 4px; }
+  .report-a4-section-title { margin-top: 12px; }
+  .report-a4-signatures { margin-top: 12px; }
+  .report-a4-sign-space { height: 36px; }
 
   * {
     -webkit-print-color-adjust: exact !important;

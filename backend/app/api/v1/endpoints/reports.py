@@ -17,6 +17,20 @@ from app.core.excel_exporter import create_styled_excel, create_multisheet_excel
 router = APIRouter()
 
 
+def _headcount_at(period_end: str) -> str:
+    return f"""e.join_date <= {period_end}
+        AND (e.resignation_date > {period_end} OR (
+            e.resignation_date IS NULL AND e.employment_status IN ('ACTIVE', 'PROBATION', 'ON_LEAVE')
+        ))"""
+
+
+def _report_month_start(period: str) -> date:
+    try:
+        return date.fromisoformat(f"{period}-01")
+    except ValueError as exc:
+        raise HTTPException(422, "Kỳ báo cáo phải có định dạng YYYY-MM.") from exc
+
+
 async def _dashboard_kpis(db: AsyncSession, current_user: dict, today: date, *, branch_only: bool = False) -> dict:
     """Four workforce cards are independent of payroll and sales availability."""
     roles = set(current_user.get("roles", []))
@@ -317,6 +331,7 @@ async def get_monthly_status_report(
         SELECT 
             e.employee_id, e.employee_code, e.full_name, e.gender,
             e.join_date, e.resignation_date, e.employment_status,
+            ({_headcount_at(':p_end')}) IS TRUE AS is_in_end_headcount,
             COALESCE(e.store_id, 0) as store_id,
             COALESCE(s.store_name, 'Văn phòng chính') as store_name,
             COALESCE(d.department_name, 'Khối Vận Hành') as department_name,
@@ -325,6 +340,8 @@ async def get_monthly_status_report(
             c.basic_salary,
             c.contract_status,
             c.termination_reason,
+            terminated.contract_id AS terminated_contract_id,
+            approved_resignation.resignation_id AS approved_resignation_id,
             CASE 
                 WHEN c.basic_salary IS NULL THEN 'Chưa có hợp đồng'
                 WHEN c.basic_salary < 7000000 THEN 'Dưới 7 triệu'
@@ -362,6 +379,29 @@ async def get_monthly_status_report(
                      c_sub.start_date DESC
             LIMIT 1
         ) c ON TRUE
+        LEFT JOIN LATERAL (
+            SELECT contract_id
+            FROM contracts
+            WHERE employee_id = e.employee_id
+              AND status = 'TERMINATED'
+              AND termination_date <= :p_end
+              AND (e.resignation_date IS NULL OR termination_date = e.resignation_date)
+            ORDER BY termination_date DESC, contract_id DESC
+            LIMIT 1
+        ) terminated ON TRUE
+        LEFT JOIN LATERAL (
+            SELECT rr.resignation_id
+            FROM resignation_requests rr
+            WHERE rr.employee_id = e.employee_id
+              AND rr.status = 'APPROVED'
+              AND (
+                  rr.contract_id = terminated.contract_id
+                  OR (terminated.contract_id IS NULL
+                      AND COALESCE(rr.approved_last_working_date, rr.requested_last_working_date) = e.resignation_date)
+              )
+            ORDER BY rr.submitted_date DESC, rr.resignation_id DESC
+            LIMIT 1
+        ) approved_resignation ON TRUE
         WHERE e.join_date <= :p_end
           {emp_store_filter}
         ORDER BY 
@@ -424,6 +464,9 @@ async def get_monthly_status_report(
             item['status_label'] = 'Đang làm việc'
             pending_note = pending_resign_map.get(eid)
             item['status_note'] = pending_note if pending_note else (f"Chính thức (từ {join_d})" if join_d else 'Nhân viên chính thức')
+
+        if cat in ('RESIGNED_IN_PERIOD', 'RESIGNED') and item.get('employment_status') == 'TERMINATED':
+            item['status_label'] = 'Hợp đồng đã chấm dứt'
 
         item['leave_info'] = leave_map.get(eid)
         item['leave_days_in_period'] = leave_days_map.get(eid, 0.0)
@@ -532,7 +575,8 @@ async def get_demographics_report(
     store_id: Optional[int] = Query(None, description="Lọc theo cửa hàng"),
     include_resigned: bool = Query(False, description="Bao gồm cả nhân sự đã thôi việc"),
     current_user: dict = Depends(require_strict_roles(["DIRECTOR", "HR_MANAGER"])),
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    period: Optional[str] = Query(None, description="Kỳ thống kê (YYYY-MM)")
 ):
     """
     Truy vấn thông tin cơ cấu nhân sự đa chiều phục vụ biểu đồ và bảng đối soát:
@@ -545,6 +589,21 @@ async def get_demographics_report(
     is_include_resigned = include_resigned if isinstance(include_resigned, bool) else False
     where_conditions = []
     params = {}
+    seniority_end = "COALESCE(e.resignation_date, CURRENT_DATE)"
+    contract_period_filter = ""
+    contract_order = "CASE WHEN c_sub.status = 'ACTIVE' THEN 0 WHEN c_sub.status = 'TERMINATED' THEN 1 ELSE 2 END, c_sub.start_date DESC"
+    if isinstance(period, str):
+        month = _report_month_start(period)
+        params["as_of"] = month.replace(day=calendar.monthrange(month.year, month.month)[1])
+        seniority_end = "LEAST(COALESCE(e.resignation_date, :as_of), :as_of)"
+        contract_period_filter = """
+            AND c_sub.start_date <= :as_of
+            AND (c_sub.end_date IS NULL OR c_sub.end_date >= :as_of)
+            AND (c_sub.termination_date IS NULL OR c_sub.termination_date > :as_of)
+            AND c_sub.status IN ('ACTIVE', 'EXPIRED', 'TERMINATED')
+        """
+        contract_order = "c_sub.start_date DESC, c_sub.contract_id DESC"
+        where_conditions.append("e.join_date <= :as_of" if is_include_resigned else _headcount_at(":as_of"))
 
     if filter_store_id is not None:
         if filter_store_id == 0:
@@ -553,7 +612,7 @@ async def get_demographics_report(
             where_conditions.append("e.store_id = :sid")
             params["sid"] = filter_store_id
 
-    if not is_include_resigned:
+    if not isinstance(period, str) and not is_include_resigned:
         where_conditions.append("e.employment_status IN ('ACTIVE', 'PROBATION', 'ON_LEAVE')")
 
     where_clause = f" WHERE {' AND '.join(where_conditions)}" if where_conditions else ""
@@ -577,12 +636,12 @@ async def get_demographics_report(
                 WHEN c.basic_salary BETWEEN 12000001 AND 20000000 THEN 'Từ 12 - 20 triệu'
                 ELSE 'Trên 20 triệu'
             END AS salary_bracket,
-            EXTRACT(YEAR FROM age(COALESCE(e.resignation_date, CURRENT_DATE), e.join_date))::int AS seniority_years,
-            EXTRACT(MONTH FROM age(COALESCE(e.resignation_date, CURRENT_DATE), e.join_date))::int AS seniority_months,
+            EXTRACT(YEAR FROM age({seniority_end}, e.join_date))::int AS seniority_years,
+            EXTRACT(MONTH FROM age({seniority_end}, e.join_date))::int AS seniority_months,
             CASE 
-                WHEN EXTRACT(YEAR FROM age(COALESCE(e.resignation_date, CURRENT_DATE), e.join_date)) < 1 THEN 'Dưới 1 năm'
-                WHEN EXTRACT(YEAR FROM age(COALESCE(e.resignation_date, CURRENT_DATE), e.join_date)) BETWEEN 1 AND 3 THEN 'Từ 1 - 3 năm'
-                WHEN EXTRACT(YEAR FROM age(COALESCE(e.resignation_date, CURRENT_DATE), e.join_date)) BETWEEN 4 AND 5 THEN 'Từ 3 - 5 năm'
+                WHEN EXTRACT(YEAR FROM age({seniority_end}, e.join_date)) < 1 THEN 'Dưới 1 năm'
+                WHEN EXTRACT(YEAR FROM age({seniority_end}, e.join_date)) BETWEEN 1 AND 3 THEN 'Từ 1 - 3 năm'
+                WHEN EXTRACT(YEAR FROM age({seniority_end}, e.join_date)) BETWEEN 4 AND 5 THEN 'Từ 3 - 5 năm'
                 ELSE 'Trên 5 năm'
             END AS seniority_group,
             e.employment_status,
@@ -596,9 +655,8 @@ async def get_demographics_report(
         LEFT JOIN LATERAL (
             SELECT basic_salary
             FROM contracts c_sub
-            WHERE c_sub.employee_id = e.employee_id
-            ORDER BY CASE WHEN c_sub.status = 'ACTIVE' THEN 0 WHEN c_sub.status = 'TERMINATED' THEN 1 ELSE 2 END,
-                     c_sub.start_date DESC
+            WHERE c_sub.employee_id = e.employee_id {contract_period_filter}
+            ORDER BY {contract_order}
             LIMIT 1
         ) c ON TRUE
         {where_clause}
@@ -1275,7 +1333,9 @@ async def export_payroll_fund_excel(
 async def get_headcount_trend(
     months: int = Query(6, ge=3, le=24, description="Số tháng thống kê gần nhất"),
     current_user: dict = Depends(require_strict_roles(["DIRECTOR", "HR_MANAGER"])),
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    period: Optional[str] = Query(None, description="Tháng kết thúc (YYYY-MM)"),
+    store_id: Optional[int] = Query(None, description="Lọc theo cửa hàng")
 ):
     """
     Thống kê xu hướng biến động nhân sự:
@@ -1284,35 +1344,37 @@ async def get_headcount_trend(
     - Tổng nhân sự cuối kỳ (active_total / active_count)
     """
     num_months = months if isinstance(months, int) else 6
-    rows = (await db.execute(text("""
+    end_month = _report_month_start(period) if isinstance(period, str) else local_now().date().replace(day=1)
+    params = {"months": num_months, "end_month": end_month}
+    store_join = "TRUE"
+    if isinstance(store_id, int):
+        store_join = "e.store_id IS NOT DISTINCT FROM NULLIF(:store_id, 0)"
+        params["store_id"] = store_id
+    rows = (await db.execute(text(f"""
         WITH bounds AS (
-            SELECT date_trunc('month', CURRENT_DATE)::date AS current_month
+            SELECT CAST(:end_month AS date) AS end_month
         ), months AS (
             SELECT month::date AS month_start,
                    (month + interval '1 month')::date AS next_month
             FROM bounds CROSS JOIN LATERAL generate_series(
-                current_month - (:months - 1) * interval '1 month',
-                current_month, interval '1 month'
+                end_month - (:months - 1) * interval '1 month',
+                end_month, interval '1 month'
             ) AS month
         )
         SELECT to_char(month_start, 'YYYY-MM') AS period,
                count(*) FILTER (WHERE join_date >= month_start AND join_date < next_month) AS hired,
                count(*) FILTER (WHERE resignation_date >= month_start AND resignation_date < next_month) AS resigned,
-               count(*) FILTER (
-                   WHERE join_date < next_month
-                     AND (resignation_date IS NULL OR resignation_date >= next_month)
-                     AND employment_status IN ('ACTIVE', 'PROBATION', 'ON_LEAVE')
-               ) AS active
-        FROM months LEFT JOIN employees ON true
+               count(*) FILTER (WHERE {_headcount_at('(next_month - 1)')}) AS active
+        FROM months LEFT JOIN employees e ON {store_join}
         GROUP BY month_start
         ORDER BY month_start
-    """), {"months": num_months})).mappings().all()
+    """), params)).mappings().all()
 
     result = []
     for row in rows:
         period = row["period"]
         new_hires = row["hired"]
-        final_active = max(row["active"], new_hires)
+        final_active = row["active"]
         result.append({
             "period": period,
             "month": period,
@@ -1330,7 +1392,9 @@ async def get_headcount_trend(
 async def get_payroll_trend(
     limit: int = Query(6, ge=2, le=12, description="Số kỳ lương gần nhất"),
     current_user: dict = Depends(require_strict_roles(["DIRECTOR", "HR_MANAGER"])),
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    period: Optional[str] = Query(None, description="Tháng kết thúc (YYYY-MM)"),
+    store_id: Optional[int] = Query(None, description="Lọc theo cửa hàng")
 ):
     """
     Thống kê biến động quỹ lương:
@@ -1340,7 +1404,16 @@ async def get_payroll_trend(
     - Số lượng nhân sự nhận lương
     """
     num_limit = limit if isinstance(limit, int) else 6
-    query = text("""
+    params = {"limit": num_limit}
+    filters = []
+    if isinstance(period, str):
+        params["period"] = _report_month_start(period).strftime("%Y-%m")
+        filters.append("p.salary_period <= :period")
+    if isinstance(store_id, int):
+        params["store_id"] = store_id
+        filters.append("e.store_id IS NOT DISTINCT FROM NULLIF(:store_id, 0)")
+    where_clause = " WHERE " + " AND ".join(filters) if filters else ""
+    query = text(f"""
         SELECT 
             salary_period,
             COUNT(payroll_id) as employee_count,
@@ -1349,12 +1422,14 @@ async def get_payroll_trend(
             COALESCE(SUM(total_insurance), 0) as total_insurance,
             COALESCE(SUM(total_allowances), 0) as total_allowances,
             COALESCE(SUM(total_bonuses), 0) as total_bonuses
-        FROM payrolls
+        FROM payrolls p
+        JOIN employees e ON e.employee_id = p.employee_id
+        {where_clause}
         GROUP BY salary_period
         ORDER BY salary_period DESC
         LIMIT :limit
     """)
-    res = await db.execute(query, {"limit": num_limit})
+    res = await db.execute(query, params)
     rows = res.mappings().all()
     # Sắp xếp theo chiều thời gian tăng dần để vẽ biểu đồ
     sorted_rows = sorted(rows, key=lambda x: x["salary_period"])
@@ -1734,7 +1809,7 @@ async def export_overview_excel(
     period_str = period if isinstance(period, str) and period else today.strftime('%Y-%m')
 
     # 1. Dữ liệu Cơ cấu nhân sự
-    demo_data = await get_demographics_report(store_id=store_id, current_user=current_user, db=db)
+    demo_data = await get_demographics_report(store_id=store_id, current_user=current_user, db=db, period=period_str)
     demo_rows = [dict(d) for d in demo_data.get("details", [])]
 
     demo_columns = [
@@ -2085,7 +2160,7 @@ async def get_payroll_matrix_by_store(
                COALESCE(p.contract_salary, 0) as contract_salary,
                COALESCE(p.gross_income, 0) as gross_income,
                COALESCE(p.net_salary, 0) as net_salary,
-               p.actual_working_days
+               p.payment_status, p.actual_working_days
         FROM payrolls p
         JOIN employees e ON p.employee_id = e.employee_id
         LEFT JOIN stores s ON e.store_id = s.store_id

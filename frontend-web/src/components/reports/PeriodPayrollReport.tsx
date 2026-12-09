@@ -64,7 +64,12 @@ function formatPlainMoney(val: number): string {
   return Math.round(val || 0).toLocaleString('vi-VN')
 }
 
+function shortBranchName(name: string): string {
+  return name.replace(/^(?:TechZone\s*[-–—]\s*)?(Chi nhánh\s+.+?)(?:\s+\(Flagship Store\))?$/i, '$1')
+}
+
 interface PeriodPayrollReportProps {
+  activeChartTitle?: string
   year: number
   onYearChange: (year: number) => void
   viewMode: MatrixViewMode
@@ -75,9 +80,11 @@ interface PeriodPayrollReportProps {
   matrixByEmployee: any
   onOpenDetail: (config: {
     title: string
+    chartSource?: string
     subtitle: string
-    tag: string
     data: any[]
+    hideSalaryPeriod?: boolean
+    onOpenAll?: () => void
   }) => void
 }
 
@@ -95,6 +102,7 @@ interface NormalizedRow {
 }
 
 export function PeriodPayrollReport({
+  activeChartTitle,
   year,
   onYearChange,
   viewMode,
@@ -107,9 +115,17 @@ export function PeriodPayrollReport({
 }: PeriodPayrollReportProps) {
   const [topLimit, setTopLimit] = useState<number>(10) // 10, 20, 0 (= all)
   const [granularity, setGranularity] = useState<MatrixGranularity>('quarter')
+  const [monthGroup, setMonthGroup] = useState('0')
   const [metric, setMetric] = useState<MatrixMetric>('net')
 
   const buckets = useMemo(() => buildBuckets(year, granularity), [year, granularity])
+  const chartBuckets = useMemo(
+    () => (granularity === 'month' ? buildBuckets(year, 'quarter') : buckets),
+    [granularity, year, buckets]
+  )
+  const tableBuckets = granularity === 'month' && monthGroup !== 'all'
+    ? buckets.slice(Number(monthGroup) * 3, Number(monthGroup) * 3 + 3)
+    : buckets
 
   // Chuẩn hóa dữ liệu bảng Pivot cho cả 3 chế độ xem & 3 kỳ báo cáo
   const allRows: NormalizedRow[] = useMemo(() => {
@@ -276,8 +292,6 @@ export function PeriodPayrollReport({
   // Dữ liệu biểu đồ cột nhóm Top 5 theo từng kỳ (đúng chuẩn ảnh giảng viên duyệt)
   const top5ChartModel = useMemo(() => {
     // Với granularity === 'month', biểu đồ cột nhóm gọn nhất là gom theo 4 Quý (tránh 60 cột chật chội)
-    const chartBuckets = granularity === 'month' ? buildBuckets(year, 'quarter') : buckets
-
     if (viewMode === 'payroll') {
       const allPayrolls: any[] = Array.isArray(matrixPayroll?.quarter_details?.ALL)
         ? matrixPayroll.quarter_details.ALL
@@ -374,7 +388,7 @@ export function PeriodPayrollReport({
       seriesLabels: [],
       perPeriodLegends,
     }
-  }, [allRows, buckets, granularity, metric, viewMode, year, matrixPayroll])
+  }, [allRows, buckets, chartBuckets, granularity, metric, viewMode, year, matrixPayroll])
 
   const entityLabel =
     viewMode === 'store' ? 'chi nhánh' : viewMode === 'employee' ? 'nhân viên' : 'khoản mục'
@@ -390,7 +404,39 @@ export function PeriodPayrollReport({
 
   const metricLabel = metric === 'gross' ? 'Tổng thu nhập (Gross)' : 'Thực lĩnh chi trả (Net)'
 
-  const handleCellClick = (row: NormalizedRow, bucket?: PeriodBucket) => {
+  const chartTitle = viewMode === 'payroll' ? 'Cơ cấu quỹ lương theo kỳ' : `Top 5 ${entityLabel} theo kỳ`
+
+  const openPeriodDetail = (bucket?: PeriodBucket, chartSource?: string) => {
+    const records = viewMode === 'payroll' ? allRows[0]?.details ?? [] : allRows.flatMap(row => row.details)
+    const unique = [...new Map(records.map(row => [row.payroll_id ?? (row.employee_id && row.salary_period ? `${row.employee_id}:${row.salary_period}` : row), row])).values()]
+    const data = bucket
+      ? unique.filter((p) => bucket.months.includes(p.salary_period))
+      : unique
+    const fieldName = metric === 'gross' ? 'gross_income' : 'net_salary'
+    const scopeLabel = bucket ? `${bucket.label} / ${year}` : `Cả năm ${year}`
+    const val = bucket
+      ? (totalsRow?.values[bucket.key] ?? data.reduce((sum, p) => sum + Number(p[fieldName] || 0), 0))
+      : (totalsRow?.total ?? data.reduce((sum, p) => sum + Number(p[fieldName] || 0), 0))
+    const allLabel =
+      viewMode === 'store'
+        ? 'Tất cả chi nhánh'
+        : viewMode === 'employee'
+          ? 'Tất cả nhân viên'
+          : 'Toàn bộ phiếu lương'
+
+    onOpenDetail({
+      title: bucket ? `${allLabel} — ${scopeLabel}` : `Toàn bộ phiếu lương năm ${year}`,
+      chartSource,
+      subtitle: viewMode === 'payroll'
+        ? `${data.length} phiếu lương`
+        : `${metricLabel}: ${formatFullCurrency(val)} · ${data.length} phiếu lương`,
+      data,
+      hideSalaryPeriod: bucket?.months.length === 1,
+      onOpenAll: bucket ? () => openPeriodDetail(undefined, chartSource) : undefined,
+    })
+  }
+
+  const handleCellClick = (row: NormalizedRow, bucket?: PeriodBucket, chartSource?: string) => {
     const filtered = bucket
       ? row.details.filter((p) => bucket.months.includes(p.salary_period))
       : row.details
@@ -398,11 +444,13 @@ export function PeriodPayrollReport({
     const scopeLabel = bucket ? `${bucket.label} / ${year}` : `Cả năm ${year}`
     onOpenDetail({
       title: `${row.name.replace(/^\s*•\s*/, '')} — ${scopeLabel}`,
+      chartSource,
       subtitle: row.isCount
         ? `${val} nhân sự phát sinh bảng lương (${filtered.length} phiếu lương)`
         : `${metricLabel}: ${formatFullCurrency(val)} · ${filtered.length} phiếu lương`,
-      tag: bucket ? bucket.label : `Năm ${year}`,
       data: filtered,
+      hideSalaryPeriod: bucket?.months.length === 1,
+      onOpenAll: () => openPeriodDetail(undefined, chartSource),
     })
   }
 
@@ -418,7 +466,7 @@ export function PeriodPayrollReport({
       {/* Header block chuẩn thiết kế mẫu */}
       <div className="period-report-header">
         <div>
-          <h2 className="period-report-title">Quỹ lương theo kỳ</h2>
+          <h2 className="period-report-title">So sánh lương theo kỳ</h2>
           <p className="period-report-subtitle">
             Tổng hợp theo kỳ lương đã phát sinh trong năm {year}, đơn vị VND. Nhấp vào ô hoặc dòng bất kỳ để đối soát danh sách phiếu lương chi tiết.
           </p>
@@ -428,6 +476,7 @@ export function PeriodPayrollReport({
             <button
               type="button"
               className={`period-metric-btn ${metric === 'net' ? 'active' : ''}`}
+              aria-pressed={metric === 'net'}
               onClick={() => setMetric('net')}
             >
               Thực lĩnh (Net)
@@ -435,6 +484,7 @@ export function PeriodPayrollReport({
             <button
               type="button"
               className={`period-metric-btn ${metric === 'gross' ? 'active' : ''}`}
+              aria-pressed={metric === 'gross'}
               onClick={() => setMetric('gross')}
             >
               Tổng Gross
@@ -535,6 +585,18 @@ export function PeriodPayrollReport({
         <div className={`period-split-grid ${granularity === 'month' ? 'is-stacked' : ''}`}>
           {/* CỘT TRÁI: BẢNG PIVOT HEADER 2 TẦNG */}
           <div className="period-table-panel">
+            {granularity === 'month' && (
+              <label className="reports-table-view">
+                Tháng trong bảng
+                <select className="form-select" value={monthGroup} onChange={event => setMonthGroup(event.target.value)}>
+                  <option value="0">Tháng 1–3</option>
+                  <option value="1">Tháng 4–6</option>
+                  <option value="2">Tháng 7–9</option>
+                  <option value="3">Tháng 10–12</option>
+                  <option value="all">Cả 12 tháng</option>
+                </select>
+              </label>
+            )}
             <div className="period-table-scroll">
               <table className="period-pivot-table">
                 <thead>
@@ -542,24 +604,40 @@ export function PeriodPayrollReport({
                     <th rowSpan={2} className="period-th-entity">
                       {firstColHeader}
                     </th>
-                    <th colSpan={buckets.length + 1} className="period-th-year">
+                    <th colSpan={tableBuckets.length + 1} className="period-th-year">
                       Năm {year}
                     </th>
                   </tr>
                   <tr className="period-th-sub">
-                    {buckets.map((b) => (
+                    {tableBuckets.map((b) => (
                       <th key={b.key} className="period-th-num">
-                        {b.label}
+                        <button
+                          type="button"
+                          className="period-th-btn"
+                          onClick={() => openPeriodDetail(b)}
+                          title={`Nhấp xem toàn bộ phiếu lương ${b.label}/${year}`}
+                        >
+                          {b.label}
+                        </button>
                       </th>
                     ))}
-                    <th className="period-th-num period-th-total">Tổng cộng</th>
+                    <th className="period-th-num period-th-total">
+                      <button
+                        type="button"
+                        className="period-th-btn"
+                        onClick={() => openPeriodDetail()}
+                        title={`Nhấp xem toàn bộ phiếu lương năm ${year}`}
+                      >
+                        {granularity === 'month' && monthGroup !== 'all' ? 'Cả năm' : 'Tổng cộng'}
+                      </button>
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
                   {displayedRows.length === 0 ? (
                     <tr>
                       <td
-                        colSpan={buckets.length + 2}
+                        colSpan={tableBuckets.length + 2}
                         style={{ textAlign: 'center', padding: '36px', color: 'var(--text-tertiary)' }}
                       >
                         Chưa phát sinh bảng lương trong năm {year}
@@ -577,33 +655,28 @@ export function PeriodPayrollReport({
 
                       return (
                         <tr key={row.id} className={rowCls}>
-                          <td
-                            className="period-td-entity"
-                            onClick={() => handleCellClick(row)}
-                            title="Nhấp để xem phiếu lương chi tiết cả năm"
-                          >
-                            <div className="period-entity-name">{row.name}</div>
-                            {row.subLabel && <div className="period-entity-sub">{row.subLabel}</div>}
+                          <td className="period-td-entity">
+                            <button type="button" className="period-cell-button" onClick={() => handleCellClick(row)}>
+                              <span className="period-entity-name">{row.name}</span>
+                              {row.subLabel && <span className="period-entity-sub">{row.subLabel}</span>}
+                            </button>
                           </td>
-                          {buckets.map((b) => {
+                          {tableBuckets.map((b) => {
                             const val = row.values[b.key] || 0
                             return (
-                              <td
-                                key={b.key}
-                                className="period-td-num period-td-clickable"
-                                onClick={() => handleCellClick(row, b)}
-                                title={`Nhấp xem chi tiết ${row.name.trim()} — ${b.label}/${year}`}
-                              >
-                                {row.isCount ? `${val} NS` : formatPlainMoney(val)}
+                              <td key={b.key} className="period-td-num">
+                                <button type="button" className="period-cell-button" onClick={() => handleCellClick(row, b)}
+                                  aria-label={`${row.name.trim()}, ${b.label} ${year}: ${row.isCount ? `${val} nhân sự` : `${formatPlainMoney(val)} đồng`}`}>
+                                  {row.isCount ? `${val} NS` : formatPlainMoney(val)}
+                                </button>
                               </td>
                             )
                           })}
-                          <td
-                            className="period-td-num period-td-total period-td-clickable"
-                            onClick={() => handleCellClick(row)}
-                            title={`Nhấp xem toàn bộ phiếu lương năm ${year}`}
-                          >
-                            {row.isCount ? `${row.total} NS` : `${formatPlainMoney(row.total)} đ`}
+                          <td className="period-td-num period-td-total">
+                            <button type="button" className="period-cell-button" onClick={() => handleCellClick(row)}
+                              aria-label={`${row.name.trim()}, cả năm ${year}: ${row.isCount ? `${row.total} nhân sự` : `${formatPlainMoney(row.total)} đồng`}`}>
+                              {row.isCount ? `${row.total} NS` : `${formatPlainMoney(row.total)} đ`}
+                            </button>
                           </td>
                         </tr>
                       )
@@ -614,15 +687,23 @@ export function PeriodPayrollReport({
                   <tfoot>
                     <tr className="period-tfoot-row">
                       <td className="period-td-entity">
-                        Tổng {metric === 'gross' ? 'Gross' : 'thực lĩnh'} toàn hệ thống
+                        <button type="button" className="period-cell-button" onClick={() => openPeriodDetail()}>
+                          Tổng {metric === 'gross' ? 'Gross' : 'thực lĩnh'} toàn hệ thống
+                        </button>
                       </td>
-                      {buckets.map((b) => (
+                      {tableBuckets.map((b) => (
                         <td key={b.key} className="period-td-num">
-                          {formatPlainMoney(totalsRow.values[b.key] || 0)}
+                          <button type="button" className="period-cell-button" onClick={() => openPeriodDetail(b)}
+                            aria-label={`Tổng toàn hệ thống, ${b.label} ${year}: ${formatPlainMoney(totalsRow.values[b.key] || 0)} đồng`}>
+                            {formatPlainMoney(totalsRow.values[b.key] || 0)}
+                          </button>
                         </td>
                       ))}
                       <td className="period-td-num period-td-total">
-                        {formatPlainMoney(totalsRow.total)} đ
+                        <button type="button" className="period-cell-button" onClick={() => openPeriodDetail()}
+                          aria-label={`Tổng toàn hệ thống, cả năm ${year}: ${formatPlainMoney(totalsRow.total)} đồng`}>
+                          {formatPlainMoney(totalsRow.total)} đ
+                        </button>
                       </td>
                     </tr>
                   </tfoot>
@@ -665,13 +746,9 @@ export function PeriodPayrollReport({
           </div>
 
           {/* CỘT PHẢI: BIỂU ĐỒ CỘT NHÓM TOP 5 THEO TỪNG KỲ + LEGEND TÁCH KỲ */}
-          <div className="period-chart-panel">
+          <div className="period-chart-panel" data-active-chart={activeChartTitle === chartTitle || undefined}>
             <div className="period-chart-header">
-              <h3 className="period-chart-title">
-                {viewMode === 'payroll'
-                  ? 'Cơ cấu quỹ lương theo kỳ'
-                  : `Top 5 ${entityLabel} theo kỳ`}
-              </h3>
+              <h3 className="period-chart-title">{chartTitle}</h3>
               <p className="period-chart-subtitle">
                 {viewMode === 'payroll'
                   ? 'So sánh các khoản mục chính trong từng kỳ · Đơn vị VND'
@@ -701,7 +778,28 @@ export function PeriodPayrollReport({
                         dataKey="periodLabel"
                         axisLine={{ stroke: 'var(--border-default, #cbd5e1)' }}
                         tickLine={false}
-                        tick={{ fontSize: 12, fill: 'var(--text-secondary)' }}
+                        tick={(tickProps: any) => {
+                          const { x, y, payload } = tickProps
+                          const label = String(payload?.value ?? '')
+                          const targetBucket = chartBuckets.find((b) => b.label === label)
+                          return (
+                            <g transform={`translate(${x},${y})`}>
+                              <text
+                                x={0}
+                                y={0}
+                                dy={14}
+                                textAnchor="middle"
+                                fill="var(--text-secondary)"
+                                fontSize={12}
+                                style={{ cursor: targetBucket ? 'pointer' : 'default' }}
+                                onClick={() => targetBucket && openPeriodDetail(targetBucket, chartTitle)}
+                              >
+                                <title>{targetBucket ? `Nhấp xem toàn bộ ${label}/${year}` : label}</title>
+                                {label}
+                              </text>
+                            </g>
+                          )
+                        }}
                       />
                       <YAxis
                         axisLine={false}
@@ -727,7 +825,9 @@ export function PeriodPayrollReport({
                                         className="period-legend-dot"
                                         style={{ backgroundColor: RANK_COLORS[idx % RANK_COLORS.length] }}
                                       />
-                                      <span className="period-chart-tooltip-name">{item.row.name}</span>
+                                      <span className="period-chart-tooltip-name" title={item.row.name}>
+                                        {viewMode === 'store' ? shortBranchName(item.row.name) : item.row.name}
+                                      </span>
                                       <span className="period-chart-tooltip-val">
                                         {formatFullCurrency(item.value)}
                                       </span>
@@ -764,12 +864,9 @@ export function PeriodPayrollReport({
                               onClick={(barData: any) => {
                                 const ranked = barData?.payload?._ranked
                                 const picked = ranked?.[idx]
-                                const targetBucket = buildBuckets(
-                                  year,
-                                  granularity === 'month' ? 'quarter' : granularity
-                                ).find((b) => b.key === barData?.payload?.periodKey)
+                                const targetBucket = chartBuckets.find((b) => b.key === barData?.payload?.periodKey)
                                 if (picked?.row) {
-                                  handleCellClick(picked.row, targetBucket)
+                                  handleCellClick(picked.row, targetBucket, chartTitle)
                                 }
                               }}
                             />
@@ -783,6 +880,11 @@ export function PeriodPayrollReport({
                               radius={[3, 3, 0, 0]}
                               maxBarSize={22}
                               isAnimationActive={false}
+                              style={{ cursor: 'pointer' }}
+                              onClick={(barData: any) => {
+                                const targetBucket = chartBuckets.find((b) => b.key === barData?.payload?.periodKey)
+                                if (targetBucket) openPeriodDetail(targetBucket, chartTitle)
+                              }}
                             />
                           ))}
                     </BarChart>
@@ -797,9 +899,18 @@ export function PeriodPayrollReport({
                       gridTemplateColumns: `repeat(${Math.min(top5ChartModel.perPeriodLegends.length, 4)}, minmax(0, 1fr))`,
                     }}
                   >
-                    {top5ChartModel.perPeriodLegends.map((col) => (
+                    {top5ChartModel.perPeriodLegends.map((col) => {
+                      const colBucket = chartBuckets.find((b) => b.key === col.periodKey)
+                      return (
                       <div key={col.periodKey} className="period-legend-col">
-                        <div className="period-legend-col-title">{col.periodLabel}</div>
+                        <button
+                          type="button"
+                          className="period-legend-col-btn"
+                          onClick={() => colBucket && openPeriodDetail(colBucket, chartTitle)}
+                          title={`Nhấp xem toàn bộ ${col.periodLabel}/${year}`}
+                        >
+                          {col.periodLabel}
+                        </button>
                         {col.items.length === 0 ? (
                           <div className="period-legend-empty">Chưa có dữ liệu</div>
                         ) : (
@@ -808,26 +919,23 @@ export function PeriodPayrollReport({
                               <li
                                 key={`${col.periodKey}-${item.rank}`}
                                 className="period-legend-item"
-                                onClick={() => {
-                                  const targetBucket = buildBuckets(
-                                    year,
-                                    granularity === 'month' ? 'quarter' : granularity
-                                  ).find((b) => b.key === col.periodKey)
-                                  handleCellClick(item.row, targetBucket)
-                                }}
+                                onClick={() => handleCellClick(item.row, colBucket, chartTitle)}
                                 title={`${item.name}: ${formatFullCurrency(item.value)}`}
                               >
                                 <span
                                   className="period-legend-dot"
                                   style={{ backgroundColor: item.color }}
                                 />
-                                <span className="period-legend-text">{item.name}</span>
+                                <span className="period-legend-text">
+                                  {viewMode === 'store' ? shortBranchName(item.name) : item.name}
+                                </span>
                               </li>
                             ))}
                           </ul>
                         )}
                       </div>
-                    ))}
+                      )
+                    })}
                   </div>
                 ) : (
                   <div className="period-legend-inline">
