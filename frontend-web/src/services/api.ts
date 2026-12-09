@@ -772,6 +772,15 @@ import type {
 } from '../types';
 
 export const payrollApi = {
+  getAttendanceReview: (period: string) =>
+    api.get<{
+      salary_period: string
+      employee_count: number
+      shift_count: number
+      review_employee_count: number
+      review_session_count: number
+    }>('/payrolls/attendance-review', { period }),
+
   getAll: async (params?: {
     period?: string
     store_id?: number

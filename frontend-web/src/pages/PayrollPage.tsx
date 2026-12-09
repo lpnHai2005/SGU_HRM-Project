@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { createPortal } from 'react-dom'
 import { Icons } from '../components/common/Icons'
 import { canAccessPath } from '../constants/navigation'
@@ -10,7 +10,7 @@ import { TablePagination, useClientPagination } from '../components/common/Table
 import { formatCurrency, formatDate } from '../utils/formatters'
 import type { Payroll, PayrollPeriodWorkingDays, PayrollImportStatusResponse, Attendance, Employee, PayrollTimeBreakdown, PublicHoliday } from '../types'
 import { PayrollImportDialog } from './PayrollImportDialog'
-import { payrollApi, attendanceApi, employeeApi } from '../services/api'
+import { ApiHttpError, payrollApi, attendanceApi, employeeApi } from '../services/api'
 import './PayslipPrint.css'
 import './MyPayslipPage.css'
 import {
@@ -45,6 +45,51 @@ import { toast } from 'sonner'
 
 export interface PayrollPageProps {
   user: any
+}
+
+type PayrollAttendanceReview = Awaited<ReturnType<typeof payrollApi.getAttendanceReview>>
+
+function AttendanceApprovalWarning({ review, onClose }: { review: PayrollAttendanceReview; onClose: () => void }) {
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const dialog = dialogRef.current
+    if (dialog && !dialog.open) dialog.showModal()
+  }, [])
+
+  const groups = [
+    { status: 'suspected', count: review.shift_count, people: review.employee_count,
+      label: 'ca nghi vắng', link: 'Xem ca nghi vắng' },
+    { status: 'payroll-review', count: review.review_session_count, people: review.review_employee_count,
+      label: 'phiên cần kiểm tra', link: 'Xem ca cần kiểm tra' },
+  ]
+
+  return <dialog ref={dialogRef} onClose={onClose} className="no-print"
+    role="alertdialog" aria-labelledby="payroll-attendance-warning-title"
+    style={{
+      width: 'min(540px, calc(100% - 32px))', margin: 'auto', padding: 0,
+      background: 'var(--surface-card)', color: 'var(--text-primary)',
+      border: '1px solid var(--border-default)', borderRadius: 'var(--radius-lg)',
+    }}>
+    <header className="modal-header">
+      <h2 className="modal-title" id="payroll-attendance-warning-title">Chưa thể duyệt lương</h2>
+    </header>
+    <div className="modal-body" style={{ display: 'grid', gap: 10 }}>
+      <p>Vui lòng đối soát chấm công kỳ {review.salary_period} trước khi duyệt.</p>
+      {groups.filter(group => group.count > 0).map(group => (
+        <div key={group.status} style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+          <span><strong>{group.count} {group.label}</strong> của {group.people} nhân viên</span>
+          <Link className="btn btn-secondary btn-sm"
+            style={{ width: 'min(10rem, 100%)', marginInlineStart: 'auto', justifyContent: 'center' }} onClick={onClose}
+            to={`/attendance?${new URLSearchParams({ view: 'calendar', period: review.salary_period, status: group.status })}`}>
+            {group.link}
+          </Link>
+        </div>
+      ))}
+    </div>
+    <form className="modal-footer" method="dialog">
+      <button type="submit" className="btn btn-secondary" autoFocus>Đóng</button>
+    </form>
+  </dialog>
 }
 
 interface PayrollPeriodCacheEntry {
@@ -222,6 +267,7 @@ export function PayrollPage({ user }: PayrollPageProps) {
   }, [selectedPeriod, fetchHolidaysForYear])
   const [isLoading, setIsLoading] = useState(true)
   const [actionLoading, setActionLoading] = useState(false)
+  const [attendanceBlock, setAttendanceBlock] = useState<PayrollAttendanceReview | null>(null)
   const [feedbackMessage, setFeedbackMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
   const [confirmation,setConfirmation]=useState<{message:string;action:()=>Promise<void>}|null>(null)
 
@@ -461,11 +507,13 @@ export function PayrollPage({ user }: PayrollPageProps) {
           <button
             type="button"
             className="action-dropdown-item"
+            disabled={actionLoading}
             onClick={() => {
               setOpenMenuId(null)
               setMenuPos(null)
               handleUpdateSingleStatus(pr.payroll_id, 'CONFIRMED')
             }}
+            title="Duyệt phiếu lương"
           >
             <span className="action-icon" style={{ color: 'var(--primary-color, #2563eb)' }}>{Icons.check}</span>
             <span>Duyệt phiếu lương</span>
@@ -814,6 +862,34 @@ export function PayrollPage({ user }: PayrollPageProps) {
     }
   }
 
+  const showAttendanceBlock = async () => {
+    const review = await payrollApi.getAttendanceReview(selectedPeriod)
+    if (!review.shift_count && !review.review_session_count) return false
+    setAttendanceBlock(review)
+    return true
+  }
+
+  const showAttendanceBlockOnConflict = (error: unknown) =>
+    error instanceof ApiHttpError && error.status === 409
+      ? showAttendanceBlock().catch(() => false)
+      : Promise.resolve(false)
+
+  const requestConfirmAll = async () => {
+    setActionLoading(true)
+    try {
+      if (await showAttendanceBlock()) return
+      if (metrics.needsRecalculationCount > 0) {
+        toast.error(`Có ${metrics.needsRecalculationCount} nhân viên cần tính lại lương trước khi duyệt toàn bộ.`)
+        return
+      }
+      setConfirmation({ message: `Duyệt chính thức các phiếu nháp kỳ ${selectedPeriod}?`, action: handleConfirmAll })
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Không kiểm tra được dữ liệu chấm công.')
+    } finally {
+      setActionLoading(false)
+    }
+  }
+
   // 2. CONFIRM ALL (Duyệt chốt toàn bộ bảng lương trong kỳ)
   const handleConfirmAll = async () => {
     setActionLoading(true)
@@ -825,7 +901,9 @@ export function PayrollPage({ user }: PayrollPageProps) {
       })
       await fetchPayrolls()
     } catch (err: any) {
-      setFeedbackMessage({ type: 'error', text: `Lỗi duyệt bảng lương: ${err.message}` })
+      if (!(await showAttendanceBlockOnConflict(err))) {
+        setFeedbackMessage({ type: 'error', text: `Lỗi duyệt bảng lương: ${err.message}` })
+      }
     } finally {
       setActionLoading(false)
     }
@@ -852,6 +930,7 @@ export function PayrollPage({ user }: PayrollPageProps) {
   const handleUpdateSingleStatus = async (payrollId: number, newStatus: string) => {
     setActionLoading(true)
     try {
+      if (newStatus === 'CONFIRMED' && await showAttendanceBlock()) return
       await payrollApi.updateStatus(payrollId, newStatus)
       setFeedbackMessage({
         type: 'success',
@@ -859,7 +938,9 @@ export function PayrollPage({ user }: PayrollPageProps) {
       })
       await fetchPayrolls()
     } catch (err: any) {
-      setFeedbackMessage({ type: 'error', text: `Lỗi cập nhật trạng thái: ${err.message}` })
+      if (newStatus !== 'CONFIRMED' || !(await showAttendanceBlockOnConflict(err))) {
+        setFeedbackMessage({ type: 'error', text: `Lỗi cập nhật trạng thái: ${err.message}` })
+      }
     } finally {
       setActionLoading(false)
     }
@@ -1394,23 +1475,17 @@ export function PayrollPage({ user }: PayrollPageProps) {
                     className="btn btn-primary"
                     onClick={() => setConfirmation({ message: `Tính bảng lương kỳ ${selectedPeriod} theo OT đã duyệt?`, action: handleRunPayroll })}
                     disabled={actionLoading}
-                    title="Chốt và tính toán bảng lương kỳ này theo dữ liệu chấm công và OT"
+                    title="Tính bảng lương nháp theo dữ liệu chấm công và OT"
                   >
                     {Icons.clock}
-                    <span>{actionLoading ? 'Đang tính...' : 'Chốt & Tính Lương'}</span>
+                    <span>{actionLoading ? 'Đang tính...' : 'Tính lương nháp'}</span>
                   </button>
 
                   <button
                     className="btn btn-secondary"
-                    onClick={() => {
-                      if (metrics.needsRecalculationCount > 0) {
-                        toast.error(`Có ${metrics.needsRecalculationCount} nhân viên đang ở trạng thái 'Cần tính lại'. Vui lòng tính lại lương trước khi duyệt toàn bộ.`)
-                        return
-                      }
-                      setConfirmation({ message: `Duyệt chính thức các phiếu nháp kỳ ${selectedPeriod}?`, action: handleConfirmAll })
-                    }}
-                    disabled={actionLoading || metrics.draftCount === 0 || metrics.needsRecalculationCount > 0}
-                    title={metrics.needsRecalculationCount > 0 ? `Còn ${metrics.needsRecalculationCount} nhân viên ở trạng thái Cần tính lại. Vui lòng tính lại trước khi duyệt.` : 'Duyệt chính thức các bản ghi DRAFT'}
+                    onClick={requestConfirmAll}
+                    disabled={actionLoading || (metrics.draftCount === 0 && metrics.needsRecalculationCount === 0)}
+                    title="Kiểm tra và duyệt bảng lương"
                   >
                     {Icons.check}
                     <span>Duyệt</span>
@@ -1419,8 +1494,8 @@ export function PayrollPage({ user }: PayrollPageProps) {
                   <button
                     className="btn btn-secondary"
                     onClick={() => setConfirmation({ message: `Xác nhận đã chi trả các phiếu được duyệt kỳ ${selectedPeriod}?`, action: handlePayAll })}
-                    disabled={actionLoading || (metrics.draftCount === 0 && metrics.confirmedCount === 0)}
-                    title="Xác nhận đã chi trả chuyển khoản"
+                    disabled={actionLoading || metrics.confirmedCount === 0}
+                    title={metrics.confirmedCount === 0 ? 'Cần có phiếu lương đã duyệt để chi trả' : 'Xác nhận đã chi trả chuyển khoản'}
                   >
                     {Icons.dollar}
                     <span>Chi trả</span>
@@ -2126,7 +2201,7 @@ export function PayrollPage({ user }: PayrollPageProps) {
                           description={
                             payrolls.length > 0
                               ? 'Không tìm thấy phiếu lương nào khớp với từ khóa hoặc bộ lọc trạng thái hiện tại.'
-                              : `Kỳ ${selectedPeriod} chưa được chốt lương hoặc không có bản ghi phù hợp. Nhấn nút 'Chốt & Tính Lương' phía trên để chạy hệ thống.`
+                              : `Kỳ ${selectedPeriod} chưa có bản ghi phù hợp. Chọn 'Tính lương nháp' để tạo bảng lương.`
                           }
                         />
                       </div>
@@ -2947,6 +3022,7 @@ export function PayrollPage({ user }: PayrollPageProps) {
                               className="btn"
                               style={{ backgroundColor: 'var(--status-info-bg)', color: 'var(--status-info)', border: '1px solid var(--status-info-border)' }}
                               onClick={() => handleUpdateSingleStatus(selectedPayroll.payroll_id, 'CONFIRMED')}
+                              disabled={actionLoading}
                               title="Duyệt phiếu lương"
                             >
                               {Icons.check}
@@ -3308,6 +3384,7 @@ export function PayrollPage({ user }: PayrollPageProps) {
       {/* ========================================================================= */}
       {/* Modal quy định chấm công và quy chế tính lương */}
       {/* ========================================================================= */}
+      {attendanceBlock && <AttendanceApprovalWarning review={attendanceBlock} onClose={() => setAttendanceBlock(null)} />}
       {confirmation&&<div className="modal-overlay no-print"><div className="modal" role="alertdialog" aria-modal="true" aria-label="Xác nhận thao tác bảng lương" style={{maxWidth:440,padding:24}}><h2>Xác nhận bảng lương</h2><p>{confirmation.message}</p><div className="modal-footer"><button className="btn btn-secondary" onClick={()=>setConfirmation(null)}>Hủy</button><button className="btn btn-primary" onClick={()=>{const action=confirmation.action;setConfirmation(null);void action()}}>Xác nhận</button></div></div></div>}
       {reopenDialogOpen&&<PayrollReopenDialog period={selectedPeriod} busy={actionLoading} onClose={()=>setReopenDialogOpen(false)} onSubmit={handleReopenPeriod}/>}
       {importDialogOpen && (

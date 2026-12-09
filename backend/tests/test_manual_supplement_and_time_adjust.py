@@ -15,6 +15,7 @@ from fastapi import HTTPException
 from sqlalchemy import text
 
 from app.api.v1.endpoints import attendances
+from app.api.v1.endpoints.payrolls import confirm_all_payrolls, get_payroll_attendance_review, pay_all_payrolls, update_payroll_status
 from app.api.v1.endpoints.operations import (
     AttendanceAbsenceRequest,
     BatchAttendanceAbsenceRequest,
@@ -31,7 +32,7 @@ from app.api.v1.endpoints.operations import (
 )
 from app.core.attendance import VIETNAM_TZ
 from app.core.database import AsyncSessionLocal, engine
-from app.schemas.schemas import CheckInRequest
+from app.schemas.schemas import BatchPayrollStatusRequest, CheckInRequest, PayrollStatusUpdate
 
 
 class RollbackOnlySession:
@@ -407,6 +408,107 @@ class TestManualSupplementAndTimeAdjust(unittest.TestCase):
             for session in saved:
                 self.assertEqual(session['actual_work_hours'], 0)
                 self.assertEqual(session['attendance_context']['audit_history'][-1]['reason'], body.reason)
+
+        self._run_in_rollback(scenario)
+
+    def test_payroll_bulk_payment_requires_approved_slips(self):
+        async def scenario(db, hr_user, emp_user, emp_id, store_id):
+            period = '2099-06'
+            payroll_id = (await db.execute(text('''
+                INSERT INTO payrolls (
+                    employee_id, salary_period, standard_working_days, actual_working_days,
+                    contract_salary, gross_income, net_salary, payment_status
+                ) VALUES (:eid, :period, 26, 20, 8000000, 8000000, 7500000, 'DRAFT')
+                RETURNING payroll_id
+            '''), {'eid': emp_id, 'period': period})).scalar_one()
+            request = BatchPayrollStatusRequest(salary_period=period, payment_date=date(2099, 7, 1))
+            with self.assertRaises(HTTPException) as draft:
+                await pay_all_payrolls(request, hr_user, db)
+            self.assertEqual(draft.exception.status_code, 409)
+            await db.execute(text("UPDATE payrolls SET payment_status = 'CONFIRMED' WHERE payroll_id = :id"),
+                             {'id': payroll_id})
+            paid = await pay_all_payrolls(request, hr_user, db)
+            self.assertEqual(paid['paid_count'], 1)
+            with self.assertRaises(HTTPException) as already_paid:
+                await pay_all_payrolls(request, hr_user, db)
+            self.assertEqual(already_paid.exception.status_code, 409)
+
+        self._run_in_rollback(scenario)
+
+    def test_payroll_approval_waits_for_suspected_absence_and_unresolved_attendance(self):
+        work_day = date(2099, 5, 3)
+        period = work_day.strftime('%Y-%m')
+
+        async def scenario(db, hr_user, emp_user, emp_id, store_id):
+            await self._assign_schedule(db, emp_id, store_id, 2, work_day)
+            payroll_id = (await db.execute(text('''
+                INSERT INTO payrolls (
+                    employee_id, salary_period, standard_working_days, actual_working_days,
+                    contract_salary, gross_income, net_salary, payment_status
+                ) VALUES (:eid, :period, 26, 20, 8000000, 8000000, 7500000, 'DRAFT')
+                RETURNING payroll_id
+            '''), {'eid': emp_id, 'period': period})).scalar_one()
+            batch = BatchPayrollStatusRequest(salary_period=period)
+            single = PayrollStatusUpdate(payment_status='CONFIRMED')
+            missing_checkout = work_day + timedelta(days=1)
+            missing_checkin = work_day + timedelta(days=2)
+            held_work = work_day + timedelta(days=3)
+            session_ids = (await db.execute(text('''
+                INSERT INTO attendances (
+                    employee_id, store_id, shift_id, work_date, status, check_in_time, check_out_time, attendance_context
+                ) VALUES
+                    (:eid, :store, 2, :missing_out, 'NORMAL', :cin_first, NULL, NULL),
+                    (:eid, :store, 2, :missing_in, 'NORMAL', NULL, :cout_second, NULL),
+                    (:eid, :store, 2, :held, 'NORMAL', :cin_third, :cout_third,
+                        '{"hr_review":{"review_decision":"NEEDS_MORE_INFO"}}')
+                RETURNING attendance_id
+            '''), {
+                'eid': emp_id, 'store': store_id, 'missing_out': missing_checkout,
+                'missing_in': missing_checkin, 'held': held_work,
+                'cin_first': datetime.combine(missing_checkout, time(13), VIETNAM_TZ),
+                'cout_second': datetime.combine(missing_checkin, time(21), VIETNAM_TZ),
+                'cin_third': datetime.combine(held_work, time(13), VIETNAM_TZ),
+                'cout_third': datetime.combine(held_work, time(21), VIETNAM_TZ),
+            })).scalars().all()
+            now = datetime.combine(held_work + timedelta(days=1), time.min, VIETNAM_TZ)
+            with (
+                patch('app.core.attendance_calendar.local_now', return_value=now),
+                patch('app.api.v1.endpoints.operations.local_now', return_value=now),
+                patch('app.api.v1.endpoints.payrolls.ensure_fresh_payroll'),
+            ):
+                review = await get_payroll_attendance_review(period, hr_user, db)
+                self.assertEqual(review, {'salary_period': period, 'employee_count': 1, 'shift_count': 1,
+                                          'review_employee_count': 1, 'review_session_count': 3})
+                with self.assertRaises(HTTPException) as bulk_error:
+                    await confirm_all_payrolls(batch, hr_user, db)
+                with self.assertRaises(HTTPException) as single_error:
+                    await update_payroll_status(payroll_id, single, hr_user, db)
+                for blocked in (bulk_error, single_error):
+                    self.assertEqual(blocked.exception.status_code, 409)
+                    self.assertIn('1 ca nghi vắng', blocked.exception.detail)
+                    self.assertIn('3 phiên cần kiểm tra', blocked.exception.detail)
+
+                await mark_attendance_day_absent(
+                    AttendanceAbsenceRequest(employee_id=emp_id, work_date=work_day, reason='Cửa hàng xác nhận vắng'),
+                    hr_user, db,
+                )
+                review = await get_payroll_attendance_review(period, hr_user, db)
+                self.assertEqual(review['shift_count'], 0)
+                await db.execute(text("UPDATE payrolls SET payment_status = 'DRAFT' WHERE payroll_id = :id"),
+                                 {'id': payroll_id})
+                with self.assertRaises(HTTPException) as still_pending:
+                    await confirm_all_payrolls(batch, hr_user, db)
+                self.assertIn('3 phiên cần kiểm tra', still_pending.exception.detail)
+                for attendance_id in session_ids:
+                    await resolve_attendance_session(attendance_id, ResolveSessionRequest(
+                        decision='EXCLUDED_INVALID', reason='Đã xác minh đây là bản ghi kỹ thuật không hợp lệ',
+                    ), hr_user, db)
+                review = await get_payroll_attendance_review(period, hr_user, db)
+                self.assertEqual(review['review_session_count'], 0)
+                await db.execute(text("UPDATE payrolls SET payment_status = 'DRAFT' WHERE payroll_id = :id"),
+                                 {'id': payroll_id})
+                created = await confirm_all_payrolls(batch, hr_user, db)
+                self.assertEqual(created['confirmed_count'], 1)
 
         self._run_in_rollback(scenario)
 

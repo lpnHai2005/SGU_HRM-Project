@@ -30,6 +30,7 @@ from app.core.vietnamese_number import currency_to_vietnamese_words
 from app.core.company import get_company_profile
 from app.core.excel_exporter import create_styled_excel
 from app.core.leave_days import count_leave_days
+from app.core.attendance_calendar import monthly_attendance_review_counts
 import logging
 from app.schemas.schemas import (
     PayrollOut, PayrollDetailOut, CalculatePayrollRequest,
@@ -833,6 +834,42 @@ async def generate_payroll_month(
     return await list_payrolls(period=month, employee_id=None, store_id=None, payment_status=None, current_user=current_user, db=db)
 
 
+async def payroll_attendance_review(db, period: str):
+    from app.api.v1.endpoints.operations import prepare_attendance_calendar_session
+
+    try:
+        start = date.fromisoformat(f"{period}-01")
+    except ValueError as exc:
+        raise HTTPException(422, "Kỳ lương phải có định dạng YYYY-MM.") from exc
+    return {"salary_period": period, **await monthly_attendance_review_counts(
+        db, start, prepare_attendance_calendar_session
+    )}
+
+
+@router.get("/attendance-review", summary="Đếm ca công cần đối soát trước khi duyệt lương")
+async def get_payroll_attendance_review(
+    period: str = Query(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
+    current_user: dict = Depends(require_roles(["HR_MANAGER", "DIRECTOR"])),
+    db: AsyncSession = Depends(get_db),
+):
+    return await payroll_attendance_review(db, period)
+
+
+async def ensure_payroll_attendance_review_complete(db, period: str):
+    review = await payroll_attendance_review(db, period)
+    problems = []
+    if review["shift_count"]:
+        problems.append(f"{review['shift_count']} ca nghi vắng của {review['employee_count']} nhân viên")
+    if review["review_session_count"]:
+        problems.append(f"{review['review_session_count']} phiên cần kiểm tra của {review['review_employee_count']} nhân viên")
+    if problems:
+        raise HTTPException(
+            409,
+            f"Kỳ {period} còn {' và '.join(problems)}. "
+            "Vui lòng đối soát chấm công trước khi duyệt lương.",
+        )
+
+
 @router.post("/confirm-all", summary="Duyệt chốt toàn bộ bảng lương trong kỳ (DRAFT -> CONFIRMED)")
 async def confirm_all_payrolls(
     req: BatchPayrollStatusRequest,
@@ -844,6 +881,7 @@ async def confirm_all_payrolls(
     if (await db.execute(text("SELECT 1 FROM payrolls WHERE salary_period=:p AND payment_status='NEEDS_RECALCULATION' LIMIT 1"),
                          {"p": req.salary_period})).first():
         raise HTTPException(409, "Còn phiếu lương 'Cần tính lại' trong kỳ. Hãy tính lại trước khi duyệt.")
+    await ensure_payroll_attendance_review_complete(db, req.salary_period)
     res = await db.execute(text("""
         UPDATE payrolls
         SET payment_status = 'CONFIRMED', updated_at = CURRENT_TIMESTAMP
@@ -874,6 +912,8 @@ async def pay_all_payrolls(
         RETURNING payroll_id
     """), {"period": req.salary_period, "p_date": pay_date})
     updated_ids = [r[0] for r in res.all()]
+    if not updated_ids:
+        raise HTTPException(409, "Kỳ lương không có phiếu đã duyệt chờ chi trả.")
     await db.commit()
     return {
         "message": f"Đã hoàn tất thanh toán chuyển khoản cho {len(updated_ids)} nhân viên kỳ {req.salary_period}!",
@@ -3722,7 +3762,9 @@ async def update_payroll_status(
     old_status = (await db.execute(text("SELECT payment_status FROM payrolls WHERE payroll_id=:pid FOR UPDATE"), {"pid": payroll_id})).scalar_one_or_none()
     if (old_status, status_val) not in (("DRAFT", "CONFIRMED"), ("CONFIRMED", "PAID")):
         raise HTTPException(409, "Chỉ cho phép DRAFT → CONFIRMED → PAID. Không được mở lại phiếu lương đã duyệt.")
-    if status_val=='CONFIRMED': await ensure_fresh_payroll(db,period)
+    if status_val == 'CONFIRMED':
+        await ensure_fresh_payroll(db, period)
+        await ensure_payroll_attendance_review_complete(db, period)
     res = await db.execute(text("""
         UPDATE payrolls 
         SET payment_status = :status, payment_date = :p_date, updated_at = CURRENT_TIMESTAMP

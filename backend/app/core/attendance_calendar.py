@@ -1,6 +1,7 @@
 """Read-only daily attendance for the monthly attendance grid."""
 
 from collections import defaultdict
+from calendar import monthrange
 from datetime import timedelta
 import json
 
@@ -181,3 +182,52 @@ async def monthly_calendar(db, params, people, sessions, leaves):
             for day, records in day_rows[person['employee_id']].items()
         }
     return {'today': now.date().isoformat(), 'holidays': {d.isoformat(): name for d, name in holidays.items()}}
+
+
+async def monthly_attendance_review_counts(db, start, prepare_session):
+    end = start.replace(day=monthrange(start.year, start.month)[1])
+    params = {'start': start, 'end': end}
+    ids = (await db.execute(text('''
+        SELECT e.employee_id FROM employees e
+        WHERE e.join_date <= :end AND (e.resignation_date IS NULL OR e.resignation_date >= :start)
+          AND (EXISTS (
+              SELECT 1 FROM work_schedules ws
+              WHERE ws.employee_id = e.employee_id AND ws.cancelled_at IS NULL AND ws.work_date BETWEEN :start AND :end
+          ) OR EXISTS (
+              SELECT 1 FROM attendances a
+              WHERE a.employee_id = e.employee_id AND a.work_date BETWEEN :start AND :end
+          ))
+    '''), params)).scalars().all()
+    if not ids:
+        return {'employee_count': 0, 'shift_count': 0, 'review_employee_count': 0, 'review_session_count': 0}
+
+    params['ids'] = ids
+    sessions = [dict(row) for row in (await db.execute(text('''
+        SELECT a.attendance_id, a.employee_id, a.work_date, a.shift_id, a.store_id, a.status,
+               sh.shift_name, a.check_in_time, a.check_out_time, a.attendance_context, a.actual_work_hours,
+               a.late_minutes, a.early_minutes, a.overtime_hours,
+               a.attendance_context->>'schedule_status' AS schedule_status,
+               sh.start_time AS scheduled_start, sh.end_time AS scheduled_end, sh.work_hours AS scheduled_hours,
+               sh.break_minutes
+        FROM attendances a LEFT JOIN work_shifts sh USING (shift_id)
+        WHERE a.employee_id = ANY(:ids) AND a.work_date BETWEEN :start AND :end
+    '''), params)).mappings().all()]
+    for session in sessions:
+        prepare_session(session)
+    leaves = (await db.execute(text('''
+        SELECT lr.request_id, lr.employee_id, lr.start_date, lr.end_date,
+               COALESCE(lt.is_paid, TRUE) AS is_paid, lt.type_name, lt.type_code
+        FROM leave_requests lr LEFT JOIN leave_types lt USING (leave_type_id)
+        WHERE lr.employee_id = ANY(:ids) AND lr.status = 'HR_APPROVED'
+          AND lr.start_date <= :end AND lr.end_date >= :start
+    '''), params)).mappings().all()
+    people = [{'employee_id': employee_id} for employee_id in ids]
+    await monthly_calendar(db, params, people, sessions, leaves)
+    counts = [sum(len(day['suspected_absences']) for day in person['calendar_days'].values()) for person in people]
+    reviews = [sum(len(day['payroll_review_sessions']) for day in person['calendar_days'].values()) for person in people]
+    return {
+        'employee_count': sum(count > 0 for count in counts),
+        'shift_count': sum(counts),
+        'review_employee_count': sum(count > 0 for count in reviews),
+        'review_session_count': sum(reviews),
+    }
