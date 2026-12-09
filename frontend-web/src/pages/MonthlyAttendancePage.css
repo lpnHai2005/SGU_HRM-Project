@@ -2761,7 +2761,8 @@
   gap: 4px;
 }
 
-.att-form-field label {
+.att-form-field label,
+label.att-form-field > span {
   font-size: 11.5px;
   font-weight: 600;
   color: var(--text-primary, #0f172a);

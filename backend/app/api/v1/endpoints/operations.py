@@ -3,7 +3,7 @@ from collections import defaultdict
 from datetime import date, datetime, timezone, timedelta, time
 from math import ceil
 from fastapi import APIRouter, Depends, Query, HTTPException, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from urllib.parse import urlsplit
@@ -16,10 +16,10 @@ import os
 import re
 from app.api.deps import get_current_user, client_ip_var
 from app.core.attendance import MAX_SESSION_HOURS, local_now
-from app.core.attendance_calendar import monthly_calendar
+from app.core.attendance_calendar import calendar_day, monthly_calendar, session_schedule
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.work_schedule import scope
+from app.core.work_schedule import interval, scope
 
 router=APIRouter()
 logger=logging.getLogger(__name__)
@@ -746,6 +746,14 @@ def enrich_session_record(row: dict, tolerance_minutes: int = 15) -> dict:
     return row
 
 
+def prepare_attendance_calendar_session(row: dict, tolerance_minutes: int = DEFAULT_LATE_TOLERANCE_MINUTES):
+    enrich_session_record(row, tolerance_minutes)
+    if row['check_in_time'] and not row['check_out_time']:
+        window = _shift_window(row)
+        if window:
+            row['calendar_shift_end'] = window[1]
+
+
 def is_pending_activity_hr_review(row: dict) -> bool:
     """Whether a session is still awaiting HR review and should stay out of the activity log."""
     hr_review = row.get("hr_review")
@@ -807,6 +815,7 @@ async def monthly_attendance(period:str=Query(...,pattern=r'^\d{4}-(0[1-9]|1[0-2
     from calendar import monthrange
     year,month=map(int,period.split('-'))
     start,end=date(year,month,1),date(year,month,monthrange(year,month)[1])
+    period_locked = bool(await _locked_attendance_periods(db, period, period))
     params={'start':start,'end':end}
     where=scope(user,params,'e')
     for name,value in [('employee_id',employee_id),('department_id',department_id),('store_id',store_id)]:
@@ -867,7 +876,7 @@ async def monthly_attendance(period:str=Query(...,pattern=r'^\d{4}-(0[1-9]|1[0-2
         standard_working_days_info = None
     ids=[p['employee_id'] for p in people]
     verified_ot_source_available = sources['verified_ot']
-    if not ids: return {'period':period,'employees':[],'summary':{
+    if not ids: return {'period':period,'period_locked':period_locked,'employees':[],'summary':{
         'total_employees':0,'with_attendance':0,'without_attendance':0,'flagged_sessions':0,
         'total_working_days':0.0,'total_actual_work_hours':0.0,
         'total_late_days':0,'total_late_sessions':0,'total_late_minutes':0,'total_late_penalty_amount':0,
@@ -936,11 +945,10 @@ async def monthly_attendance(period:str=Query(...,pattern=r'^\d{4}-(0[1-9]|1[0-2
     for leave in leaves:
         leaves_by_employee[leave["employee_id"]].append(leave)
     for s in sessions:
-        enrich_session_record(s, tolerance_minutes)
-        if calendar and s['check_in_time'] and not s['check_out_time']:
-            window = _shift_window(s)
-            if window:
-                s['calendar_shift_end'] = window[1]
+        if calendar:
+            prepare_attendance_calendar_session(s, tolerance_minutes)
+        else:
+            enrich_session_record(s, tolerance_minutes)
         if detail:
             shift_start, shift_end, shift_hours, shift_break = _effective_shift_values(s)
             if shift_start is not None and shift_end is not None:
@@ -1064,6 +1072,7 @@ async def monthly_attendance(period:str=Query(...,pattern=r'^\d{4}-(0[1-9]|1[0-2
     calendar_info = await monthly_calendar(db, params, result, sessions, leaves) if calendar else None
     return {
         'period': period,
+        'period_locked': period_locked,
         'employees': result,
         'summary': summary_totals,
         'standard_working_days': standard_working_days,
@@ -1268,7 +1277,7 @@ async def activity(day:date|None=None,from_date:date|None=None,to_date:date|None
 
     sessions = []
     excluded_hr_review_sessions = 0
-    scheduled_emp_ids = set()
+    scheduled_shifts = defaultdict(set)
     leaves_by_emp_date = set()
 
     if ids:
@@ -1298,7 +1307,7 @@ async def activity(day:date|None=None,from_date:date|None=None,to_date:date|None
         for sr in sched_rows:
             key = (sr['employee_id'], str(sr['work_date']))
             if key not in leaves_by_emp_date:
-                scheduled_emp_ids.add(sr['employee_id'])
+                scheduled_shifts[sr['employee_id']].add((sr['work_date'], sr['shift_id']))
 
         activity_start_utc = datetime.combine(start_date, time.min, tzinfo=VIETNAM_TZ).astimezone(timezone.utc)
         activity_end_utc = datetime.combine(end_date + timedelta(days=1), time.min,
@@ -1316,7 +1325,7 @@ async def activity(day:date|None=None,from_date:date|None=None,to_date:date|None
             '''), {"ids": ids, "period_start": activity_start_utc,
                    "period_end": activity_end_utc})).mappings().all()
 
-        sessions = [dict(r) for r in (await db.execute(text('''SELECT a.attendance_id, a.employee_id, a.store_id, a.work_date,
+        sessions = [dict(r) for r in (await db.execute(text('''SELECT a.attendance_id, a.employee_id, a.store_id, a.work_date, a.shift_id,
           a.check_in_time, a.check_out_time, a.actual_work_hours, a.late_minutes, a.early_minutes, a.overtime_hours,
           a.status, a.notes, a.attendance_context,
           COALESCE(a.attendance_context->>'schedule_status','LEGACY_UNKNOWN') AS schedule_status,
@@ -1356,6 +1365,7 @@ async def activity(day:date|None=None,from_date:date|None=None,to_date:date|None
         for s in sessions:
             enrich_session_record(s, tolerance_minutes)
             s['proofs'] = proofs_by_attendance.get(s['attendance_id'], [])
+            s['is_confirmed_absence'] = s['status'] == 'ABSENT' and not s['is_excluded']
 
             # Ưu tiên lấy từ snapshot ca (actual/planned) và đồng bộ khung giờ chính xác
             ctx = s.get("attendance_context") or {}
@@ -1437,7 +1447,9 @@ async def activity(day:date|None=None,from_date:date|None=None,to_date:date|None
             is_grace_l = bool(s.get('is_grace_late'))
             is_valid_e = bool(s.get('is_valid_early'))
 
-            if not cin and not cout:
+            if s['is_confirmed_absence']:
+                s['entry_evaluation'] = 'Vắng đã xác nhận'
+            elif not cin and not cout:
                 s['entry_evaluation'] = 'Chưa chấm công'
             elif cin and not cout:
                 if is_valid_l:
@@ -1469,6 +1481,8 @@ async def activity(day:date|None=None,from_date:date|None=None,to_date:date|None
         by_employee.setdefault(row['employee_id'], []).append(row)
 
     checked_in_emp_ids = set()
+    absent_shifts = defaultdict(set)
+    absent_sessions = 0
     working_emp_ids = set()
     finished_emp_ids = set()
     late_emp_ids = set()
@@ -1482,6 +1496,10 @@ async def activity(day:date|None=None,from_date:date|None=None,to_date:date|None
     for person in people:
         rows = by_employee.get(person['employee_id'], [])
         person['sessions'] = rows
+        for row in rows:
+            if row['is_confirmed_absence']:
+                absent_shifts[person['employee_id']].add((row['work_date'], row['shift_id']))
+                absent_sessions += 1
         has_checked = any(r.get('check_in_time') for r in rows)
         is_working = any(r.get('check_in_time') and not r.get('check_out_time') for r in rows)
         is_finished = has_checked and not is_working
@@ -1513,15 +1531,20 @@ async def activity(day:date|None=None,from_date:date|None=None,to_date:date|None
             overtime_emp_ids.add(person['employee_id'])
 
     # Chỉ tính nhân viên có lịch làm việc hợp lệ trong khoảng lọc vào nhóm chưa chấm công (Mục 7)
-    not_checked_in_emp_ids = scheduled_emp_ids - checked_in_emp_ids
+    not_checked_in = sum(
+        1 for employee_id, shifts in scheduled_shifts.items()
+        if employee_id not in checked_in_emp_ids and shifts - absent_shifts.get(employee_id, set())
+    )
 
     summary = {
         'total': len(people),
-        'scheduled_employees': len(scheduled_emp_ids),
+        'scheduled_employees': len(scheduled_shifts),
         'checked_in': len(checked_in_emp_ids),
         'working': len(working_emp_ids),
         'finished': len(finished_emp_ids),
-        'not_checked_in': len(not_checked_in_emp_ids),
+        'not_checked_in': not_checked_in,
+        'absent_employees': len(absent_shifts),
+        'absent_sessions': absent_sessions,
         'late_employees': len(late_emp_ids),
         'late_sessions': total_late_sessions,
         'early_employees': len(early_emp_ids),
@@ -1537,7 +1560,7 @@ async def activity(day:date|None=None,from_date:date|None=None,to_date:date|None
 
     if not detail:
         filter_fields = (
-            'attendance_id', 'work_date', 'check_in_time', 'check_out_time', 'status',
+            'attendance_id', 'work_date', 'check_in_time', 'check_out_time', 'status', 'is_confirmed_absence',
             'late_minutes', 'early_minutes', 'is_valid_late', 'is_valid_early',
             'review_status', 'review_decision', 'needs_hr_review', 'payroll_hold',
             'is_overdue_open_session', 'session_quality_status', 'quality_flags',
@@ -1550,6 +1573,9 @@ async def activity(day:date|None=None,from_date:date|None=None,to_date:date|None
         'from_date': start_date,
         'to_date': end_date,
         'is_date_range': (start_date != end_date),
+        'locked_periods': sorted(await _locked_attendance_periods(
+            db, start_date.strftime('%Y-%m'), end_date.strftime('%Y-%m')
+        )),
         'summary': summary,
         'employees': people,
         'late_tolerance_minutes': tolerance_minutes,
@@ -1667,6 +1693,17 @@ class ManualAttendanceCreateRequest(BaseModel):
     reason: str
 
 
+class AttendanceAbsenceRequest(BaseModel):
+    employee_id: int
+    work_date: date
+    reason: str
+
+
+class BatchAttendanceAbsenceRequest(BaseModel):
+    schedule_ids: list[int] = Field(min_length=1, max_length=100)
+    reason: str
+
+
 def _parse_wall_datetime_input(raw_val: str, base_date: date, field_label: str) -> datetime:
     val = (raw_val or "").strip()
     if not val:
@@ -1727,26 +1764,23 @@ def _validate_and_resolve_in_out_datetimes(
     return in_dt, out_dt
 
 
+async def _locked_attendance_periods(db: AsyncSession, start_period: str, end_period: str) -> dict[str, str]:
+    rows = (await db.execute(text('''
+        SELECT salary_period, MAX(payment_status::text)
+        FROM payrolls
+        WHERE salary_period BETWEEN :start AND :end AND payment_status IN ('CONFIRMED', 'PAID')
+        GROUP BY salary_period
+    '''), {'start': start_period, 'end': end_period})).all()
+    return dict(rows)
+
+
 async def _ensure_period_editable_and_flag_draft_payroll(
     db: AsyncSession,
     employee_id: int,
     work_date_val: date,
 ) -> str:
     period_str = work_date_val.strftime("%Y-%m")
-    locked = (
-        await db.execute(
-            text(
-                """
-                SELECT payment_status
-                FROM payrolls
-                WHERE salary_period = :period
-                  AND payment_status IN ('CONFIRMED', 'PAID')
-                LIMIT 1
-                """
-            ),
-            {"period": period_str},
-        )
-    ).scalar_one_or_none()
+    locked = (await _locked_attendance_periods(db, period_str, period_str)).get(period_str)
     if locked:
         raise HTTPException(
             409,
@@ -1986,21 +2020,7 @@ async def get_employee_day_context(
     ]
 
     period_str = work_date.strftime("%Y-%m")
-    period_locked = bool(
-        (
-            await db.execute(
-                text(
-                    """
-                    SELECT 1 FROM payrolls
-                    WHERE salary_period = :period
-                      AND payment_status IN ('CONFIRMED', 'PAID')
-                    LIMIT 1
-                    """
-                ),
-                {"period": period_str},
-            )
-        ).scalar_one_or_none()
-    )
+    period_locked = bool(await _locked_attendance_periods(db, period_str, period_str))
 
     stores = [
         dict(r)
@@ -2031,6 +2051,188 @@ async def get_employee_day_context(
             for code, label in VERIFICATION_SOURCE_LABELS.items()
         ],
     }
+
+
+@router.post('/attendance-days/absent', status_code=201)
+async def mark_attendance_day_absent(
+    body: AttendanceAbsenceRequest,
+    user=Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if not {'HR_MANAGER', 'DIRECTOR'}.intersection(user.get('roles') or []):
+        raise HTTPException(403, 'Bạn không có quyền ghi nhận vắng.')
+
+    reason = body.reason.strip()
+    if len(reason) < 5:
+        raise HTTPException(400, 'Lý do ghi nhận vắng phải có ít nhất 5 ký tự.')
+
+    params = {'eid': body.employee_id, 'day': body.work_date}
+    employee = (await db.execute(text('''
+        SELECT join_date, resignation_date FROM employees WHERE employee_id = :eid FOR UPDATE
+    '''), params)).mappings().one_or_none()
+    if not employee:
+        raise HTTPException(404, 'Không tìm thấy nhân viên.')
+
+    now = local_now()
+    if (body.work_date > now.date()
+        or employee['join_date'] and body.work_date < employee['join_date']
+        or employee['resignation_date'] and body.work_date > employee['resignation_date']
+    ):
+        raise HTTPException(409, 'Ngày ghi nhận vắng phải thuộc thời gian làm việc của nhân viên và không ở tương lai.')
+
+    schedules = (await db.execute(text('''
+        SELECT ws.schedule_id, ws.starts_at, ws.ends_at, sh.start_time, sh.end_time
+        FROM work_schedules ws JOIN work_shifts sh USING (shift_id)
+        WHERE ws.employee_id = :eid AND ws.work_date = :day AND ws.cancelled_at IS NULL
+    '''), params)).mappings().all()
+    if not schedules or any(
+        (shift['ends_at'] if shift['starts_at'] and shift['ends_at']
+         else interval(body.work_date, shift['start_time'], shift['end_time'])[1]) > now
+        for shift in schedules
+    ):
+        raise HTTPException(409, 'Chỉ có thể ghi nhận vắng sau khi tất cả ca được xếp trong ngày đã kết thúc.')
+
+    conflict = (await db.execute(text('''
+        SELECT EXISTS (SELECT 1 FROM attendances WHERE employee_id = :eid AND work_date = :day)
+            OR EXISTS (
+                SELECT 1 FROM leave_requests
+                WHERE employee_id = :eid AND status = 'HR_APPROVED' AND :day BETWEEN start_date AND end_date
+            )
+    '''), params)).scalar_one()
+    if conflict:
+        raise HTTPException(409, 'Ngày này đã có dữ liệu chấm công hoặc phép đã duyệt. Vui lòng tải lại để đối soát.')
+
+    await _ensure_period_editable_and_flag_draft_payroll(db, body.employee_id, body.work_date)
+    await _record_scheduled_absences(db, [s['schedule_id'] for s in schedules], reason, user)
+    await db.commit()
+    return {'message': 'Đã ghi nhận vắng.'}
+
+
+async def _record_scheduled_absences(db, schedule_ids, reason, user):
+    reviewer = user.get('full_name') or user.get('username')
+    review = {
+        'review_status': 'RESOLVED', 'review_decision': 'CONFIRMED_ABSENT', 'version': 1,
+        'reason': reason, 'reviewed_by_id': user['user_id'],
+        'reviewed_by_name': reviewer, 'reviewed_at': local_now().isoformat(),
+    }
+    audit = {
+        'version': 1, 'action': 'ATTENDANCE_MARK_ABSENT', 'decision': 'CONFIRMED_ABSENT',
+        'reason': reason, 'user_id': user['user_id'], 'user_name': reviewer, 'timestamp': review['reviewed_at'],
+    }
+    await db.execute(text('''
+        WITH recorded AS (
+            INSERT INTO attendances (
+                employee_id, store_id, shift_id, work_date, status, notes,
+                late_minutes, early_minutes, actual_work_hours, overtime_hours, attendance_context
+            )
+            SELECT employee_id, store_id, shift_id, work_date, 'ABSENT', :reason, 0, 0, 0, 0,
+                jsonb_build_object('version', 1, 'schedule_status', 'MATCHED',
+                    'planned', jsonb_build_object('schedule_id', schedule_id),
+                    'hr_review', CAST(:review AS jsonb), 'audit_history', jsonb_build_array(CAST(:audit AS jsonb)))
+            FROM work_schedules WHERE schedule_id = ANY(:schedule_ids)
+            RETURNING attendance_id, employee_id, store_id, shift_id, work_date, status, notes, attendance_context
+        )
+        INSERT INTO audit_logs (user_id, action, entity_name, entity_id, new_values, created_at, ip_address)
+        SELECT :user_id, 'ATTENDANCE_MARK_ABSENT', 'attendances', attendance_id::text,
+            to_jsonb(recorded), NOW(), :client_ip
+        FROM recorded
+    ''').bindparams(client_ip=client_ip_var.get()), {
+        'reason': reason,
+        'schedule_ids': schedule_ids,
+        'user_id': user['user_id'],
+        'review': json.dumps(review),
+        'audit': json.dumps(audit),
+    })
+
+
+@router.post('/attendance-days/absent/batch')
+async def confirm_suspected_absences(
+    body: BatchAttendanceAbsenceRequest,
+    user=Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if not {'HR_MANAGER', 'DIRECTOR'}.intersection(user.get('roles') or []):
+        raise HTTPException(403, 'Bạn không có quyền ghi nhận vắng.')
+    reason = body.reason.strip()
+    if len(reason) < 5:
+        raise HTTPException(400, 'Lý do ghi nhận vắng phải có ít nhất 5 ký tự.')
+
+    requested = set(body.schedule_ids)
+    assignments = (await db.execute(text('''
+        SELECT schedule_id, employee_id, work_date FROM work_schedules
+        WHERE schedule_id = ANY(:ids) ORDER BY employee_id, schedule_id
+    '''), {'ids': list(requested)})).mappings().all()
+    skipped = [
+        {'schedule_id': sid, 'reason': 'Không còn tìm thấy ca được xếp.'}
+        for sid in sorted(requested - {row['schedule_id'] for row in assignments})
+    ]
+    confirmed = []
+    for assignment in assignments:
+        try:
+            async with db.begin_nested():
+                await _confirm_suspected_shift(db, assignment, reason, user)
+        except HTTPException as exc:
+            skipped.append({'schedule_id': assignment['schedule_id'], 'reason': exc.detail})
+        else:
+            confirmed.append(assignment['schedule_id'])
+    await db.commit()
+    return {'confirmed': confirmed, 'skipped': skipped}
+
+
+async def _confirm_suspected_shift(db, assignment, reason, user):
+    sid, eid, work_date = assignment['schedule_id'], assignment['employee_id'], assignment['work_date']
+    params = {'eid': eid, 'day': work_date}
+    employee = (await db.execute(text('''
+        SELECT join_date, resignation_date FROM employees WHERE employee_id = :eid FOR UPDATE
+    '''), params)).mappings().one_or_none()
+    now = local_now()
+    if (not employee or work_date > now.date()
+        or employee['join_date'] and work_date < employee['join_date']
+        or employee['resignation_date'] and work_date > employee['resignation_date']
+    ):
+        raise HTTPException(409, 'Ngày này không thuộc thời gian làm việc của nhân viên.')
+
+    schedules = [dict(row) for row in (await db.execute(text('''
+        SELECT ws.schedule_id, ws.shift_id, ws.store_id, ws.starts_at, ws.ends_at,
+               sh.shift_name, sh.start_time, sh.end_time
+        FROM work_schedules ws JOIN work_shifts sh USING (shift_id)
+        WHERE ws.employee_id = :eid AND ws.work_date = :day AND ws.cancelled_at IS NULL
+    '''), params)).mappings().all()]
+    if not any(shift['schedule_id'] == sid for shift in schedules):
+        raise HTTPException(409, 'Ca đã bị hủy hoặc thay đổi.')
+    for shift in schedules:
+        if not (shift['starts_at'] and shift['ends_at']):
+            shift['starts_at'], shift['ends_at'] = interval(work_date, shift['start_time'], shift['end_time'])
+
+    approved_leave = (await db.execute(text('''
+        SELECT EXISTS (
+            SELECT 1 FROM leave_requests
+            WHERE employee_id = :eid AND status = 'HR_APPROVED' AND :day BETWEEN start_date AND end_date
+        )
+    '''), params)).scalar_one()
+    if approved_leave:
+        raise HTTPException(409, 'Ngày đã có phép được duyệt.')
+
+    sessions = [dict(row) for row in (await db.execute(text('''
+        SELECT a.attendance_id, a.shift_id, a.store_id, sh.shift_name, a.status,
+               a.check_in_time, a.check_out_time, a.attendance_context,
+               a.attendance_context->'hr_review'->>'review_decision' = 'EXCLUDED_INVALID' AS is_excluded
+        FROM attendances a LEFT JOIN work_shifts sh USING (shift_id)
+        WHERE a.employee_id = :eid AND a.work_date = :day
+    '''), params)).mappings().all()]
+    if sid not in calendar_day(schedules, sessions, [], now)['suspected_absences']:
+        raise HTTPException(409, 'Ca không còn nghi vắng. Có thể đã có dữ liệu chấm công hoặc cần đối soát.')
+    existing = [session for session in sessions if (session_schedule(schedules, session) or {}).get('schedule_id') == sid]
+    if len(existing) > 1 or any(session['status'] == 'ABSENT' for session in existing):
+        raise HTTPException(409, 'Ca có nhiều bản ghi cần đối soát hoặc đã được ghi nhận vắng.')
+    if existing:
+        await _resolve_attendance_session(
+            existing[0]['attendance_id'], ResolveSessionRequest(decision='CONFIRMED_ABSENT', reason=reason),
+            user, db, commit=False,
+        )
+    else:
+        await _ensure_period_editable_and_flag_draft_payroll(db, eid, work_date)
+        await _record_scheduled_absences(db, [sid], reason, user)
 
 
 @router.post('/attendance-sessions/manual', status_code=201)
@@ -2346,6 +2548,10 @@ async def resolve_attendance_session(
     user=Depends(get_current_user),
     db: AsyncSession=Depends(get_db)
 ):
+    return await _resolve_attendance_session(session_id, body, user, db, commit=True)
+
+
+async def _resolve_attendance_session(session_id, body, user, db, *, commit):
     """
     ATT-UI-04: HR Review & Resolution for Abnormal Attendance Session.
     Supports explicit HR decisions with optimistic locking,
@@ -2358,6 +2564,8 @@ async def resolve_attendance_session(
         'TIME_ADJUSTED',
         'CONFIRMED_LATE',
         'SHIFT_REASSIGNED',
+        'CONFIRMED_ABSENT',
+        'INVALIDATED_PUNCHES_ABSENT',
         'EXCLUDED_INVALID',
         'NEEDS_MORE_INFO',
     )
@@ -2376,6 +2584,14 @@ async def resolve_attendance_session(
     user_roles = user.get("roles") or []
     if not any(r in user_roles for r in ('HR_MANAGER', 'DIRECTOR')):
         raise HTTPException(403, "Bạn không có quyền thao tác chức năng này.")
+
+    confirms_absence = decision in ('CONFIRMED_ABSENT', 'INVALIDATED_PUNCHES_ABSENT')
+    invalidates_punches = decision == 'INVALIDATED_PUNCHES_ABSENT'
+    await db.execute(text('''
+        SELECT employee_id FROM employees
+        WHERE employee_id = (SELECT employee_id FROM attendances WHERE attendance_id = :session_id)
+        FOR UPDATE
+    '''), {"session_id": session_id})
 
     # Fetch session with lock
     row = (await db.execute(text('''
@@ -2422,10 +2638,58 @@ async def resolve_attendance_session(
     if body.version is not None and body.version != current_version:
         raise HTTPException(409, "Phiên chấm công đã được cập nhật bởi một người dùng khác. Vui lòng tải lại trang.")
 
+    if confirms_absence:
+        has_punches = bool(session_dict['check_in_time'] or session_dict['check_out_time'])
+        if has_punches and not invalidates_punches:
+            raise HTTPException(409, 'Phiên đã có giờ chấm công. Vui lòng đối soát giờ vào hoặc giờ ra.')
+        if invalidates_punches and not has_punches:
+            raise HTTPException(409, 'Phiên không còn giờ chấm công cần loại. Vui lòng tải lại để kiểm tra.')
+
+        absence_params = {
+            'eid': session_dict['employee_id'], 'day': session_dict['work_date'],
+            'store': session_dict['store_id'], 'shift': session_dict['shift_id'], 'session_id': session_id,
+            'planned_id': str((ctx.get('planned') or {}).get('schedule_id') or ''),
+        }
+        schedule = (await db.execute(text('''
+            SELECT ws.schedule_id, ws.shift_id, ws.store_id, ws.starts_at, ws.ends_at, sh.start_time, sh.end_time
+            FROM work_schedules ws JOIN work_shifts sh USING (shift_id)
+            WHERE ws.employee_id = :eid AND ws.work_date = :day AND ws.cancelled_at IS NULL
+                AND (ws.schedule_id::text = :planned_id OR
+                    (:planned_id = '' AND ws.store_id = :store AND ws.shift_id = :shift))
+        '''), absence_params)).mappings().one_or_none()
+        if not schedule:
+            raise HTTPException(409, 'Phiên này chưa khớp một ca được xếp trong ngày.')
+        shift_end = schedule['ends_at'] if schedule['starts_at'] and schedule['ends_at'] else interval(
+            session_dict['work_date'], schedule['start_time'], schedule['end_time']
+        )[1]
+        now = local_now()
+        if session_dict['work_date'] > now.date() or shift_end > now:
+            raise HTTPException(409, 'Chỉ có thể xác nhận vắng sau khi ca đã kết thúc.')
+        absence_params.update(store=schedule['store_id'], shift=schedule['shift_id'], planned_id=str(schedule['schedule_id']))
+        conflict = (await db.execute(text('''
+            SELECT EXISTS (
+                SELECT 1 FROM leave_requests
+                WHERE employee_id = :eid AND status = 'HR_APPROVED' AND :day BETWEEN start_date AND end_date
+            ) OR EXISTS (
+                SELECT 1 FROM attendances
+                WHERE employee_id = :eid AND work_date = :day
+                    AND ((store_id = :store AND shift_id = :shift)
+                        OR attendance_context->'planned'->>'schedule_id' = :planned_id)
+                    AND attendance_id != :session_id
+                    AND (check_in_time IS NOT NULL OR check_out_time IS NOT NULL OR status = 'ABSENT')
+            )
+        '''), absence_params)).scalar_one()
+        if conflict:
+            raise HTTPException(409, 'Đã có phép được duyệt hoặc bản ghi chấm công khác cho ca này.')
+        ctx['planned'] = {**(ctx.get('planned') or {}), 'schedule_id': schedule['schedule_id']}
+        ctx['schedule_status'] = 'MATCHED'
+        previous_actual_shift = ctx.pop('actual', None)
+
     tolerance_minutes, _ = await get_late_policy_settings(db)
 
     old_values = {
         "shift_id": session_dict["shift_id"],
+        "store_id": session_dict["store_id"],
         "check_in_time": session_dict.get("check_in_time"),
         "check_out_time": session_dict.get("check_out_time"),
         "late_minutes": session_dict["late_minutes"],
@@ -2435,20 +2699,15 @@ async def resolve_attendance_session(
         "status": session_dict["status"],
         "hr_review": current_hr_review
     }
+    if confirms_absence and previous_actual_shift:
+        old_values["actual_shift"] = previous_actual_shift
 
-    if session_dict.get("work_date") and decision in (
-        "CLOSED_AT_SHIFT_END",
-        "TIME_ADJUSTED",
-        "SHIFT_REASSIGNED",
-        "EXCLUDED_INVALID",
-        "CONFIRMED_RAW_WORK",
-        "NEEDS_MORE_INFO",
-    ):
+    if session_dict.get("work_date"):
         await _ensure_period_editable_and_flag_draft_payroll(
             db, int(session_dict["employee_id"]), session_dict["work_date"]
         )
 
-    new_shift_id = session_dict["shift_id"]
+    new_shift_id = schedule["shift_id"] if confirms_absence else session_dict["shift_id"]
     new_late_minutes = session_dict["late_minutes"]
     new_early_minutes = session_dict["early_minutes"]
     closed_check_out_iso: str | None = None
@@ -2465,6 +2724,9 @@ async def resolve_attendance_session(
                 f"Nguồn xác nhận không hợp lệ. Phải thuộc: {', '.join(VERIFICATION_SOURCE_LABELS.keys())}",
             )
         ver_source_clean = cand_src
+
+    if invalidates_punches and (len(reason) < 5 or not ver_source_clean or not evidence_ref_clean):
+        raise HTTPException(400, 'Nhập lý do ít nhất 5 ký tự, nguồn xác nhận và tham chiếu minh chứng.')
 
     if decision == 'TIME_ADJUSTED':
         if len(reason) < 5:
@@ -2732,7 +2994,7 @@ async def resolve_attendance_session(
         new_hr_review.update(raw_work_credit(session_dict))
     elif decision == 'CLOSED_AT_SHIFT_END' and closed_check_out_iso:
         new_hr_review["closed_check_out_time"] = closed_check_out_iso
-    elif decision == 'TIME_ADJUSTED':
+    elif decision == 'TIME_ADJUSTED' or confirms_absence:
         # Bảo toàn mốc máy chấm gốc ban đầu qua nhiều lần chỉnh sửa
         orig_in = current_hr_review.get("original_check_in_time")
         if orig_in is None and session_dict.get("check_in_time") is not None:
@@ -2746,8 +3008,9 @@ async def resolve_attendance_session(
             )
         new_hr_review["original_check_in_time"] = orig_in
         new_hr_review["original_check_out_time"] = orig_out
-        new_hr_review["adjusted_check_in_time"] = adjusted_check_in_iso
-        new_hr_review["adjusted_check_out_time"] = adjusted_check_out_iso
+        if decision == 'TIME_ADJUSTED':
+            new_hr_review["adjusted_check_in_time"] = adjusted_check_in_iso
+            new_hr_review["adjusted_check_out_time"] = adjusted_check_out_iso
 
     if ver_source_clean:
         new_hr_review["verification_source"] = ver_source_clean
@@ -2768,7 +3031,7 @@ async def resolve_attendance_session(
     }
     if closed_check_out_iso:
         audit_entry["closed_check_out_time"] = closed_check_out_iso
-    if adjusted_check_in_iso or adjusted_check_out_iso:
+    if adjusted_check_in_iso or adjusted_check_out_iso or invalidates_punches:
         audit_entry["previous_check_in_time"] = (
             _as_vietnam_datetime(session_dict["check_in_time"]).isoformat()
             if session_dict.get("check_in_time")
@@ -2792,6 +3055,16 @@ async def resolve_attendance_session(
     ctx["hr_review"] = new_hr_review
     ctx["audit_history"] = audit_history
 
+    if confirms_absence:
+        await db.execute(text('''
+            UPDATE attendances
+            SET status = 'ABSENT', check_in_time = NULL, check_out_time = NULL,
+                shift_id = :shift_id, store_id = :store_id,
+                actual_work_hours = 0, overtime_hours = 0,
+                late_minutes = 0, early_minutes = 0
+            WHERE attendance_id = :session_id
+        '''), {"session_id": session_id, "shift_id": new_shift_id, "store_id": schedule["store_id"]})
+
     await db.execute(text('''
         UPDATE attendances
         SET attendance_context = CAST(:ctx AS jsonb),
@@ -2813,7 +3086,8 @@ async def resolve_attendance_session(
         "new_vals": json.dumps(new_hr_review, default=str)
     })
 
-    await db.commit()
+    if commit:
+        await db.commit()
 
     # Re-fetch session to return updated state
     updated_row = (await db.execute(text('''

@@ -31,7 +31,7 @@ import {
 } from '../utils/formatters'
 import { api } from '../services/api'
 import { canAccessPath } from '../constants/navigation'
-import { EmployeeAttendanceCalendarPanel } from './MonthlyAttendanceCalendar'
+import { AttendanceLeaveReference, EmployeeAttendanceCalendarPanel, type AttendanceLeave } from './MonthlyAttendanceCalendar'
 
 export type TabType = 'ALL' | 'LATE' | 'GRACE' | 'EARLY' | 'REVIEW'
 export type DecisionType =
@@ -40,9 +40,27 @@ export type DecisionType =
   | 'TIME_ADJUSTED'
   | 'CONFIRMED_LATE'
   | 'SHIFT_REASSIGNED'
+  | 'CONFIRMED_ABSENT'
+  | 'INVALIDATED_PUNCHES_ABSENT'
   | 'EXCLUDED_INVALID'
   | 'NEEDS_MORE_INFO'
   | 'MANUAL_SUPPLEMENT'
+
+export function defaultAttendanceDecision(session: {
+  review_decision?: string | null
+  status?: string | null
+  check_in_time?: string | null
+  check_out_time?: string | null
+}): DecisionType {
+  if (session.review_decision === 'MANUAL_SUPPLEMENT') return 'TIME_ADJUSTED'
+  if (session.review_decision === 'INVALIDATED_PUNCHES_ABSENT') return 'CONFIRMED_ABSENT'
+  if (session.review_decision && session.review_decision !== 'PENDING') {
+    return session.review_decision as DecisionType
+  }
+  if (session.status === 'ABSENT') return 'CONFIRMED_ABSENT'
+  if (!session.check_in_time) return 'NEEDS_MORE_INFO'
+  return session.check_out_time ? 'CONFIRMED_RAW_WORK' : 'CLOSED_AT_SHIFT_END'
+}
 
 export interface VerificationSourceOption {
   code: string
@@ -135,6 +153,8 @@ export interface AttendanceSession {
   net_duration_minutes?: number | null
   break_minutes?: number | null
   actual_work_hours?: number | null
+  status?: string
+  notes?: string | null
   payable_hours?: number | null
   late_minutes?: number | null
   early_minutes?: number | null
@@ -219,11 +239,23 @@ export interface EmployeeSummary {
   scheduled_hours?: number
   needs_review_session_count?: number
   sessions?: AttendanceSession[]
+  leave_requests?: (AttendanceLeave & { start_date: string; end_date: string })[]
+}
+
+function approvedLeaveForSession(session: AttendanceSession, requests: EmployeeSummary['leave_requests']) {
+  if (!session.status?.endsWith('_LEAVE') || !requests?.length) return []
+  const date = String(session.work_date).slice(0, 10)
+  const requestId = session.notes?.match(/Đơn nghỉ phép #(\d+)/i)?.[1]
+  return requests.filter(leave =>
+    leave.start_date <= date && leave.end_date >= date &&
+    (requestId ? leave.request_id === Number(requestId) : leave.is_paid === (session.status !== 'UNPAID_LEAVE')),
+  )
 }
 
 interface EmployeeAttendanceDetailModalProps {
   employee: EmployeeSummary
   period: string
+  periodLocked: boolean
   isAdmin?: boolean
   isStoreManager?: boolean
   currentUser?: any
@@ -292,6 +324,8 @@ export function AttendanceResolutionModal({
     session.check_in_time &&
       (!session.check_out_time || session.review_decision === 'CLOSED_AT_SHIFT_END')
   )
+  const noPunches = !session.check_in_time && !session.check_out_time
+  const invalidatesPunches = decision === 'INVALIDATED_PUNCHES_ABSENT'
   const shiftEndPreview = (
     session.scheduled_end ||
     session.attendance_context?.actual?.end_time ||
@@ -299,6 +333,22 @@ export function AttendanceResolutionModal({
   ).slice(0, 5)
   const shiftNamePreview =
     session.shift_name || session.attendance_context?.actual?.shift_name || 'ca được phân'
+  const verificationFields = (
+    <div className="att-form-grid-2">
+      <label className="att-form-field">
+        <span>Nguồn xác nhận / Bằng chứng <span className="att-required-mark">*</span></span>
+        <select value={verificationSource} onChange={e => onVerificationSourceChange?.(e.target.value)}>
+          <option value="" disabled>Chọn nguồn xác nhận</option>
+          {verificationSources.map(src => <option key={src.code} value={src.code}>{src.label}</option>)}
+        </select>
+      </label>
+      <label className="att-form-field">
+        <span>Tham chiếu minh chứng {invalidatesPunches && <span className="att-required-mark">*</span>}</span>
+        <input type="text" value={evidenceRef} onChange={e => onEvidenceRefChange?.(e.target.value)}
+          placeholder="VD: BB-202611-05, Camera Quầy 1..." />
+      </label>
+    </div>
+  )
 
   return (
     <div
@@ -349,8 +399,10 @@ export function AttendanceResolutionModal({
             <div>
               <div className="att-info-item-label">Check-in → Check-out</div>
               <div className="att-info-item-value">
-                {formatTime(session.check_in_time)} →{' '}
-                {session.check_out_time ? formatTime(session.check_out_time) : 'Chưa checkout'}
+                {noPunches ? (session.status === 'ABSENT' ? 'Vắng đã ghi nhận' : 'Chưa có giờ vào / ra') : <>
+                  {formatTime(session.check_in_time)} →{' '}
+                  {session.check_out_time ? formatTime(session.check_out_time) : 'Chưa checkout'}
+                </>}
               </div>
             </div>
             <div>
@@ -424,6 +476,16 @@ export function AttendanceResolutionModal({
               </span>
             </label>
             <div className="att-decision-cards-grid">
+              {noPunches && <label className={`att-decision-card ${decision === 'CONFIRMED_ABSENT' ? 'is-selected' : ''}`}>
+                <div className="att-decision-card-top">
+                  <span className="att-decision-radio-label">
+                    <input type="radio" name="decision" checked={decision === 'CONFIRMED_ABSENT'}
+                      onChange={() => onDecisionChange('CONFIRMED_ABSENT')} />
+                    <strong>Xác nhận vắng</strong>
+                  </span>
+                </div>
+                <div className="att-decision-desc">Dùng khi đã xác minh nhân viên vắng ca. Ca đã kết thúc sẽ được ghi nhận 0 giờ công.</div>
+              </label>}
               {/* Quyết định A: xác nhận công thực tế từ dữ liệu thô */}
               <div
                 className={`att-decision-card ${
@@ -543,32 +605,7 @@ export function AttendanceResolutionModal({
                       </div>
                     </div>
 
-                    <div className="att-form-grid-2">
-                      <div className="att-form-field">
-                        <label>
-                          Nguồn xác nhận / Bằng chứng <span className="att-required-mark">*</span>
-                        </label>
-                        <select
-                          value={verificationSource}
-                          onChange={e => onVerificationSourceChange?.(e.target.value)}
-                        >
-                          {verificationSources.map(src => (
-                            <option key={src.code} value={src.code}>
-                              {src.label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div className="att-form-field">
-                        <label>Mã biên bản / Tham chiếu minh chứng</label>
-                        <input
-                          type="text"
-                          value={evidenceRef}
-                          onChange={e => onEvidenceRefChange?.(e.target.value)}
-                          placeholder="VD: BB-202611-05, Camera Quầy 1..."
-                        />
-                      </div>
-                    </div>
+                    {verificationFields}
 
                     {availableShifts.length > 0 && (
                       <div className="att-form-field">
@@ -663,6 +700,20 @@ export function AttendanceResolutionModal({
                   </div>
                 )}
               </div>
+
+              {!noPunches && <div className={`att-decision-card ${invalidatesPunches ? 'is-selected' : ''}`}>
+                <label className="att-decision-radio-label">
+                  <input type="radio" name="decision" checked={invalidatesPunches} onChange={() => {
+                    onDecisionChange('INVALIDATED_PUNCHES_ABSENT')
+                    onVerificationSourceChange?.('')
+                    onEvidenceRefChange?.('')
+                    onReasonChange('')
+                  }} />
+                  <strong>Loại giờ chấm công sai và xác nhận vắng</strong>
+                </label>
+                <div className="att-decision-desc">Dùng khi đã xác minh nhân viên vắng ca dù có giờ chấm công. Ca được tính 0 giờ công và giờ gốc được lưu trong lịch sử.</div>
+                {invalidatesPunches && <div className="att-time-adjust-box">{verificationFields}</div>}
+              </div>}
 
               {/* EXCLUDED_INVALID */}
               <div
@@ -761,7 +812,7 @@ export function AttendanceResolutionModal({
             type="button"
             className="btn btn-primary btn-sm"
             onClick={onSubmit}
-            disabled={isSubmitting}
+            disabled={isSubmitting || (invalidatesPunches && (reason.trim().length < 5 || !verificationSource || !evidenceRef.trim()))}
             style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
           >
             <CheckCircle2 size={14} />
@@ -797,6 +848,8 @@ function AttendanceConfirmModal({
     TIME_ADJUSTED: 'Điều chỉnh giờ vào / ra thực tế',
     CONFIRMED_LATE: 'HR xác nhận đi trễ',
     SHIFT_REASSIGNED: 'HR xác nhận điều chỉnh ca',
+    CONFIRMED_ABSENT: 'Xác nhận vắng',
+    INVALIDATED_PUNCHES_ABSENT: 'Loại giờ chấm công sai và xác nhận vắng',
     EXCLUDED_INVALID: 'Loại trừ phiên khỏi ngày công',
     NEEDS_MORE_INFO: 'Chưa đủ căn cứ, cần thêm giải trình',
     MANUAL_SUPPLEMENT: 'HR bổ sung ca quên chấm công',
@@ -956,6 +1009,9 @@ function AttendanceAuditHistoryModal({
                       Giờ check-out chốt cuối ca: <strong>{formatTime(entry.closed_check_out_time)}</strong> ({formatDate(entry.closed_check_out_time)})
                     </div>
                   )}
+                  {entry.decision === 'INVALIDATED_PUNCHES_ABSENT' && (
+                    <div>Giờ chấm công đã loại: <strong>{formatTime(entry.previous_check_in_time)} → {formatTime(entry.previous_check_out_time)}</strong></div>
+                  )}
                   {(entry.adjusted_check_in_time || entry.adjusted_check_out_time) && (
                     <div style={{ marginTop: '4px', fontSize: '11px', color: 'var(--status-info)' }}>
                       {entry.decision === 'MANUAL_SUPPLEMENT' ? (
@@ -1001,19 +1057,25 @@ function AttendanceAuditHistoryModal({
  */
 function AttendanceSessionTableRow({
   session,
+  approvedLeaves,
+  canOpenLeave,
   isFirstLateInDay,
   isHighlighted = false,
   isAdmin,
   isStoreManager,
+  periodLocked,
   onOpenResolve,
   onViewRawSession,
   onOpenAuditHistory,
 }: {
   session: AttendanceSession
+  approvedLeaves: AttendanceLeave[]
+  canOpenLeave: boolean
   isFirstLateInDay: boolean
   isHighlighted?: boolean
   isAdmin?: boolean
   isStoreManager?: boolean
+  periodLocked: boolean
   onOpenResolve: (s: AttendanceSession) => void
   onViewRawSession: (s: AttendanceSession) => void
   onOpenAuditHistory: (s: AttendanceSession) => void
@@ -1064,6 +1126,7 @@ function AttendanceSessionTableRow({
     setMenuOpen(true)
   }
 
+  const isAbsent = session.status === 'ABSENT' && !session.is_excluded
   const isValid = !session.needs_hr_review && session.session_quality_status === 'NORMAL'
   const scheduledTime = session.scheduled_start
     ? `${session.scheduled_start.slice(0, 5)} - ${session.scheduled_end?.slice(0, 5) || ''}`
@@ -1073,6 +1136,9 @@ function AttendanceSessionTableRow({
 
   // Phân loại trạng thái đi trễ & phạt
   const getLateStatusMeta = () => {
+    if (isAbsent) {
+      return { variantClass: 'is-excluded', iconKind: 'alertCircle' as const, label: 'Vắng đã ghi nhận', hint: session.hr_review?.reason ?? session.notes ?? undefined }
+    }
     if (session.review_decision === 'CONFIRMED_RAW_WORK') {
       return {
         variantClass: 'is-raw-work',
@@ -1234,6 +1300,14 @@ function AttendanceSessionTableRow({
           badgeClass: 'is-excluded',
           description: 'HR đã xác định phiên không hợp lệ và loại trừ khỏi bảng công.',
         }
+      case 'CONFIRMED_ABSENT':
+      case 'INVALIDATED_PUNCHES_ABSENT':
+        return {
+          label: 'HR: Xác nhận vắng',
+          variantClass: 'is-excluded',
+          badgeClass: 'is-excluded',
+          description: 'HR đã xác nhận nhân viên vắng ca.',
+        }
       case 'NEEDS_MORE_INFO':
         return {
           label: 'HR: Cần thêm TT',
@@ -1287,13 +1361,16 @@ function AttendanceSessionTableRow({
       </td>
       <td>
         {session.attendance_context?.actual?.shift_name || session.shift_name || 'Chưa xác định'}
+        {approvedLeaves.map(leave => <span className="attendance-session-leave" key={leave.request_id}>
+          <AttendanceLeaveReference leave={leave} canOpenLeave={canOpenLeave} compact />
+        </span>)}
       </td>
       <td style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>{scheduledTime}</td>
-      <td>
+      <td>{isAbsent ? 'Vắng' : <>
         <span>{formatTime(session.check_in_time)}</span>
         <span style={{ color: 'var(--text-tertiary)', margin: '0 4px' }}>→</span>
         <span>{session.check_out_time ? formatTime(session.check_out_time) : 'Chưa ra'}</span>
-      </td>
+      </>}</td>
       <td style={{ textAlign: 'center' }}>
         <div style={{ fontWeight: 700, fontSize: '13px', color: 'var(--text-primary)' }}>
           {hasPayableHours ? `${Math.max(0, payableHours).toFixed(2)}h công` : 'Chưa tính'}
@@ -1301,7 +1378,7 @@ function AttendanceSessionTableRow({
         <div style={{ fontSize: '10.5px', color: 'var(--text-tertiary)', marginTop: '2px' }}>
           {session.raw_duration_minutes ? (
             <span>Có mặt: {formatDurationMinutes(session.raw_duration_minutes)}</span>
-          ) : (
+          ) : !isAbsent && (
             <span>Chưa checkout</span>
           )}
         </div>
@@ -1330,7 +1407,9 @@ function AttendanceSessionTableRow({
           fontVariantNumeric: 'tabular-nums',
         }}
       >
-        {session.is_valid_late ? (
+        {isAbsent ? (
+          <span>Vắng</span>
+        ) : session.is_valid_late ? (
           <span style={{ color: 'var(--status-error)', fontWeight: 700 }}>
             Trễ {session.late_minutes}p
           </span>
@@ -1411,6 +1490,7 @@ function AttendanceSessionTableRow({
           <button
             type="button"
             className={`btn btn-sm ${actionBtnClass}`}
+            disabled={periodLocked}
             onClick={() => {
               if (isStoreManager) {
                 toast.error('Bạn không có quyền thao tác chức năng này')
@@ -1428,7 +1508,7 @@ function AttendanceSessionTableRow({
               cursor: isStoreManager ? 'not-allowed' : 'pointer',
               opacity: isStoreManager ? 0.65 : 1,
             }}
-            title={actionBtnTitle}
+            title={periodLocked ? 'Kỳ lương đã khóa' : actionBtnTitle}
           >
             {actionBtnIcon}
             <span>{actionBtnText}</span>
@@ -1634,7 +1714,7 @@ function ManualAttendanceSupplementModal({
   }
 
   const openSessionInDay = dayContext?.existing_sessions?.find(
-    s => !s.check_out_time && s.review_decision !== 'EXCLUDED_INVALID'
+    s => s.check_in_time && !s.check_out_time && s.review_decision !== 'EXCLUDED_INVALID'
   )
   const hasApprovedLeave = Boolean(dayContext?.approved_leaves?.length)
   const isPeriodLocked = Boolean(dayContext?.period_locked)
@@ -1999,6 +2079,7 @@ function ManualAttendanceSupplementModal({
 export function EmployeeAttendanceDetailModal({
   employee,
   period,
+  periodLocked,
   isAdmin,
   isStoreManager,
   currentUser,
@@ -2010,6 +2091,7 @@ export function EmployeeAttendanceDetailModal({
   onSessionResolved,
 }: EmployeeAttendanceDetailModalProps) {
   const [searchParams] = useSearchParams()
+  const canOpenLeave = canAccessPath('/leave', currentUser)
   // Chỉ HR và Giám đốc được xử lý phiên chấm công (backend chặn cả CHT lẫn ADMIN).
   const cannotResolve = Boolean(
     isStoreManager ||
@@ -2121,22 +2203,14 @@ export function EmployeeAttendanceDetailModal({
   }, [])
 
   const handleOpenResolve = (s: AttendanceSession) => {
+    if (periodLocked) return
     if (cannotResolve) {
       toast.error('Bạn không có quyền thao tác chức năng này')
       return
     }
     setResolvingSession(s)
-    const rawExisting = s.review_decision && s.review_decision !== 'PENDING' ? s.review_decision : ''
-    const existingDecision: DecisionType =
-      rawExisting === 'MANUAL_SUPPLEMENT'
-        ? 'TIME_ADJUSTED'
-        : rawExisting
-        ? (rawExisting as DecisionType)
-        : !s.check_out_time
-        ? 'CLOSED_AT_SHIFT_END'
-        : 'CONFIRMED_RAW_WORK'
-    setResolutionDecision(existingDecision)
-    setResolutionReason(s.hr_review?.reason || '')
+    setResolutionDecision(defaultAttendanceDecision(s))
+    setResolutionReason(s.hr_review?.reason || (s.status === 'ABSENT' ? s.notes || '' : ''))
     setResolutionNewShiftId(
       s.hr_review?.new_shift_id || s.shift_id || (availableShifts[0]?.shift_id ?? '')
     )
@@ -2154,6 +2228,7 @@ export function EmployeeAttendanceDetailModal({
   }
 
   const handleExecuteResolution = async () => {
+    if (periodLocked) return
     if (cannotResolve) {
       toast.error('Bạn không có quyền thao tác chức năng này')
       return
@@ -2211,6 +2286,10 @@ export function EmployeeAttendanceDetailModal({
       }
       if (resolutionDecision === 'SHIFT_REASSIGNED' && resolutionNewShiftId) {
         payload.new_shift_id = Number(resolutionNewShiftId)
+      }
+      if (resolutionDecision === 'INVALIDATED_PUNCHES_ABSENT') {
+        payload.verification_source = verificationSource
+        payload.evidence_ref = evidenceRef.trim()
       }
       if (resolutionDecision === 'TIME_ADJUSTED') {
         payload.adjusted_check_in_time = adjustedCheckIn
@@ -2349,6 +2428,7 @@ export function EmployeeAttendanceDetailModal({
               <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
                 Kỳ công Tháng {period}
               </span>
+              {periodLocked && <span className="badge badge-warning">Kỳ lương đã khóa</span>}
             </div>
           </div>
           <div className="att-detail-modal-actions">
@@ -2374,9 +2454,10 @@ export function EmployeeAttendanceDetailModal({
               <button
                 type="button"
                 className="btn btn-secondary btn-sm att-supplement-open-btn"
+                disabled={periodLocked}
                 onClick={() => setShowSupplementModal(true)}
                 style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-                title="Bổ sung ca làm việc khi nhân viên quên check-in hoặc quên cả vào & ra"
+                title={periodLocked ? 'Kỳ lương đã khóa' : 'Bổ sung ca làm việc khi nhân viên quên chấm công'}
               >
                 <PlusCircle size={14} />
                 <span>Bổ sung chấm công</span>
@@ -2584,10 +2665,13 @@ export function EmployeeAttendanceDetailModal({
                       <AttendanceSessionTableRow
                         key={s.attendance_id}
                         session={s}
+                        approvedLeaves={approvedLeaveForSession(s, employee.leave_requests)}
+                        canOpenLeave={canOpenLeave}
                         isFirstLateInDay={isFirstLate}
                         isHighlighted={isHighlighted}
                         isAdmin={isAdmin}
                         isStoreManager={cannotResolve}
+                        periodLocked={periodLocked}
                         onOpenResolve={handleOpenResolve}
                         onViewRawSession={onViewRawSession}
                         onOpenAuditHistory={setAuditViewingSession}
@@ -2672,7 +2756,12 @@ export function EmployeeAttendanceDetailModal({
           period={period}
           revision={calendarRevision}
           selectedDate={focusedWorkDate}
+          canOpenLeave={canOpenLeave}
           onSelect={date => setCalendarSelection({ date })}
+          onAbsenceSaved={cannotResolve || periodLocked ? undefined : () => {
+            setCalendarRevision(revision => revision + 1)
+            onSessionResolved?.()
+          }}
         />}
         </div>
 
@@ -2692,7 +2781,7 @@ export function EmployeeAttendanceDetailModal({
       </div>
 
       {/* HR Resolution Modal */}
-      {resolvingSession && (
+      {resolvingSession && !periodLocked && (
         <AttendanceResolutionModal
           session={resolvingSession}
           availableShifts={availableShifts}
@@ -2743,7 +2832,7 @@ export function EmployeeAttendanceDetailModal({
       )}
 
       {/* HR Manual Supplement Modal */}
-      {showSupplementModal && (
+      {showSupplementModal && !periodLocked && (
         <ManualAttendanceSupplementModal
           employee={employee}
           period={period}
@@ -2766,7 +2855,7 @@ export function EmployeeAttendanceDetailModal({
       )}
 
       {/* Confirm Dialog */}
-      {showConfirmDialog && resolvingSession && (
+      {showConfirmDialog && resolvingSession && !periodLocked && (
         <AttendanceConfirmModal
           session={resolvingSession}
           employeeName={employee.employee_name}

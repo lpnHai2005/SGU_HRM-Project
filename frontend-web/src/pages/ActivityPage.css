@@ -256,6 +256,11 @@
   cursor: pointer;
   box-sizing: border-box;
 }
+.activity-kpi-attendance-gaps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 128px), 1fr));
+  gap: 12px;
+}
 .kpi-card:hover {
   transform: translateY(-2px);
   border-color: var(--primary-color, #2563eb);
@@ -678,10 +683,15 @@
   gap: 4px;
 }
 .activity-session-table .activity-card-proof-badge,
-.activity-session-table .activity-missing-proof-badge {
+.activity-session-table .activity-missing-proof-badge,
+.activity-session-table .status-pill {
   white-space: normal;
   text-align: center;
   justify-content: center;
+}
+.activity-absence-reason {
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
 }
 .activity-session-table .hr-resolve-action-btn {
   margin-top: 6px;
@@ -947,7 +957,11 @@
   white-space: nowrap;
   margin-top: 4px;
 }
-.hr-resolve-action-btn:hover {
+.hr-resolve-action-btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+.hr-resolve-action-btn:hover:not(:disabled) {
   background: var(--status-warning);
   color: #fff;
   border-color: var(--status-warning);

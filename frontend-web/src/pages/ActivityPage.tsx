@@ -11,6 +11,7 @@ import {
   AttendanceResolutionModal,
   DEFAULT_VERIFICATION_SOURCES,
   buildShiftDatetimePair,
+  defaultAttendanceDecision,
   toVietnamDatetimeLocal,
   type DecisionType,
   type ShiftOption,
@@ -25,6 +26,7 @@ export const attendanceLabels: Record<string, string> = {
   EARLY: 'Về sớm',
   LATE_AND_EARLY: 'Đi muộn & về sớm',
   OVERTIME: 'Giờ ngoài ca ghi nhận',
+  ABSENT: 'Vắng đã xác nhận',
   ANNUAL_LEAVE: 'Nghỉ phép',
   UNPAID_LEAVE: 'Nghỉ không lương',
   SICK_LEAVE: 'Nghỉ ốm',
@@ -93,6 +95,8 @@ export type ActivitySession = {
   ot_reconciliation_status?: string | null
   ot_request_status?: string | null
   status: string
+  is_confirmed_absence?: boolean
+  notes?: string | null
   schedule_status: string
   shift_reconciliation?: string
   entry_evaluation?: string
@@ -146,6 +150,7 @@ export type ActivityData = {
   day?: string
   from_date?: string
   to_date?: string
+  locked_periods?: string[]
   is_date_range?: boolean
   summary: Record<string, number>
   employees: Person[]
@@ -335,6 +340,8 @@ export function ActivityPage({
   const [kind, setKind] = useState(search.get('kind') || 'all')
   const [searchTerm, setSearchTerm] = useState('')
   const [data, setData] = useState<ActivityData | null>(null)
+  const lockedPeriods = data?.locked_periods ?? []
+  const isPeriodLocked = (workDate: string) => lockedPeriods.includes(workDate.slice(0, 7))
   const [isExporting, setIsExporting] = useState(false)
   const [sessionDetails, setSessionDetails] = useState<Record<number, ActivitySession[] | 'error'>>({})
   const activeActivity = useRef<object | null>(null)
@@ -392,24 +399,13 @@ export function ActivityPage({
   const canResolveSession = Boolean(user?.roles?.some((role: string) => ['HR_MANAGER', 'DIRECTOR'].includes(role)))
 
   const handleOpenResolveSession = (session: ActivitySession) => {
+    if (isPeriodLocked(session.work_date)) return
     if (isStoreManager) {
       toast.error('Bạn không có quyền thao tác chức năng này')
       return
     }
     setResolvingSession(session)
-    const rawExisting =
-      session.review_decision && session.review_decision !== 'PENDING'
-        ? session.review_decision
-        : ''
-    const existingDecision: DecisionType =
-      rawExisting === 'MANUAL_SUPPLEMENT'
-        ? 'TIME_ADJUSTED'
-        : rawExisting
-        ? (rawExisting as DecisionType)
-        : !session.check_out_time
-        ? 'CLOSED_AT_SHIFT_END'
-        : 'CONFIRMED_RAW_WORK'
-    setResolutionDecision(existingDecision)
+    setResolutionDecision(defaultAttendanceDecision(session))
     setResolutionReason(session.hr_review?.reason || '')
     setResolutionNewShiftId(
       session.hr_review?.new_shift_id || session.shift_id || (availableShifts[0]?.shift_id ?? '')
@@ -432,6 +428,7 @@ export function ActivityPage({
       return
     }
     if (!resolvingSession) return
+    if (isPeriodLocked(resolvingSession.work_date)) return
     if (!resolutionReason.trim()) {
       setResolutionError('Lý do xác minh và tham chiếu căn cứ là bắt buộc.')
       return
@@ -478,6 +475,10 @@ export function ActivityPage({
       }
       if (resolutionDecision === 'SHIFT_REASSIGNED' && resolutionNewShiftId) {
         payload.new_shift_id = Number(resolutionNewShiftId)
+      }
+      if (resolutionDecision === 'INVALIDATED_PUNCHES_ABSENT') {
+        payload.verification_source = verificationSource
+        payload.evidence_ref = evidenceRef.trim()
       }
       if (resolutionDecision === 'TIME_ADJUSTED') {
         payload.adjusted_check_in_time = adjustedCheckIn
@@ -649,7 +650,9 @@ export function ActivityPage({
     for (const person of data?.employees || []) {
       const visiblePerson: Person = {
         ...person,
-        sessions: (person.sessions || []).filter(session => !isPendingActivityReview(session)),
+        sessions: (person.sessions || []).filter(session =>
+          !isPendingActivityReview(session) && (kind !== 'ABSENT' || session.is_confirmed_absence),
+        ),
       }
 
       // Search filter
@@ -796,6 +799,7 @@ export function ActivityPage({
       'Đánh giá vào/ra',
       'Chất lượng phiên',
       'Cờ cảnh báo',
+      'Lý do xác nhận vắng',
     ]
 
     const rows: string[][] = []
@@ -824,13 +828,15 @@ export function ActivityPage({
           'Chưa chấm công',
           'Chưa chấm công',
           '',
+          '',
         ])
       } else if (exportSessions.length) {
         for (const s of exportSessions) {
+          const isAbsent = s.is_confirmed_absence
           const rawDuration = s.raw_duration_minutes
             ? formatDurationDetailed(s.raw_duration_minutes)
             : '—'
-          const workHours = !s.check_out_time
+          const workHours = isAbsent ? '0h' : !s.check_out_time
             ? 'Chưa chốt'
             : s.payable_hours !== null && s.payable_hours !== undefined
               ? `${Number(s.payable_hours).toFixed(2)}h`
@@ -861,20 +867,21 @@ export function ActivityPage({
             s.shift_name || 'Chưa gán ca',
             schedTime,
             s.check_in_time ? time(s.check_in_time) : '—',
-            s.check_out_time ? time(s.check_out_time) : 'Chưa ra',
+            s.check_out_time ? time(s.check_out_time) : isAbsent ? '—' : 'Chưa ra',
             rawDuration,
             workHours,
             breakM,
-            lateText,
-            earlyText,
+            isAbsent ? '—' : lateText,
+            isAbsent ? '—' : earlyText,
             String(s.outside_schedule_hours ?? 0),
             s.verified_ot_source_available === false
               ? 'Nguồn chưa khả dụng'
               : String(s.verified_ot_hours ?? 0),
             s.shift_reconciliation || scheduleLabels[s.schedule_status] || s.schedule_status,
-            s.entry_evaluation || 'Đúng giờ',
-            qualityLabels[s.session_quality_status || 'NORMAL']?.label || 'Bình thường',
+            isAbsent ? attendanceLabels.ABSENT : s.entry_evaluation || 'Đúng giờ',
+            isAbsent ? '—' : qualityLabels[s.session_quality_status || 'NORMAL']?.label || 'Bình thường',
             (s.quality_flags || []).map((f: string) => formatQualityFlag(f)).join('; '),
+            isAbsent ? s.hr_review?.reason || s.notes || '' : '',
           ])
         }
       }
@@ -1082,6 +1089,10 @@ export function ActivityPage({
         </p>
       )}
 
+      {lockedPeriods.length > 0 && (
+        <p role="status" className="badge badge-warning">Kỳ lương đã khóa · {lockedPeriods.join(', ')}</p>
+      )}
+
       {/* DẢI 8 THẺ KPI CHUẨN 2 HÀNG (MỤC 7) */}
       <div className="kpi-8-grid">
         <div className="card kpi-hover-card kpi-card">
@@ -1111,13 +1122,22 @@ export function ActivityPage({
           <span className="kpi-card-subtext">Đang trong ca (chưa check-out)</span>
         </div>
 
-        <div className="card kpi-hover-card kpi-card">
-          <span className="kpi-card-title">CHƯA CHẤM CÔNG</span>
-          <div className="kpi-card-value">
-            {summary.not_checked_in ?? '—'}
-            <span className="kpi-card-unit">người</span>
+        <div className="card kpi-hover-card kpi-card activity-kpi-attendance-gaps">
+          <div>
+            <span className="kpi-card-title">CHƯA CHẤM CÔNG</span>
+            <div className="kpi-card-value">
+              {summary.not_checked_in ?? '—'}
+              <span className="kpi-card-unit">người</span>
+            </div>
           </div>
-          <span className="kpi-card-subtext">Thuộc lịch nhưng chưa vào ca</span>
+          <div>
+            <span className="kpi-card-title">VẮNG ĐÃ XÁC NHẬN</span>
+            <div className="kpi-card-value">
+              {summary.absent_employees ?? '—'}
+              <span className="kpi-card-unit">người</span>
+            </div>
+            {summary.absent_sessions != null && <span className="kpi-card-subtext">{summary.absent_sessions} ca vắng</span>}
+          </div>
         </div>
 
         <div className="card kpi-hover-card kpi-card">
@@ -1324,6 +1344,8 @@ export function ActivityPage({
                     </thead>
                     <tbody>
                       {visibleSessions.map(session => {
+                        const isAbsent = session.is_confirmed_absence
+                        const periodLocked = isPeriodLocked(session.work_date)
                         const isLateViolation = Boolean(session.is_valid_late)
                         const isGraceLate = Boolean(session.is_grace_late)
                         const isEarlyViolation = Boolean(session.is_valid_early)
@@ -1357,7 +1379,7 @@ export function ActivityPage({
                         const rawDurationFmt = formatDurationDetailed(session.raw_duration_minutes)
                         const outsideHours = Number(session.outside_schedule_hours ?? 0)
                         const breakMinutes = session.break_minutes
-                        const workHoursText = !session.check_out_time
+                        const workHoursText = isAbsent ? '0 giờ công' : !session.check_out_time
                           ? 'Chưa chốt'
                           : session.payable_hours !== null && session.payable_hours !== undefined
                             ? `${Number(session.payable_hours).toFixed(2)}h công`
@@ -1389,7 +1411,7 @@ export function ActivityPage({
                               : 'success'
 
                         const needsHrAction =
-                          manager &&
+                          !isAbsent && manager &&
                           (session.session_quality_status === 'NEEDS_REVIEW' ||
                             session.needs_hr_review ||
                             (session.quality_flags && session.quality_flags.length > 0) ||
@@ -1416,7 +1438,7 @@ export function ActivityPage({
 
                             {/* 2. Vào → Ra */}
                             <td data-label="Vào → Ra" className="is-center">
-                              <span className="activity-inout">
+                              {isAbsent ? '—' : <span className="activity-inout">
                                 <strong>{time(session.check_in_time)}</strong>
                                 <span className="activity-inout-arrow" aria-hidden="true">→</span>
                                 {session.check_out_time ? (
@@ -1424,7 +1446,7 @@ export function ActivityPage({
                                 ) : (
                                   <span className="activity-inout-open">Chưa ra</span>
                                 )}
-                              </span>
+                              </span>}
                             </td>
 
                             {/* 3. Thời lượng */}
@@ -1434,7 +1456,7 @@ export function ActivityPage({
                                 <span className="duration-work">
                                   Tính công: <strong>{workHoursText}</strong>
                                 </span>
-                                {breakMinutes != null && breakMinutes > 0 && (
+                                {!isAbsent && breakMinutes != null && breakMinutes > 0 && (
                                   <span className="duration-break" title="Nghỉ theo ca (tham khảo)">
                                     Nghỉ ca: {formatDurationDetailed(breakMinutes)}
                                   </span>
@@ -1444,7 +1466,7 @@ export function ActivityPage({
 
                             {/* 4. Trễ / Sớm */}
                             <td data-label="Trễ / Sớm" className="is-center">
-                              <div className="activity-deviation">
+                              {isAbsent ? '—' : <div className="activity-deviation">
                                 {(session.late_minutes ?? 0) > 0 ? (
                                   <span className={isLateViolation ? 'is-late' : isGraceLate ? 'is-grace' : 'is-muted'}>
                                     {isLateViolation
@@ -1464,12 +1486,12 @@ export function ActivityPage({
                                 {(session.late_minutes ?? 0) <= 0 && (session.early_minutes ?? 0) <= 0 && (
                                   <span className="is-muted">Đúng giờ</span>
                                 )}
-                              </div>
+                              </div>}
                             </td>
 
                             {/* 5. Ngoài ca · OT */}
                             <td data-label="Ngoài ca · OT" className="is-center">
-                              <div className="activity-deviation">
+                              {isAbsent ? '—' : <div className="activity-deviation">
                                 {outsideHours > 0 ? (
                                   <span className="outside-schedule-val" title="Giờ ghi nhận ngoài khung ca (chưa phải OT được duyệt)">
                                     Ngoài ca {outsideHours}h
@@ -1493,12 +1515,12 @@ export function ActivityPage({
                                     OT chờ đối soát
                                   </span>
                                 ) : null}
-                              </div>
+                              </div>}
                             </td>
 
                             {/* 6. Đánh giá: đối chiếu ca · vào/ra · chất lượng (icon + popover) */}
                             <td data-label="Đánh giá" className="is-center td-activity-assess">
-                              <div className="act-status-group">
+                              {isAbsent ? <span className="status-pill rejected">{attendanceLabels.ABSENT}</span> : <div className="act-status-group">
                                 <StatusIconPill
                                   tone={reconcTone}
                                   icon={<Calendar size={14} aria-hidden="true" />}
@@ -1522,11 +1544,12 @@ export function ActivityPage({
                                   label={qualityLabel}
                                   detail={qualityFlagsText || undefined}
                                 />
-                              </div>
+                              </div>}
                               {needsHrAction && (
                                 <button
                                   type="button"
                                   className="hr-resolve-action-btn"
+                                  disabled={periodLocked}
                                   onClick={() => {
                                     if (!canResolveSession) {
                                       toast.error('Bạn không có quyền thao tác chức năng này')
@@ -1535,7 +1558,9 @@ export function ActivityPage({
                                     handleOpenResolveSession(session)
                                   }}
                                   title={
-                                    !canResolveSession
+                                    periodLocked
+                                      ? 'Kỳ lương đã khóa'
+                                      : !canResolveSession
                                       ? 'Bạn không có quyền thao tác chức năng này'
                                       : 'HR Ra quyết định xử lý cho phiên chấm công này'
                                   }
@@ -1550,7 +1575,11 @@ export function ActivityPage({
                             {/* 7. Minh chứng */}
                             <td data-label="Minh chứng" className="is-center">
                               <div className="activity-proof-list">
-                                {(session.proofs || []).length ? (
+                                {isAbsent ? (
+                                  <span className="activity-absence-reason">
+                                    {session.hr_review?.reason || session.notes || 'Chưa lưu lý do xác nhận'}
+                                  </span>
+                                ) : (session.proofs || []).length ? (
                                   session.proofs?.map(proof => (
                                     <button
                                       type="button"
@@ -1757,7 +1786,7 @@ export function ActivityPage({
       )}
 
       {/* HR Resolution Modal (ATT-UI-05B Item 5) */}
-      {resolvingSession && (
+      {resolvingSession && !isPeriodLocked(resolvingSession.work_date) && (
         <AttendanceResolutionModal
           session={resolvingSession}
           availableShifts={availableShifts}

@@ -16,10 +16,16 @@ from sqlalchemy import text
 
 from app.api.v1.endpoints import attendances
 from app.api.v1.endpoints.operations import (
+    AttendanceAbsenceRequest,
+    BatchAttendanceAbsenceRequest,
     ManualAttendanceCreateRequest,
     ResolveSessionRequest,
+    activity,
+    confirm_suspected_absences,
     create_manual_attendance_session,
     get_employee_day_context,
+    mark_attendance_day_absent,
+    monthly_attendance,
     resolve_attendance_session,
     summarize_work_sessions,
 )
@@ -209,6 +215,237 @@ class TestManualSupplementAndTimeAdjust(unittest.TestCase):
             self.assertEqual(summary["actual_work_hours"], 8.0)
             self.assertEqual(summary["held_session_count"], 0)
             self.assertEqual(summary["open_session_count"], 0)
+
+        self._run_in_rollback(scenario)
+
+    def test_mark_absent_after_shift_end_records_zero_hours_and_rejects_duplicates(self):
+        work_day = date(2099, 1, 2)
+
+        async def scenario(db, hr_user, emp_user, emp_id, store_id):
+            await self._assign_schedule(db, emp_id, store_id, 2, work_day)
+            body = AttendanceAbsenceRequest(
+                employee_id=emp_id, work_date=work_day, reason='Cửa hàng xác nhận nhân viên vắng ca',
+            )
+            with self.assertRaises(HTTPException) as forbidden:
+                await mark_attendance_day_absent(body, emp_user, db)
+            self.assertEqual(forbidden.exception.status_code, 403)
+
+            with patch('app.api.v1.endpoints.operations.local_now', return_value=datetime.combine(work_day, time.min, VIETNAM_TZ)):
+                with self.assertRaises(HTTPException) as active_shift:
+                    await mark_attendance_day_absent(body, hr_user, db)
+                self.assertEqual(active_shift.exception.status_code, 409)
+
+            with patch('app.api.v1.endpoints.operations.local_now', return_value=datetime.combine(work_day + timedelta(days=1), time.max, VIETNAM_TZ)):
+                await mark_attendance_day_absent(body, hr_user, db)
+                with self.assertRaises(HTTPException) as duplicate:
+                    await mark_attendance_day_absent(body, hr_user, db)
+                self.assertEqual(duplicate.exception.status_code, 409)
+
+            row = (await db.execute(text('''
+                SELECT a.status, a.actual_work_hours, a.check_in_time, a.check_out_time, l.new_values
+                FROM attendances a
+                JOIN audit_logs l ON l.entity_id = a.attendance_id::text
+                WHERE a.employee_id = :eid AND a.work_date = :day AND l.action = 'ATTENDANCE_MARK_ABSENT'
+            '''), {'eid': emp_id, 'day': work_day})).mappings().one()
+            self.assertEqual(row['status'], 'ABSENT')
+            self.assertEqual(row['actual_work_hours'], 0)
+            self.assertIsNone(row['check_in_time'])
+            self.assertIsNone(row['check_out_time'])
+            self.assertEqual(row['new_values']['notes'], body.reason)
+
+            journal = await activity(day=work_day, employee_id=emp_id, user=hr_user, db=db)
+            self.assertEqual(journal['summary']['absent_employees'], 1)
+            self.assertEqual(journal['summary']['absent_sessions'], 1)
+            self.assertEqual(journal['summary']['not_checked_in'], 0)
+            self.assertEqual(journal['summary']['checked_in'], 0)
+            session = journal['employees'][0]['sessions'][0]
+            self.assertTrue(session['is_confirmed_absence'])
+            self.assertEqual(session['entry_evaluation'], 'Vắng đã xác nhận')
+            self.assertEqual(session['notes'], body.reason)
+            self.assertEqual(session['payable_hours'], 0)
+
+            next_day = work_day + timedelta(days=1)
+            await self._assign_schedule(db, emp_id, store_id, 2, next_day)
+            period = await activity(from_date=work_day, to_date=next_day, employee_id=emp_id,
+                                    user=hr_user, db=db, detail=False)
+            self.assertEqual(period['summary']['not_checked_in'], 1)
+            self.assertTrue(period['employees'][0]['sessions'][0]['is_confirmed_absence'])
+
+        self._run_in_rollback(scenario)
+
+    def test_resolve_blank_session_as_absent(self):
+        work_day = date(2099, 1, 3)
+
+        async def scenario(db, hr_user, emp_user, emp_id, store_id):
+            await self._assign_schedule(db, emp_id, store_id, 2, work_day)
+            attendance_id = (await db.execute(text('''
+                INSERT INTO attendances (employee_id, store_id, shift_id, work_date, status, actual_work_hours)
+                VALUES (:eid, :store, 2, :day, 'NORMAL', 1)
+                RETURNING attendance_id
+            '''), {'eid': emp_id, 'store': store_id, 'day': work_day})).scalar_one()
+            body = ResolveSessionRequest(decision='CONFIRMED_ABSENT', reason='Cửa hàng xác nhận vắng', version=0)
+
+            with patch('app.api.v1.endpoints.operations.local_now', return_value=datetime.combine(work_day, time.min, VIETNAM_TZ)):
+                with self.assertRaises(HTTPException) as active_shift:
+                    await resolve_attendance_session(attendance_id, body, hr_user, db)
+                self.assertEqual(active_shift.exception.status_code, 409)
+
+            with patch('app.api.v1.endpoints.operations.local_now', return_value=datetime.combine(work_day + timedelta(days=1), time.max, VIETNAM_TZ)):
+                result = await resolve_attendance_session(attendance_id, body, hr_user, db)
+            session = result['updated_session']
+            self.assertEqual(session['status'], 'ABSENT')
+            self.assertEqual(session['actual_work_hours'], 0)
+            self.assertEqual(session['payable_hours'], 0)
+            self.assertIsNone(session['check_in_time'])
+            self.assertIsNone(session['check_out_time'])
+            self.assertEqual(session['review_decision'], 'CONFIRMED_ABSENT')
+            self.assertEqual(session['audit_history'][-1]['reason'], body.reason)
+
+            await db.execute(text('''
+                UPDATE attendances SET check_in_time = :punch WHERE attendance_id = :aid
+            '''), {'aid': attendance_id, 'punch': datetime.combine(work_day, time(13), VIETNAM_TZ)})
+            with self.assertRaises(HTTPException) as has_punch:
+                await resolve_attendance_session(attendance_id, body.model_copy(update={'version': 1}), hr_user, db)
+            self.assertEqual(has_punch.exception.status_code, 409)
+
+        self._run_in_rollback(scenario)
+
+    def test_invalidate_wrong_punches_and_confirm_absence_for_the_planned_shift(self):
+        work_day = date(2099, 1, 4)
+        check_in = datetime.combine(work_day, time(13), VIETNAM_TZ)
+        check_out = datetime.combine(work_day, time(21), VIETNAM_TZ)
+
+        async def scenario(db, hr_user, emp_user, emp_id, store_id):
+            await self._assign_schedule(db, emp_id, store_id, 2, work_day)
+            attendance_id = (await db.execute(text('''
+                INSERT INTO attendances (
+                    employee_id, store_id, shift_id, work_date, status, actual_work_hours,
+                    check_in_time, check_out_time, attendance_context
+                )
+                SELECT employee_id, store_id, 1, work_date, 'NORMAL', 8, :cin, :cout,
+                    jsonb_build_object('planned', jsonb_build_object('schedule_id', schedule_id))
+                FROM work_schedules WHERE employee_id = :eid AND work_date = :day
+                RETURNING attendance_id
+            '''), {'eid': emp_id, 'day': work_day, 'cin': check_in, 'cout': check_out})).scalar_one()
+            body = ResolveSessionRequest(
+                decision='INVALIDATED_PUNCHES_ABSENT', reason='Xác minh thẻ bị ghi nhận nhầm',
+                verification_source='CAMERA_POS_LOG', version=0,
+            )
+
+            with patch('app.api.v1.endpoints.operations.local_now', return_value=check_out):
+                with self.assertRaises(HTTPException) as no_evidence:
+                    await resolve_attendance_session(attendance_id, body, hr_user, db)
+                self.assertEqual(no_evidence.exception.status_code, 400)
+                result = await resolve_attendance_session(
+                    attendance_id, body.model_copy(update={'evidence_ref': 'CAM-01'}), hr_user, db,
+                )
+
+            session = result['updated_session']
+            self.assertEqual(session['status'], 'ABSENT')
+            self.assertEqual(session['shift_id'], 2)
+            self.assertEqual(session['payable_hours'], 0)
+            self.assertIsNone(session['check_in_time'])
+            self.assertIsNone(session['check_out_time'])
+            self.assertEqual(session['hr_review']['original_check_in_time'], check_in.isoformat())
+            self.assertEqual(session['hr_review']['original_check_out_time'], check_out.isoformat())
+            self.assertEqual(session['audit_history'][-1]['previous_check_in_time'], check_in.isoformat())
+            self.assertEqual(session['audit_history'][-1]['evidence_ref'], 'CAM-01')
+
+        self._run_in_rollback(scenario)
+
+    def test_batch_absence_confirms_only_eligible_shifts_and_keeps_per_shift_audit(self):
+        start = date(2099, 3, 1)
+        now = datetime.combine(date(2099, 4, 6), time(9), VIETNAM_TZ)
+
+        async def scenario(db, hr_user, emp_user, emp_id, store_id):
+            days = [start + timedelta(days=i) for i in range(4)] + [date(2099, 4, 3)]
+            for work_day in days:
+                await self._assign_schedule(db, emp_id, store_id, 2, work_day)
+            schedule_ids = (await db.execute(text('''
+                SELECT schedule_id FROM work_schedules WHERE employee_id = :eid ORDER BY work_date
+            '''), {'eid': emp_id})).scalars().all()
+            first, placeholder, punched, leave, locked = schedule_ids
+            params = {'eid': emp_id, 'store': store_id}
+            placeholder_id = (await db.execute(text('''
+                INSERT INTO attendances (employee_id, store_id, shift_id, work_date, status)
+                VALUES (:eid, :store, 2, :day, 'NORMAL')
+                RETURNING attendance_id
+            '''), {**params, 'day': days[1]})).scalar_one()
+            await db.execute(text('''
+                INSERT INTO attendances (employee_id, store_id, shift_id, work_date, status, check_in_time, check_out_time)
+                VALUES (:eid, :store, 2, :day, 'NORMAL', :cin, :cout)
+            '''), {**params, 'day': days[2], 'cin': datetime.combine(days[2], time(13), VIETNAM_TZ),
+                    'cout': datetime.combine(days[2], time(21), VIETNAM_TZ)})
+            await db.execute(text('''
+                INSERT INTO leave_requests (employee_id, leave_type_id, start_date, end_date, total_days, reason, status)
+                SELECT :eid, leave_type_id, :day, :day, 1, 'Đơn phép mẫu', 'HR_APPROVED' FROM leave_types LIMIT 1
+            '''), {**params, 'day': days[3]})
+            await db.execute(text('''
+                INSERT INTO payrolls (
+                    employee_id, salary_period, standard_working_days, actual_working_days,
+                    contract_salary, gross_income, net_salary, payment_status
+                ) VALUES (:eid, '2099-04', 26, 20, 8000000, 8000000, 7500000, 'CONFIRMED')
+            '''), params)
+            body = BatchAttendanceAbsenceRequest(schedule_ids=[*schedule_ids, first], reason='Đối chiếu lịch ca và xác nhận của cửa hàng')
+            with self.assertRaises(HTTPException) as forbidden:
+                await confirm_suspected_absences(body, emp_user, db)
+            self.assertEqual(forbidden.exception.status_code, 403)
+
+            with patch('app.api.v1.endpoints.operations.local_now', return_value=now):
+                result = await confirm_suspected_absences(body, hr_user, db)
+                repeat = await confirm_suspected_absences(body, hr_user, db)
+
+            self.assertEqual(set(result['confirmed']), {first, placeholder})
+            self.assertEqual({row['schedule_id'] for row in result['skipped']}, {punched, leave, locked})
+            self.assertEqual(repeat['confirmed'], [])
+            saved = (await db.execute(text('''
+                SELECT attendance_id, actual_work_hours, attendance_context
+                FROM attendances WHERE employee_id = :eid AND status = 'ABSENT' ORDER BY work_date
+            '''), params)).mappings().all()
+            self.assertEqual(len(saved), 2)
+            self.assertEqual(saved[1]['attendance_id'], placeholder_id)
+            for session in saved:
+                self.assertEqual(session['actual_work_hours'], 0)
+                self.assertEqual(session['attendance_context']['audit_history'][-1]['reason'], body.reason)
+
+        self._run_in_rollback(scenario)
+
+    def test_locked_payroll_is_reported_and_blocks_late_confirmation(self):
+        work_day = date(2099, 4, 3)
+        period = '2099-04'
+
+        async def scenario(db, hr_user, emp_user, emp_id, store_id):
+            await self._assign_schedule(db, emp_id, store_id, 2, work_day)
+            params = {'eid': emp_id, 'day': work_day, 'period': period, 'store': store_id}
+            attendance_id = (await db.execute(text('''
+                INSERT INTO attendances (employee_id, store_id, shift_id, work_date, status, late_minutes)
+                VALUES (:eid, :store, 2, :day, 'LATE', 20)
+                RETURNING attendance_id
+            '''), params)).scalar_one()
+            await db.execute(text('''
+                INSERT INTO payrolls (
+                    employee_id, salary_period, standard_working_days, actual_working_days,
+                    contract_salary, gross_income, net_salary, payment_status
+                ) VALUES (:eid, :period, 26, 20, 8000000, 8000000, 7500000, 'DRAFT')
+            '''), params)
+            open_month = await monthly_attendance(period=period, employee_id=emp_id, user=hr_user, db=db, detail=False)
+            self.assertFalse(open_month['period_locked'])
+
+            for status in ('CONFIRMED', 'PAID'):
+                await db.execute(text('''
+                    UPDATE payrolls SET payment_status = :status
+                    WHERE employee_id = :eid AND salary_period = :period
+                '''), {**params, 'status': status})
+                month = await monthly_attendance(period=period, employee_id=emp_id, user=hr_user, db=db, detail=False)
+                journal = await activity(from_date=date(2099, 3, 30), to_date=work_day,
+                                         employee_id=emp_id, user=hr_user, db=db, detail=False)
+                self.assertTrue(month['period_locked'])
+                self.assertEqual(journal['locked_periods'], [period])
+                with self.assertRaises(HTTPException) as locked:
+                    await resolve_attendance_session(attendance_id, ResolveSessionRequest(
+                        decision='CONFIRMED_LATE', reason='Cửa hàng xác nhận đi trễ',
+                    ), hr_user, db)
+                self.assertEqual(locked.exception.status_code, 409)
 
         self._run_in_rollback(scenario)
 

@@ -19,6 +19,7 @@ import { Icons } from '../components/common/Icons'
 import { MonthPicker } from '../components/common/MonthPicker'
 import { EmptyState } from '../components/common/EmptyState'
 import { TablePagination, useClientPagination } from '../components/common/TablePagination'
+import { canAccessPath } from '../constants/navigation'
 import {
   formatDate,
   formatTime,
@@ -150,6 +151,12 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
   }, [])
 
   const [refreshCount, setRefreshCount] = useState(0)
+  const [calendarStatusFilter, setCalendarStatusFilter] = useState(() => {
+    const status = searchParams.get('status')
+    return status === 'suspected' || status === 'payroll-review' ? status : 'all'
+  })
+  const [lockedPeriod, setLockedPeriod] = useState<string | null>(null)
+  const periodLocked = lockedPeriod === period
 
   useEffect(() => {
     let active = true
@@ -164,6 +171,7 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
           const freshEmployees = data.employees || []
           setRows(freshEmployees)
           setCalendarInfo(data.calendar || null)
+          setLockedPeriod(data.period_locked ? period : null)
           setSummary(data.summary || null)
           if (data.standard_working_days !== undefined) {
             setStandardWorkingDays(Number(data.standard_working_days))
@@ -177,12 +185,6 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
               penalty: data.late_penalty_amount,
             })
           }
-          setSelectedEmployeeForDetail((prev: any) =>
-            prev ? freshEmployees.find((e: any) => e.employee_id === prev.employee_id) || prev : null
-          )
-          setSelectedEmployeeForPrint((prev: any) =>
-            prev ? freshEmployees.find((e: any) => e.employee_id === prev.employee_id) || prev : null
-          )
           if (deepLinkEmployeeId && (!deepLinkPeriod || deepLinkPeriod === period)) {
             const deepKey = `${period}|${deepLinkEmployeeId}|${deepLinkAttendanceId || ''}|${deepLinkWorkDate || ''}`
             if (handledDeepLinkRef.current !== deepKey) {
@@ -456,6 +458,7 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
       <div className="hr-att-header">
         <div>
           <h1 className="hr-att-title page-title">Quản lý công &amp; đối soát đi trễ</h1>
+          {periodLocked && <span className="badge badge-warning" role="status">Kỳ lương đã khóa · {period}</span>}
           {calendarView ? <p className="hr-att-subtitle page-subtitle">
             Xem trạng thái từng ngày. Chọn một ô để xem ca làm và giờ chấm công.
           </p> : <p className="hr-att-subtitle page-subtitle">
@@ -712,6 +715,12 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
           period={period}
           info={calendarInfo}
           employees={filteredRows}
+          statusFilter={calendarStatusFilter}
+          onStatusFilterChange={setCalendarStatusFilter}
+          canOpenLeave={canAccessPath('/leave', user)}
+          onAbsenceSaved={!periodLocked && user?.roles?.some((role: string) => ['HR_MANAGER', 'DIRECTOR'].includes(role))
+            ? () => setRefreshCount(count => count + 1)
+            : undefined}
           onOpenEmployee={(employeeId, day) => {
             setHighlightedAttendanceId(null)
             setHighlightedWorkDate(day)
@@ -1079,6 +1088,7 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
         <EmployeeAttendanceDetailModal
           employee={selectedEmployeeForDetail}
           period={period}
+          periodLocked={periodLocked}
           isAdmin={isAdmin}
           isStoreManager={isStoreManager}
           currentUser={user}
@@ -1412,6 +1422,8 @@ export function MonthlyAttendancePage({ user }: { user: any }) {
                   MANUAL_SUPPLEMENT: 'HR bổ sung ca quên chấm công',
                   CONFIRMED_RAW_WORK: 'Xác nhận công thực tế',
                   CONFIRMED_LATE: 'Xác nhận đi trễ',
+                  CONFIRMED_ABSENT: 'Xác nhận vắng',
+                  INVALIDATED_PUNCHES_ABSENT: 'Loại giờ chấm công sai và xác nhận vắng',
                   SHIFT_REASSIGNED: 'Điều chỉnh phân ca',
                   EXCLUDED_INVALID: 'Loại trừ khỏi ngày công',
                   NEEDS_MORE_INFO: 'Chờ thêm giải trình',

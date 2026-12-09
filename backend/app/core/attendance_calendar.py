@@ -11,26 +11,48 @@ from app.core.leave_days import working_dates
 from app.core.work_schedule import interval
 
 
+ABSENCE_SYNC_DELAY = timedelta(minutes=30)
+
+
+def planned_schedule_id(session):
+    context = session.get('attendance_context') or {}
+    if isinstance(context, str):
+        try:
+            context = json.loads(context)
+        except ValueError:
+            context = {}
+    return (context.get('planned') or {}).get('schedule_id')
+
+
+def session_schedule(schedules, session):
+    planned_id = planned_schedule_id(session)
+    return next((shift for shift in schedules if (
+        str(shift['schedule_id']) == str(planned_id) if planned_id is not None else
+        shift['shift_id'] == session['shift_id'] and shift['store_id'] == session['store_id']
+    )), None)
+
+
 def calendar_day(schedules, sessions, leaves, now):
     worked = [s for s in sessions if s['status'] != 'ABSENT' and not s.get('is_excluded') and s['check_in_time']]
-    absent = any(s['status'] == 'ABSENT' and not s.get('is_excluded') for s in sessions)
-    covered = set()
+    absent = [s for s in sessions if s['status'] == 'ABSENT' and not s.get('is_excluded')]
+    worked_shifts = set()
+    absent_shifts = set()
+    legacy_day_absent = False
     open_shift = False
+    unmatched_work = False
     issues = []
-    for session in worked:
-        context = session.get('attendance_context') or {}
-        if isinstance(context, str):
-            try:
-                context = json.loads(context)
-            except ValueError:
-                context = {}
-        planned_id = (context.get('planned') or {}).get('schedule_id')
-        matching = next((shift for shift in schedules if (
-            str(shift['schedule_id']) == str(planned_id) if planned_id is not None else
-            shift['shift_id'] == session['shift_id'] and shift['store_id'] == session['store_id']
-        )), None)
+    payroll_review_sessions = {}
+    for session in worked + absent:
+        if session['status'] == 'ABSENT' and planned_schedule_id(session) is None:
+            legacy_day_absent = True
+            continue
+        matching = session_schedule(schedules, session)
         if matching:
-            covered.add(matching['schedule_id'])
+            (absent_shifts if session['status'] == 'ABSENT' else worked_shifts).add(matching['schedule_id'])
+        if session['status'] == 'ABSENT':
+            continue
+        if not matching:
+            unmatched_work = True
         if not session['check_out_time']:
             shift_end = session.get('calendar_shift_end')
             if not shift_end and matching:
@@ -39,20 +61,40 @@ def calendar_day(schedules, sessions, leaves, now):
                 open_shift = True
             else:
                 issues.append('Thiếu giờ ra')
+                payroll_review_sessions[session['attendance_id']] = 'Thiếu giờ ra'
+        elif (session.get('payroll_hold') or
+              local_time(session['check_out_time']) <= local_time(session['check_in_time'])):
+            issues.append('Chưa xác định được giờ công')
+            payroll_review_sessions[session['attendance_id']] = 'Chưa xác định được giờ công'
         elif session.get('needs_hr_review'):
             issues.append('Có lượt chấm công cần đối soát')
 
+    covered = worked_shifts | absent_shifts
     missing = [shift for shift in schedules if shift['schedule_id'] not in covered and shift['ends_at'] <= now]
-    if absent and worked:
+    missing_check_in = [s for s in sessions if not s['check_in_time'] and s['check_out_time']]
+    suspected_absences = []
+    waiting_for_sync = False
+    if absent and worked and (
+        len(absent_shifts) != len(absent) or len(worked_shifts) != len(worked) or absent_shifts & worked_shifts
+    ):
         issues.append('Có ca vắng và ca đã đi làm trong cùng ngày')
     if leaves and worked:
         issues.append('Có cả lượt chấm công và phép đã duyệt')
     if any(s.get('is_excluded') for s in sessions):
         issues.append('Có lượt chấm công bị loại khỏi tính công')
-    if any(not s['check_in_time'] and s['check_out_time'] for s in sessions):
+    if missing_check_in:
         issues.append('Thiếu giờ vào')
-    if missing and not (leaves or (absent and not worked)):
-        issues.append(f'{len(missing)} ca đã kết thúc chưa có lượt chấm công khớp lịch')
+        for session in missing_check_in:
+            if not session.get('is_excluded'):
+                payroll_review_sessions[session['attendance_id']] = 'Thiếu giờ vào'
+    if missing and not (leaves or (legacy_day_absent and not worked)):
+        if unmatched_work or missing_check_in or any(s.get('is_excluded') for s in sessions):
+            issues.append(f'{len(missing)} ca đã kết thúc chưa có lượt chấm công khớp lịch')
+        else:
+            suspected_absences = [
+                shift['schedule_id'] for shift in missing if shift['ends_at'] + ABSENCE_SYNC_DELAY <= now
+            ]
+            waiting_for_sync = len(suspected_absences) < len(missing)
 
     late = any(s.get('is_valid_late') for s in worked)
     early = any(s.get('is_valid_early') for s in worked)
@@ -60,10 +102,18 @@ def calendar_day(schedules, sessions, leaves, now):
         status = 'REVIEW'
     elif leaves:
         status = 'LEAVE'
+    elif suspected_absences:
+        status = 'SUSPECTED_ABSENCE'
+    elif waiting_for_sync:
+        status = 'PENDING_SYNC'
+    elif open_shift or (not legacy_day_absent and any(
+        s['schedule_id'] not in covered and s['ends_at'] > now for s in schedules
+    )):
+        status = 'PENDING'
+    elif absent and worked:
+        status = 'PARTIAL_ABSENCE'
     elif absent:
         status = 'ABSENT'
-    elif open_shift or any(s['schedule_id'] not in covered and s['ends_at'] > now for s in schedules):
-        status = 'PENDING'
     elif late or early:
         status = 'LATE_EARLY' if late and early else 'LATE' if late else 'EARLY'
     elif any(s.get('is_grace_late') for s in worked):
@@ -76,6 +126,10 @@ def calendar_day(schedules, sessions, leaves, now):
     return {
         'status': status,
         'issues': list(dict.fromkeys(issues)),
+        'suspected_absences': suspected_absences,
+        'payroll_review_sessions': [
+            {'attendance_id': aid, 'reason': reason} for aid, reason in payroll_review_sessions.items()
+        ],
         'shifts': [{key: s[key] for key in ('schedule_id', 'shift_name', 'starts_at', 'ends_at')} for s in schedules],
         'sessions': [{
             'attendance_id': s['attendance_id'],

@@ -70,23 +70,11 @@
   font-size: var(--text-sm);
 }
 
-.attendance-calendar-filter {
-  display: flex;
-  align-items: center;
-  gap: 7px;
+.form-select.attendance-calendar-filter {
+  width: auto;
+  max-width: 100%;
   min-height: 34px;
-  padding: 0 10px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-sm);
-  color: var(--text-primary);
-  background: var(--surface-card);
   font-size: var(--text-sm);
-  cursor: pointer;
-}
-
-.attendance-calendar-filter input {
-  margin: 0;
-  accent-color: var(--action-primary);
 }
 
 .attendance-calendar-legend {
@@ -285,7 +273,50 @@
 
 .attendance-calendar-detail-grid h4 { margin: 0 0 4px; font-size: var(--text-sm); }
 .attendance-calendar-detail-grid p, .attendance-calendar-detail-grid ul { margin: 0; color: var(--text-secondary); }
-.attendance-calendar-detail-grid ul { padding-left: 18px; }
+.attendance-calendar-detail-grid ul { padding: 0; list-style: none; }
+.attendance-leave-link {
+  color: var(--status-info);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.attendance-session-leave {
+  display: block;
+  margin-top: 4px;
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+.attendance-day-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+}
+.attendance-absence-form {
+  display: grid;
+  gap: 8px;
+  width: min(100%, 320px);
+}
+.attendance-absence-form .form-textarea {
+  height: auto;
+  min-height: 60px;
+  padding: 8px 12px;
+  line-height: 1.5;
+  resize: vertical;
+}
+.attendance-batch-review {
+  padding: 12px 16px;
+}
+.attendance-batch-list,
+.attendance-batch-form {
+  display: grid;
+  gap: 12px;
+}
+.attendance-batch-review .pagination-jump-box {
+  white-space: nowrap;
+}
+.attendance-batch-review .attendance-day-actions {
+  align-items: center;
+}
 .attendance-calendar-mobile { display: none; }
 
 .attendance-calendar-weeks { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; }
