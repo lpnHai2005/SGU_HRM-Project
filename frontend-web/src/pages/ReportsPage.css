@@ -1674,11 +1674,11 @@
 }
 
 @container employees (width > 860px) {
-  .has-profile .reports-layout {
+  .reports-page-wrapper.has-profile .reports-layout {
     grid-template-columns: clamp(320px, 36%, 560px) minmax(0, 1fr);
     gap: 12px;
   }
-  .has-profile .reports-layout[data-compact-detail] {
+  .reports-page-wrapper.has-profile .reports-layout[data-compact-detail] {
     grid-template-columns: minmax(0, 1fr) minmax(440px, 46%);
   }
   .has-profile .reports-profile {
