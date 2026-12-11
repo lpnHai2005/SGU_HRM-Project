@@ -3,6 +3,7 @@
  * Hợp đồng đã kích hoạt là bất biến nên mọi thay đổi hiển thị ở đây.
  */
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 import { Icons } from './common/Icons'
 import { promotionApi } from '../services/promotionService'
@@ -17,10 +18,13 @@ import {
 export interface ContractAmendmentsProps {
   contractId: number
   canSeeSalary?: boolean
+  canViewPromotionRequests?: boolean
   appliedOnly?: boolean
 }
 
-export function ContractAmendments({ contractId, canSeeSalary = false, appliedOnly = false }: ContractAmendmentsProps) {
+export function ContractAmendments({
+  contractId, canSeeSalary = false, canViewPromotionRequests = false, appliedOnly = false,
+}: ContractAmendmentsProps) {
   const [items, setItems] = useState<ContractAmendment[] | 'error' | null>(null)
 
   useEffect(() => {
@@ -82,6 +86,13 @@ export function ContractAmendments({ contractId, canSeeSalary = false, appliedOn
                   href={a.file_url} target="_blank" rel="noopener noreferrer">
                   {Icons.fileText} {appliedOnly ? 'Xem bản đã ký' : 'Bản ký'}
                 </a>
+              )}
+              {canViewPromotionRequests && a.promotion_request_id != null && (
+                <Link className="btn btn-secondary btn-sm" style={{ padding: '2px 8px' }}
+                  aria-label={`Xem đề xuất của phụ lục ${a.amendment_number}`}
+                  to={`/promotions?request=${a.promotion_request_id}`}>
+                  {Icons.trendingUp} Xem đề xuất
+                </Link>
               )}
             </div>
           )

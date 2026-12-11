@@ -10,6 +10,7 @@ import { Icons } from '../components/common/Icons'
 import { StatCard } from '../components/common/StatCard'
 import { EmptyState } from '../components/common/EmptyState'
 import { TablePagination } from '../components/common/TablePagination'
+import { ContractAmendments } from '../components/ContractAmendments'
 import { ContractFormDialog } from '../components/ContractFormDialog'
 import { ContractRenewDialog } from '../components/ContractRenewDialog'
 import { ContractTerminateDialog } from '../components/ContractTerminateDialog'
@@ -1085,6 +1086,17 @@ export function ContractManagementPage({ user }: ContractManagementPageProps) {
                     </a>
                   )}
                 </div>
+              )}
+
+              {(canManage || user?.employee_id === selectedContract.employee_id) && (
+                <section aria-label="Phụ lục hợp đồng" style={{ marginBottom: '18px' }}>
+                  <ContractAmendments
+                    key={selectedContract.contract_id}
+                    contractId={selectedContract.contract_id}
+                    canSeeSalary={canView}
+                    canViewPromotionRequests={canManage}
+                  />
+                </section>
               )}
 
               {/* TỆP ĐÍNH KÈM & GHI CHÚ */}
