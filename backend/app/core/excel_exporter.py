@@ -1,8 +1,17 @@
+# ==============================================================================
+# Tác giả / Phụ trách: Huỳnh Viễn Thông
+# Vai trò: Động cơ xuất file Excel (.xlsx) 1 trang & đa trang chuẩn TechZone + sheet ẩn _TZ_META
+# Liên kết UI: "Xuất Excel", "Tải bảng lương Excel", "Xuất Excel Chấm công & Phép", "Excel báo cáo tháng"
+# ==============================================================================
 import io
 from typing import List, Dict, Any, Optional
 
 # Lazy import of openpyxl moved inside functions to avoid import errors during test collection
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Động cơ xuất Excel 1 sheet chuẩn TechZone (+ sheet ẩn _TZ_META)
+# Dùng cho: Nút "Xuất Excel" bảng lương tháng/năm (payrolls.py) & "Cơ cấu nhân sự cuối kỳ" (reports.py)
+# ==============================================================================
 def create_styled_excel(
     title: str,
     subtitle: str,
@@ -236,6 +245,10 @@ def create_styled_excel(
     return output
 
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Động cơ xuất Excel đa trang (Workbook nhiều Sheet) chuẩn TechZone
+# Dùng cho: Nút "Xuất Excel" / "Excel báo cáo tháng" / "Tải bảng lương Excel" / "Xuất Excel Chấm công & Phép" (reports.py)
+# ==============================================================================
 def create_multisheet_excel(sheets: List[Dict[str, Any]], company_name: Optional[str] = None) -> io.BytesIO:
     """
     Generate professional multi-sheet Excel file with TechZone branding.

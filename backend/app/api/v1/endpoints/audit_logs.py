@@ -1,3 +1,9 @@
+# ==============================================================================
+# Tác giả / Phụ trách: Huỳnh Viễn Thông
+# Trang Frontend: "Nhật ký kiểm toán" (AuditLogPage.tsx)
+# Tra cứu nhanh: Nhấn Ctrl+F gõ "Nhật ký kiểm toán", "Chi tiết nhật ký",
+#   "Từ ngày", "Đến ngày", "Thay đổi dữ liệu" để nhảy thẳng tới hàm truy vấn.
+# ==============================================================================
 from fastapi import APIRouter, Depends, Query
 from typing import List, Optional, Union, Any
 from datetime import date, datetime
@@ -31,6 +37,10 @@ class AuditLogResponse(BaseModel):
     total_pages: int
 
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Trang "Nhật ký kiểm toán" — Bảng phân trang & bộ lọc động ("Từ ngày", "Đến ngày")
+# Modal: "Chi tiết nhật ký" / "Thay đổi dữ liệu" (AuditLogPage.tsx)
+# ==============================================================================
 @router.get(
     "",
     response_model=AuditLogResponse,
@@ -108,6 +118,9 @@ async def get_audit_logs(
     )
 
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Trang "Nhật ký kiểm toán" — Dropdown lọc loại hành động (Action) (AuditLogPage.tsx)
+# ==============================================================================
 @router.get(
     "/actions",
     summary="Danh sách các loại action trong audit logs",
@@ -124,6 +137,9 @@ async def get_audit_actions(
     return [row[0] for row in res.fetchall()]
 
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Trang "Nhật ký kiểm toán" — Dropdown lọc bảng / đối tượng (Entity) (AuditLogPage.tsx)
+# ==============================================================================
 @router.get(
     "/entities",
     summary="Danh sách các entity trong audit logs",

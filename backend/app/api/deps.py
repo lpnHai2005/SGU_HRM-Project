@@ -1,3 +1,9 @@
+# ==============================================================================
+# Tác giả / Phụ trách: Huỳnh Viễn Thông
+# Vai trò: Phân quyền RBAC 4 tầng, giải mã JWT, tách phạm vi ADMIN (staff_scope) & Ghi Audit Log
+# Liên kết Frontend: "Vai trò trong hệ thống" (UserAccessPage.tsx),
+#   "Thông tin Đăng nhập & Quyền hạn" (AccountPage.tsx), "Nhật ký kiểm toán" (AuditLogPage.tsx)
+# ==============================================================================
 import json
 from contextvars import ContextVar
 from typing import Optional, List, Any, Dict
@@ -18,6 +24,8 @@ oauth2_scheme = OAuth2PasswordBearer(
     auto_error=False
 )
 
+# [Huỳnh Viễn Thông | RBAC] Giải mã Bearer JWT -> nạp hồ sơ nhân sự, roles & permissions
+# Liên kết UI: "Hồ sơ Nhân sự & Đơn vị công tác", "Thông tin Đăng nhập & Quyền hạn", "Vai trò trong hệ thống"
 async def get_current_user(
     request: Request,
     token: Optional[str] = Depends(oauth2_scheme),
@@ -111,6 +119,7 @@ async def get_current_user(
     return user_dict
 
 
+# [Huỳnh Viễn Thông | RBAC] Kiểm tra tài khoản chưa bị "Khóa tài khoản" (is_active = True)
 async def get_current_active_user(
     current_user: dict = Depends(get_current_user)
 ) -> dict:
@@ -123,6 +132,7 @@ async def get_current_active_user(
     return current_user
 
 
+# [Huỳnh Viễn Thông | RBAC] Middleware bảo vệ route theo vai trò ("Vai trò trong hệ thống")
 def require_roles(allowed_roles: List[str]):
     """
     Dependency kiểm tra vai trò (Role-Based Access Control - RBAC).
@@ -141,6 +151,7 @@ def require_roles(allowed_roles: List[str]):
     return role_checker
 
 
+# [Huỳnh Viễn Thông | RBAC] Tách vai trò ADMIN thành EMPLOYEE trong các router nghiệp vụ
 def staff_roles(roles: List[str]) -> List[str]:
     """Trong module nghiệp vụ, ADMIN chỉ là một nhân viên: thay ADMIN bằng EMPLOYEE."""
     if "ADMIN" not in roles:
@@ -149,6 +160,7 @@ def staff_roles(roles: List[str]) -> List[str]:
     return mapped if "EMPLOYEE" in mapped else mapped + ["EMPLOYEE"]
 
 
+# [Huỳnh Viễn Thông | RBAC] Đánh dấu phạm vi nghiệp vụ (staff_scope) để tách ADMIN khỏi dữ liệu nhân sự
 def staff_scope(request: Request):
     """
     Gắn ở mọi router NGHIỆP VỤ (api/v1/router.py). Đánh dấu request để get_current_user đổi
@@ -160,6 +172,7 @@ def staff_scope(request: Request):
     request.state.staff_scope = True
 
 
+# [Huỳnh Viễn Thông | RBAC] Kiểm tra vai trò nghiêm ngặt (không bypass ADMIN) — dùng cho "Trung tâm báo cáo & thống kê"
 def require_strict_roles(allowed_roles: List[str]):
     """
     Dependency kiểm tra vai trò NGHIÊM NGẶT (Strict RBAC).
@@ -178,6 +191,7 @@ def require_strict_roles(allowed_roles: List[str]):
 
 
 
+# [Huỳnh Viễn Thông | RBAC] Kiểm tra quyền chức năng chi tiết ("Quyền được khai báo" / Permissions)
 def require_permissions(allowed_permissions: List[str]):
     """
     Dependency kiểm tra quyền chức năng chi tiết (Permission-Based Access Control).
@@ -193,6 +207,7 @@ def require_permissions(allowed_permissions: List[str]):
     return perm_checker
 
 
+# [Huỳnh Viễn Thông | Audit Log] Hàm dùng chung INSERT nhật ký vào bảng audit_logs ("Nhật ký kiểm toán")
 async def record_audit_log(
     db: AsyncSession,
     user_id: Optional[int],

@@ -1,3 +1,7 @@
+# ==============================================================================
+# Tác giả / Phụ trách: Huỳnh Viễn Thông
+# Vai trò: Cấu hình Async/Sync Engine PostgreSQL (Supabase / Local) & Dependency Depends(get_db)
+# ==============================================================================
 from typing import AsyncGenerator
 from sqlalchemy import create_engine
 from sqlalchemy.exc import SQLAlchemyError
@@ -45,6 +49,7 @@ if settings.SYNC_DATABASE_URL:
 # 3. Base class cho SQLAlchemy Models
 Base = declarative_base()
 
+# [Huỳnh Viễn Thông | Database] Trả kết nối sớm về pool (chống cạn pool Supabase)
 async def release_connection(db: AsyncSession) -> None:
     """Trả kết nối về pool: pool chỉ có 3 kết nối, không được giữ khi chờ API ngoài."""
     try:
@@ -53,6 +58,7 @@ async def release_connection(db: AsyncSession) -> None:
         await db.rollback()
 
 
+# [Huỳnh Viễn Thông | Database] Dependency cấp phát & tự động đóng/rollback AsyncSession (Depends(get_db))
 # 4. Dependency cấp phát Database Session cho FastAPI
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
     async with AsyncSessionLocal() as session:

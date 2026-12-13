@@ -1,3 +1,8 @@
+# ==============================================================================
+# Tác giả / Phụ trách: Huỳnh Viễn Thông
+# Vai trò: Gắn prefix API v1 (/auth, /users, /reports, /audit-logs, /payrolls...),
+#   áp dụng staff_scope tách ADMIN khỏi nghiệp vụ & endpoint kiểm tra sức khỏe /health
+# ==============================================================================
 from app.api.v1.endpoints import stores
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -41,6 +46,7 @@ api_router.include_router(reports.router, prefix="/reports", tags=["Báo cáo & 
 api_router.include_router(audit_logs.router, prefix="/audit-logs", tags=["Nhật ký Hệ thống (Audit Logs)"])
 api_router.include_router(ai_chatbot.router, prefix="/ai-chatbot", tags=["Trợ lý AI (AI Chatbot)"], dependencies=[Depends(staff_scope)])
 
+# [Huỳnh Viễn Thông | System] Kiểm tra sức khỏe máy chủ & kết nối DB (GET /api/v1/health — SELECT 1)
 # 2. Endpoint kiểm tra sức khỏe hệ thống & kết nối Supabase CSDL
 @api_router.get(
     "/health",

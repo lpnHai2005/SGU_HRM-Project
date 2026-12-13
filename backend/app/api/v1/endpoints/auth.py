@@ -1,3 +1,11 @@
+# ==============================================================================
+# Tác giả / Phụ trách: Huỳnh Viễn Thông
+# Trang Frontend: "Đăng nhập Cổng Doanh nghiệp" (LoginPage.tsx) &
+#   "Tài khoản cá nhân" (AccountPage.tsx, AuthContext.tsx)
+# Tra cứu nhanh: Nhấn Ctrl+F gõ đúng tiêu đề trên giao diện Frontend
+#   (VD: "Đăng nhập Cổng Doanh nghiệp", "Đổi mật khẩu tài khoản",
+#    "Cập nhật liên hệ", "Thay đổi Ảnh đại diện (Avatar)", "Đăng xuất", ...)
+# ==============================================================================
 from fastapi import APIRouter, Depends, HTTPException, Request, status, UploadFile, File
 from typing import Optional, List
 import os
@@ -35,6 +43,7 @@ class ContactUpdate(BaseModel):
     current_address: str = Field(..., min_length=5, max_length=255)
 
 
+# [Huỳnh Viễn Thông | Helper] Chuẩn hóa username / password cho "Đăng nhập Cổng Doanh nghiệp" (LoginPage.tsx)
 def _normalize_login_credentials(username_value: object, password_value: object) -> tuple[str, str]:
     """Normalize the account identifier, but preserve password characters verbatim."""
     username = str(username_value or "").strip()
@@ -42,6 +51,10 @@ def _normalize_login_credentials(username_value: object, password_value: object)
     return username, password
 
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Tab "Đổi mật khẩu" / Card "Đổi mật khẩu tài khoản"
+# Trang: "Tài khoản cá nhân" (AccountPage.tsx)
+# ==============================================================================
 @router.post('/change-password', summary="Người dùng đổi mật khẩu cá nhân")
 async def change_password(
     req: PasswordChange,
@@ -77,6 +90,10 @@ async def change_password(
 
     return {'message':'Đã đổi mật khẩu thành công. Vui lòng sử dụng mật khẩu mới cho các lần đăng nhập tiếp theo.'}
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Màn hình Đăng nhập — Nút "Đăng nhập Cổng Doanh nghiệp"
+# Trang: "TechZone HRM" / "TechZone HRM · Quản trị hệ thống" (LoginPage.tsx + AuthContext.tsx)
+# ==============================================================================
 @router.post(
     "/login",
     response_model=TokenResponse,
@@ -230,6 +247,10 @@ async def login(
     )
 
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Hồ sơ cá nhân & Nút "Làm mới thông tin"
+# Card "Hồ sơ Nhân sự & Đơn vị công tác" & "Thông tin Đăng nhập & Quyền hạn" (AccountPage.tsx / AuthContext.tsx)
+# ==============================================================================
 @router.get(
     "/me",
     response_model=UserProfile,
@@ -256,6 +277,10 @@ async def get_me(current_user: dict = Depends(get_current_user)):
     )
 
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Card "Hồ sơ Nhân sự & Đơn vị công tác" — Nút "Cập nhật liên hệ"
+# Trang: "Tài khoản cá nhân" — Nhân viên tự sửa SĐT & Địa chỉ hiện tại (AccountPage.tsx)
+# ==============================================================================
 @router.put("/me/contact", summary="Nhân viên tự cập nhật số điện thoại và địa chỉ hiện tại")
 async def update_my_contact(
     body: ContactUpdate,
@@ -309,6 +334,10 @@ async def update_my_contact(
     return {"message": "Cập nhật thông tin liên hệ thành công!"}
 
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Tab "Đổi ảnh đại diện" / Card "Thay đổi Ảnh đại diện (Avatar)" / Nút "Đổi ảnh" (Base64)
+# Trang: "Tài khoản cá nhân" (AccountPage.tsx)
+# ==============================================================================
 @router.post(
     "/avatar",
     summary="Cập nhật ảnh đại diện người dùng qua chuỗi Base64",
@@ -401,6 +430,10 @@ async def upload_avatar_base64(
     }
 
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Tab "Đổi ảnh đại diện" / Card "Thay đổi Ảnh đại diện (Avatar)" (Multipart File / Kéo thả)
+# Trang: "Tài khoản cá nhân" (AccountPage.tsx)
+# ==============================================================================
 @router.post(
     "/avatar/file",
     summary="Cập nhật ảnh đại diện người dùng qua tệp Multipart File",
@@ -460,6 +493,9 @@ async def upload_avatar_file(
     }
 
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Danh sách tài khoản test demo trên màn hình Đăng nhập (LoginPage.tsx)
+# ==============================================================================
 @router.get(
     "/test-accounts",
     response_model=List[TestAccountResponse],
@@ -509,6 +545,9 @@ async def get_test_accounts():
     ]
 
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Nút "Đăng xuất" — Card "Thông tin Đăng nhập & Quyền hạn" / Sidebar (AccountPage.tsx / AuthContext.tsx)
+# ==============================================================================
 @router.post(
     "/logout",
     summary="Đăng xuất khỏi hệ thống",

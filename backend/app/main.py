@@ -1,3 +1,7 @@
+# ==============================================================================
+# Tác giả / Phụ trách: Huỳnh Viễn Thông
+# Vai trò: Khởi tạo FastAPI, lifespan kiểm tra kết nối DB, lấy IP thật (ClientIPMiddleware) & bắt lỗi toàn cục
+# ==============================================================================
 import ipaddress
 import logging
 import asyncio
@@ -18,6 +22,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("techzone_hrm")
 
+# [Huỳnh Viễn Thông | System] Khởi động app, kiểm tra kết nối PostgreSQL & dọn dẹp tài nguyên khi tắt server
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Khởi động: Kiểm tra kết nối PostgreSQL theo cấu hình.
@@ -99,6 +104,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# [Huỳnh Viễn Thông | System] Middleware lấy IP thật của người dùng cho chấm công & "Nhật ký kiểm toán"
 class ClientIPMiddleware:
     """Xác định IP người dùng cho request.client (chấm công web) và client_ip_var (audit log).
 
@@ -124,6 +130,7 @@ app.add_middleware(ClientIPMiddleware)
 
 from sqlalchemy.exc import SQLAlchemyError
 
+# [Huỳnh Viễn Thông | System] Bắt lỗi SQLAlchemyError toàn cục (không lộ stacktrace SQL ra Frontend)
 @app.exception_handler(SQLAlchemyError)
 async def sqlalchemy_exception_handler(request: Request, exc: SQLAlchemyError):
     logger.exception(f"Lỗi cơ sở dữ liệu tại {request.method} {request.url.path}: {exc}")
@@ -160,6 +167,7 @@ async def sqlalchemy_exception_handler(request: Request, exc: SQLAlchemyError):
         headers=headers
     )
 
+# [Huỳnh Viễn Thông | System] Bắt lỗi Exception toàn cục (lọc bỏ thông báo kỹ thuật SQL/ORM)
 @app.exception_handler(Exception)
 async def global_unhandled_exception_handler(request: Request, exc: Exception):
     logger.exception(f"Lỗi chưa bắt được tại {request.method} {request.url.path}: {exc}")
@@ -196,6 +204,7 @@ uploads_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__fil
 os.makedirs(uploads_dir, exist_ok=True)
 app.mount("/uploads", StaticFiles(directory=uploads_dir), name="uploads")
 
+# [Huỳnh Viễn Thông | System] Endpoint gốc thông tin dự án TechZone HRM API
 @app.get("/", tags=["Hệ thống (System)"])
 async def root():
     return {

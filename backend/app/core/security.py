@@ -1,9 +1,16 @@
+# ==============================================================================
+# Tác giả / Phụ trách: Huỳnh Viễn Thông
+# Vai trò: Băm mật khẩu Bcrypt & Ký / Giải mã JWT Access Token (HS256)
+# Liên kết Frontend: "Đăng nhập Cổng Doanh nghiệp" (LoginPage.tsx),
+#   "Đổi mật khẩu tài khoản" (AccountPage.tsx), "Đặt lại mật khẩu" / "Thêm tài khoản" (UserAccessPage.tsx)
+# ==============================================================================
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Any, Union, List
 import jwt
 import bcrypt
 from app.core.config import settings
 
+# [Huỳnh Viễn Thông | Security] So khớp mật khẩu Bcrypt — dùng cho "Đăng nhập Cổng Doanh nghiệp" & "Đổi mật khẩu tài khoản"
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     """
     Kiểm tra mật khẩu văn bản thô với chuỗi bcrypt hash.
@@ -25,11 +32,13 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
         # Fail closed: lỗi định dạng/hash/runtime không được bỏ qua xác minh.
         return False
 
+# [Huỳnh Viễn Thông | Security] Tạo chuỗi hash Bcrypt — dùng cho "Thêm tài khoản", "Đổi mật khẩu tài khoản", "Đặt lại mật khẩu"
 def get_password_hash(password: str) -> str:
     """Tạo chuỗi bcrypt hash bảo mật"""
     salt = bcrypt.gensalt()
     return bcrypt.hashpw(password.encode("utf-8"), salt).decode("utf-8")
 
+# [Huỳnh Viễn Thông | Security] Ký phát hành JWT Access Token — dùng cho "Đăng nhập Cổng Doanh nghiệp"
 def create_access_token(
     subject: Union[str, Any],
     roles: Optional[List[str]] = None,
@@ -51,6 +60,7 @@ def create_access_token(
     encoded_jwt = jwt.encode(to_encode, settings.JWT_SECRET_KEY, algorithm=settings.ALGORITHM)
     return encoded_jwt
 
+# [Huỳnh Viễn Thông | Security] Giải mã & kiểm tra chữ ký JWT — dùng cho "Thông tin Đăng nhập & Quyền hạn" & RBAC
 def decode_token(token: str) -> Optional[dict]:
     """Giải mã và xác thực chữ ký JWT Token"""
     try:

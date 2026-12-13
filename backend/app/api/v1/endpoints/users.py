@@ -1,3 +1,11 @@
+# ==============================================================================
+# Tác giả / Phụ trách: Huỳnh Viễn Thông
+# Trang Frontend: "Quản lý tài khoản & phân quyền" (UserAccessPage.tsx + EmployeeSearchSelect.tsx)
+# Tra cứu nhanh: Nhấn Ctrl+F gõ đúng tiêu đề trên giao diện Frontend
+#   (VD: "Tổng tài khoản", "Thêm tài khoản", "Hồ sơ nhân viên liên kết",
+#    "Sửa thông tin tài khoản", "Đặt lại mật khẩu", "Khóa tài khoản",
+#    "Xóa tài khoản", "Chọn vai trò cho tài khoản", ...)
+# ==============================================================================
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from typing import List, Optional
 from datetime import datetime
@@ -13,6 +21,12 @@ router = APIRouter()
 # Mật khẩu mà ADMIN đặt lại cho tài khoản; người dùng nên đổi sau lần đăng nhập đầu.
 DEFAULT_RESET_PASSWORD = "TechZone@2026"
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Trang "Quản lý tài khoản & phân quyền" (UserAccessPage.tsx)
+# - Nút "Làm mới" / "Làm mới dữ liệu"
+# - 4 Thẻ KPI: "Tổng tài khoản", "Đang hoạt động", "Đã bị khóa", "Đã liên kết nhân sự"
+# - Bảng danh sách tài khoản người dùng
+# ==============================================================================
 @router.get(
     "",
     response_model=List[UserResponse],
@@ -56,6 +70,10 @@ async def get_all_users(
     return result
 
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Ô chọn "Hồ sơ nhân viên liên kết" (EmployeeSearchSelect.tsx)
+# Dùng trong Modal "Tạo tài khoản người dùng mới" & "Sửa tài khoản" (UserAccessPage.tsx)
+# ==============================================================================
 @router.get(
     "/linkable-employees",
     summary="Danh sách nhân viên để gắn vào tài khoản (chỉ thông tin định danh)",
@@ -77,6 +95,9 @@ async def list_linkable_employees(
     return [dict(r) for r in res.mappings().all()]
 
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Xem chi tiết cột "Tài khoản" & "Nhân sự liên kết" theo ID (UserAccessPage.tsx)
+# ==============================================================================
 @router.get(
     "/{user_id}",
     response_model=UserResponse,
@@ -121,6 +142,10 @@ async def get_user_by_id(
     return result
 
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Nút "Thêm tài khoản" -> Modal "Tạo tài khoản người dùng mới"
+# Trang: "Quản lý tài khoản & phân quyền" (UserAccessPage.tsx)
+# ==============================================================================
 @router.post(
     "",
     response_model=UserResponse,
@@ -235,6 +260,10 @@ async def create_user(
     return res_dict
 
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Nút "Sửa thông tin tài khoản" (Cây bút) -> Modal "Sửa tài khoản"
+# Trang: "Quản lý tài khoản & phân quyền" (UserAccessPage.tsx)
+# ==============================================================================
 @router.put(
     "/{user_id}",
     response_model=UserResponse,
@@ -399,6 +428,10 @@ async def update_user(
     return res_dict
 
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Nút "Đặt lại mật khẩu" (Chìa khóa)
+# Trang: "Quản lý tài khoản & phân quyền" (UserAccessPage.tsx)
+# ==============================================================================
 @router.post(
     "/{user_id}/reset-password",
     summary="Đặt lại mật khẩu người dùng (Chỉ ADMIN)",
@@ -437,6 +470,10 @@ async def reset_user_password(
     return {"message": f"Đã đặt lại mật khẩu tài khoản '{user_row['username']}' về mặc định: {DEFAULT_RESET_PASSWORD}"}
 
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Nút "Xóa tài khoản" (Thùng rác) -> Modal "Xác nhận xóa tài khoản"
+# Smart Delete: Tự chuyển sang "Khóa tài khoản" nếu có dữ liệu kiểm toán (UserAccessPage.tsx)
+# ==============================================================================
 @router.delete(
     "/{user_id}",
     summary="Xóa tài khoản người dùng (Chỉ ADMIN)",
@@ -514,6 +551,10 @@ async def delete_user(
         }
 
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Nút "Khóa tài khoản" / "Mở khóa tài khoản" (Ổ khóa)
+# Trang: "Quản lý tài khoản & phân quyền" (UserAccessPage.tsx)
+# ==============================================================================
 @router.put(
     "/{user_id}/status",
     summary="Khóa hoặc Kích hoạt lại tài khoản người dùng (Chỉ ADMIN)",
@@ -560,6 +601,10 @@ async def update_user_status(
     return {"message": f"Đã {status_str} thành công tài khoản {old_row['username']}", "is_active": is_active}
 
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Dropdown "Chọn vai trò cho tài khoản" trên bảng (1 tài khoản = 1 vai trò)
+# Trang: "Quản lý tài khoản & phân quyền" (UserAccessPage.tsx)
+# ==============================================================================
 @router.put(
     "/{user_id}/roles",
     summary="Cập nhật vai trò phân quyền cho tài khoản (Chỉ ADMIN)",

@@ -1,8 +1,14 @@
+# ==============================================================================
+# Tác giả / Phụ trách: Huỳnh Viễn Thông
+# Vai trò: Đọc số tiền VNĐ thành chữ tiếng Việt chuẩn kế toán
+# Liên kết UI: Nút "In phiếu lương (PDF)" / "Xem & In phiếu lương (PDF / A4)" (payrolls.py:get_printable_payslip)
+# ==============================================================================
 # Utility to convert integer currency amount to Vietnamese words
 
 UNIT_NAMES = ["", " nghìn", " triệu", " tỷ", " nghìn tỷ", " triệu tỷ"]
 DIGIT_NAMES = ["không", "một", "hai", "ba", "bốn", "năm", "sáu", "bảy", "tám", "chín"]
 
+# [Huỳnh Viễn Thông | Phiếu lương A4] Đọc cụm 3 chữ số tiếng Việt (xử lý "mốt", "lăm", "lẻ", "không trăm")
 def _read_three_digits(n: int, show_zero_hundred: bool = False) -> str:
     hundred = n // 100
     ten = (n % 100) // 10
@@ -36,6 +42,7 @@ def _read_three_digits(n: int, show_zero_hundred: bool = False) -> str:
                 
     return " ".join(res)
 
+# [Huỳnh Viễn Thông | UI] Đọc số tiền bằng chữ trên "In phiếu lương (PDF)" / "Phiếu lương" A4
 def currency_to_vietnamese_words(amount: float) -> str:
     """
     Convert numeric amount (VND) to Vietnamese words.

@@ -1,3 +1,7 @@
+# ==============================================================================
+# Tác giả / Phụ trách: Huỳnh Viễn Thông
+# Vai trò: Đọc .env, chọn DATABASE_MODE (supabase / local), bảo mật JWT_SECRET_KEY & CORS
+# ==============================================================================
 import os
 import json
 from datetime import date
@@ -90,6 +94,7 @@ class Settings(BaseSettings):
             os.environ["LANGSMITH_ENDPOINT"] = endpoint
         return self
 
+    # [Huỳnh Viễn Thông | Config] Fail-fast nếu thiếu JWT_SECRET_KEY hoặc cấu hình bảo mật
     @field_validator("JWT_SECRET_KEY", mode="before")
     @classmethod
     def require_security_configuration(cls, value):
@@ -102,6 +107,7 @@ class Settings(BaseSettings):
     DATABASE_URL: str = Field(default="", repr=False)
     SYNC_DATABASE_URL: str = Field(default="", repr=False)
 
+    # [Huỳnh Viễn Thông | Config] Kiểm tra định dạng LOCAL_DATABASE_URL khi DATABASE_MODE=local
     @field_validator("LOCAL_DATABASE_URL")
     @classmethod
     def validate_local_database_url(cls, value: str, info: ValidationInfo) -> str:
@@ -117,6 +123,7 @@ class Settings(BaseSettings):
             raise ValueError(message)
         return value
 
+    # [Huỳnh Viễn Thông | Config] Tự động chuyển mượt DATABASE_URL giữa Supabase và Local PostgreSQL
     @field_validator("DATABASE_URL", "SYNC_DATABASE_URL", mode="before")
     @classmethod
     def select_database_url(cls, value, info: ValidationInfo) -> str:
@@ -152,6 +159,7 @@ class Settings(BaseSettings):
     def validate_ai_model(cls, value: str) -> str:
         return normalize_ai_model(value)
 
+    # [Huỳnh Viễn Thông | Config] Parse danh sách tên miền CORS_ORIGINS từ JSON hoặc chuỗi dấu phẩy
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
     def parse_cors_origins(cls, v):
@@ -168,6 +176,7 @@ class Settings(BaseSettings):
         extra="ignore"
     )
 
+# [Huỳnh Viễn Thông | Config] Khởi nạp Settings từ .env (fail-fast nếu thiếu cấu hình bắt buộc)
 def _load_settings(env_file=ENV_PATH) -> Settings:
     try:
         return Settings(_env_file=env_file)

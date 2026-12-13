@@ -1,3 +1,12 @@
+# ==============================================================================
+# Tác giả / Phụ trách: Huỳnh Viễn Thông
+# Trang Frontend: "Trung tâm báo cáo & thống kê" (ReportsPage.tsx,
+#   PeriodPayrollReport.tsx, ReportsPrintModal.tsx) & "Tổng quan vận hành" (DashboardPage.tsx)
+# Tra cứu nhanh: Nhấn Ctrl+F gõ đúng tiêu đề trên giao diện Frontend
+#   (VD: "Xu hướng biến động quân số", "Cơ cấu trình độ học vấn",
+#    "Phân khúc mức lương thỏa thuận theo HĐ", "Thâm niên gắn bó với TechZone",
+#    "So sánh lương theo kỳ", ...) để nhảy thẳng tới hàm & câu truy vấn.
+# ==============================================================================
 import io
 import csv
 import calendar
@@ -17,6 +26,8 @@ from app.core.excel_exporter import create_styled_excel, create_multisheet_excel
 router = APIRouter()
 
 
+# [Huỳnh Viễn Thông | Helper SQL] Điều kiện chốt quân số lịch sử (Point-in-time)
+# Dùng cho: "Tổng biên chế kỳ", "Xu hướng biến động quân số", "Cơ cấu nhân sự cuối kỳ"
 def _headcount_at(period_end: str) -> str:
     return f"""e.join_date <= {period_end}
         AND (e.resignation_date > {period_end} OR (
@@ -24,6 +35,7 @@ def _headcount_at(period_end: str) -> str:
         ))"""
 
 
+# [Huỳnh Viễn Thông | Helper] Chuẩn hóa "Kỳ thống kê" (YYYY-MM) sang ngày đầu tháng
 def _report_month_start(period: str) -> date:
     try:
         return date.fromisoformat(f"{period}-01")
@@ -31,6 +43,11 @@ def _report_month_start(period: str) -> date:
         raise HTTPException(422, "Kỳ báo cáo phải có định dạng YYYY-MM.") from exc
 
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Trang "Tổng quan vận hành" (DashboardPage.tsx)
+# - Thẻ KPI: "Tổng nhân sự", "Chấm công hôm nay", "Nghỉ phép & Vắng mặt"
+# - Bảng: "Điểm danh & Ca làm việc hôm nay"
+# ==============================================================================
 async def _dashboard_kpis(db: AsyncSession, current_user: dict, today: date, *, branch_only: bool = False) -> dict:
     """Four workforce cards are independent of payroll and sales availability."""
     roles = set(current_user.get("roles", []))
@@ -44,14 +61,17 @@ async def _dashboard_kpis(db: AsyncSession, current_user: dict, today: date, *, 
         params["store_id"] = store_id
         employee_filter = " AND e.store_id = :store_id"
 
+    # [Huỳnh Viễn Thông | UI] "Tổng nhân sự" (Đang làm việc / Thử việc)
     active = (await db.execute(text("""SELECT count(*) FROM employees e
         WHERE e.employment_status IN ('ACTIVE','PROBATION')""" + employee_filter), params)).scalar() or 0
+    # [Huỳnh Viễn Thông | UI] "Nghỉ phép & Vắng mặt" (Đơn nghỉ phép chờ duyệt)
     pending_filter = "lr.status = 'PENDING'" if manager_scope else "lr.status IN ('PENDING','STORE_APPROVED')"
     if manager_scope:
         params["manager_employee_id"] = current_user.get("employee_id")
     pending = (await db.execute(text("""SELECT count(*) FROM leave_requests lr
         JOIN employees e ON e.employee_id = lr.employee_id WHERE """ + pending_filter
         + employee_filter + (" AND lr.employee_id IS DISTINCT FROM :manager_employee_id" if manager_scope else "")), params)).scalar() or 0
+    # [Huỳnh Viễn Thông | UI] "Chấm công hôm nay" / "Điểm danh & Ca làm việc hôm nay"
     attendance = (await db.execute(text("""SELECT
         COUNT(DISTINCT a.employee_id) FILTER (WHERE a.check_in_time IS NOT NULL) AS checked_in,
         COUNT(DISTINCT a.employee_id) FILTER (WHERE a.late_minutes > 15) AS late,
@@ -63,6 +83,10 @@ async def _dashboard_kpis(db: AsyncSession, current_user: dict, today: date, *, 
                                  "late": attendance[1] or 0, "working": attendance[2] or 0}}
 
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Nút "In / PDF (A4)" / "In báo cáo tháng"
+# Lấy thông tin pháp nhân TechZone in header/footer biểu mẫu A4 (ReportsPrintModal.tsx)
+# ==============================================================================
 @router.get("/company-profile", summary="Thông tin pháp nhân in trên các biểu mẫu")
 async def read_company_profile(
     current_user: dict = Depends(get_current_user),
@@ -71,6 +95,10 @@ async def read_company_profile(
     return await get_company_profile(db)
 
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Trang "Tổng quan vận hành" (DashboardPage.tsx)
+# - 4 chỉ số nhân sự: "Tổng nhân sự", "Chấm công hôm nay", "Nghỉ phép & Vắng mặt"
+# ==============================================================================
 @router.get("/dashboard-kpis", summary="Bốn chỉ số nhân sự Dashboard, không phụ thuộc Payroll/Sales")
 async def get_dashboard_kpis(
     current_user: dict = Depends(require_strict_roles(["DIRECTOR", "HR_MANAGER"])),
@@ -82,6 +110,11 @@ async def get_dashboard_kpis(
 # 1. DASHBOARD STATS (THẺ CHỈ SỐ TỔNG QUAN)
 # ===================================================================================
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Trang "Tổng quan vận hành" & Thanh lọc "Kỳ thống kê" / "Cơ sở áp dụng"
+# - Thẻ KPI: "Tổng nhân sự", "Quỹ lương tháng này", "Tình trạng nhân sự hệ thống",
+#            "Phân bổ chi phí & Quỹ lương", "Tổng biên chế kỳ", "Quỹ thực chi Net"
+# ==============================================================================
 @router.get("/dashboard-stats", summary="Số liệu tổng quan hiển thị trên thẻ Dashboard (Executive KPI Cards)")
 async def get_dashboard_stats(
     period: Optional[str] = Query(None, description="Kỳ thống kê (YYYY-MM)"),
@@ -92,6 +125,10 @@ async def get_dashboard_stats(
     return await _dashboard_stats(period, store_id, current_user, db)
 
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Trang "Tổng quan vận hành" (Phạm vi chi nhánh — Store Manager)
+# - Thẻ KPI: "Tổng nhân sự", "Chấm công hôm nay", "Quỹ lương tháng này", "Nghỉ phép & Vắng mặt"
+# ==============================================================================
 @router.get("/branch-dashboard-stats", summary="Số liệu tổng quan của chi nhánh đang quản lý")
 async def get_branch_dashboard_stats(
     period: Optional[str] = Query(None, description="Kỳ thống kê (YYYY-MM)"),
@@ -101,6 +138,10 @@ async def get_branch_dashboard_stats(
     return await _dashboard_stats(period, None, current_user, db, branch_only=True)
 
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Hàm lõi "Tổng quan vận hành" & Thanh lọc "Kỳ thống kê" / "Cơ sở áp dụng"
+# Tính: "Tổng biên chế kỳ", "Tổng nhân sự", "Quỹ thực chi Net", "Quỹ lương tháng này"
+# ==============================================================================
 async def _dashboard_stats(period, store_id, current_user, db, *, branch_only=False):
     """
     Số liệu KPI tổng hợp cho trang chủ Quản trị & Quản lý chi nhánh:
@@ -146,6 +187,7 @@ async def _dashboard_stats(period, store_id, current_user, db, *, branch_only=Fa
     params["m_start"] = period_start
     params["m_end"] = period_end
 
+    # [Huỳnh Viễn Thông | UI] "Tổng biên chế kỳ" / "Tổng nhân sự" (mốc cuối kỳ)
     # 1. Tổng biên chế hồ sơ nhân sự tính đến cuối kỳ (bao gồm cả đang làm, nghỉ phép và đã thôi việc)
     total_emp_query = f"""
         SELECT COUNT(*) FROM employees e
@@ -154,6 +196,7 @@ async def _dashboard_stats(period, store_id, current_user, db, *, branch_only=Fa
     """
     total_headcount_employees = (await db.execute(text(total_emp_query), params)).scalar() or 0
 
+    # [Huỳnh Viễn Thông | UI] "Tình trạng nhân sự hệ thống" — Nhân sự đang công tác cuối kỳ
     # 2. Số nhân sự thực tế đang công tác tại kỳ đó (Đã gia nhập và chưa thôi việc tính đến cuối kỳ)
     active_emp_query = f"""
         SELECT COUNT(*) FROM employees e
@@ -164,6 +207,7 @@ async def _dashboard_stats(period, store_id, current_user, db, *, branch_only=Fa
     """
     period_active_employees = (await db.execute(text(active_emp_query), params)).scalar() or 0
 
+    # [Huỳnh Viễn Thông | UI] "Tuyển mới trong kỳ"
     # 3. Tuyển mới trong kỳ
     hires_query = f"""
         SELECT COUNT(*) FROM employees e
@@ -171,6 +215,7 @@ async def _dashboard_stats(period, store_id, current_user, db, *, branch_only=Fa
     """
     new_hires = (await db.execute(text(hires_query), params)).scalar() or 0
 
+    # [Huỳnh Viễn Thông | UI] "Nghỉ việc / Thôi việc" (trong kỳ & lũy kế)
     # 4. Thôi việc trong kỳ và tổng thôi việc luỹ kế đến kỳ
     resigned_in_period_query = f"""
         SELECT COUNT(*) FROM employees e
@@ -195,6 +240,7 @@ async def _dashboard_stats(period, store_id, current_user, db, *, branch_only=Fa
         "SELECT count(*) FROM stores WHERE is_active = TRUE" + store_count_filter
     ), params)).scalar() or 0
 
+    # [Huỳnh Viễn Thông | UI] "Quỹ thực chi Net" / "Quỹ lương tháng này" / "Phân bổ chi phí & Quỹ lương"
     # 6. Quỹ lương kỳ
     pr_query = f"""
         SELECT COALESCE(SUM(p.net_salary), 0), COALESCE(SUM(p.gross_income), 0)
@@ -233,6 +279,14 @@ async def _dashboard_stats(period, store_id, current_user, db, *, branch_only=Fa
 # 2. RUBRIC III.3.1.4: BÁO CÁO BIẾN ĐỘNG NHÂN SỰ THEO THÁNG
 # ===================================================================================
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Tab "Biến động & cơ cấu nhân sự" (ReportsPage.tsx)
+# - Thẻ KPI 1: "Tổng biên chế kỳ" / "Nhân sự cơ sở đã chọn"
+# - Khối 4 ô: "Tình hình nhân sự" / Nút "Xem toàn bộ nhân sự kỳ này":
+#     + "Đang đi làm" | "Nghỉ phép trong tháng" | "Nghỉ việc / Thôi việc" | "Tuyển mới trong kỳ"
+# - Bảng: "Chi tiết phân bổ nhân lực & quỹ lương HĐ theo Chi nhánh / Phòng ban"
+# - Dùng chung cho nút: "In / PDF (A4)" (ReportsPrintModal.tsx)
+# ==============================================================================
 @router.get("/monthly-status", summary="Báo cáo tình hình nhân sự tháng: Đang làm, Nghỉ phép, Thôi việc")
 async def get_monthly_status_report(
     period: Optional[str] = Query(None, description="Kỳ thống kê (YYYY-MM)"),
@@ -280,6 +334,7 @@ async def get_monthly_status_report(
             params["store_id"] = filter_store_id
             emp_store_filter = " AND e.store_id = :store_id"
 
+    # [Huỳnh Viễn Thông | UI] "Nghỉ phép trong tháng" — Truy vấn đơn nghỉ phép HR_APPROVED trong kỳ
     # 1. Map đơn nghỉ phép được duyệt trong kỳ (hỗ trợ nhiều đơn trong cùng kỳ cho 1 nhân viên)
     leave_sql = f"""
         SELECT lr.employee_id, lt.type_name, lr.start_date, lr.end_date, lr.total_days
@@ -305,6 +360,7 @@ async def get_monthly_status_report(
 
     leave_map = {eid: "; ".join(items) for eid, items in leave_list_map.items()}
 
+    # [Huỳnh Viễn Thông | UI] "Nghỉ việc / Thôi việc" — Truy vấn đơn xin thôi việc APPROVED/PENDING
     # 1b. Map thông tin đơn xin thôi việc (lí do thôi việc hoặc đơn đang chờ duyệt)
     resign_req_sql = f"""
         SELECT rr.employee_id, rr.reason, rr.status, rr.requested_last_working_date
@@ -325,6 +381,8 @@ async def get_monthly_status_report(
             req_d = rr['requested_last_working_date'].strftime('%d/%m/%Y') if rr.get('requested_last_working_date') else ''
             pending_resign_map[eid] = f"Chờ duyệt đơn thôi việc (dự kiến {req_d})" if req_d else "Đang chờ duyệt đơn thôi việc"
 
+    # [Huỳnh Viễn Thông | UI] "Tình hình nhân sự" / "Tổng biên chế kỳ" / "Xem toàn bộ nhân sự kỳ này"
+    # Phân loại 4 ô: "Đang đi làm", "Nghỉ phép trong tháng", "Nghỉ việc / Thôi việc", "Tuyển mới trong kỳ"
     # 2. Chi tiết toàn bộ nhân viên tính đến kỳ báo cáo (bao gồm cả Đang làm, Nghỉ phép, Nghỉ việc)
     leave_ids_str = ','.join(map(str, leave_map.keys())) if leave_map else '0'
     details_sql = f"""
@@ -490,6 +548,7 @@ async def get_monthly_status_report(
 
     total_div = max(total_headcount, 1)
 
+    # [Huỳnh Viễn Thông | UI] Bảng "Chi tiết phân bổ nhân lực & quỹ lương HĐ theo Chi nhánh / Phòng ban"
     # Thống kê phân bổ nhân sự theo từng cơ sở (Đảm bảo: Tổng = Chính thức + Thử việc + Nghỉ phép + Nghỉ việc)
     store_map = {}
     for d in details:
@@ -570,6 +629,13 @@ async def get_monthly_status_report(
 # 3. RUBRIC III.3.1.5: BÁO CÁO CƠ CẤU TRÌNH ĐỘ HỌC VẤN, MỨC LƯƠNG & THÂM NIÊN
 # ===================================================================================
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Tab "Biến động & cơ cấu nhân sự" (ReportsPage.tsx)
+# - Thanh tổng hợp: "Cơ cấu nhân sự cuối kỳ" / Nút "Xem bảng tổng hợp nhân sự"
+# - Biểu đồ 2: "Cơ cấu trình độ học vấn"
+# - Biểu đồ 3: "Phân khúc mức lương thỏa thuận theo HĐ"
+# - Biểu đồ 4: "Thâm niên gắn bó với TechZone"
+# ==============================================================================
 @router.get("/demographics", summary="Báo cáo học vấn, thâm niên và khung bậc lương toàn chuỗi")
 async def get_demographics_report(
     store_id: Optional[int] = Query(None, description="Lọc theo cửa hàng"),
@@ -617,6 +683,8 @@ async def get_demographics_report(
 
     where_clause = f" WHERE {' AND '.join(where_conditions)}" if where_conditions else ""
 
+    # [Huỳnh Viễn Thông | UI] "Cơ cấu nhân sự cuối kỳ" / "Xem bảng tổng hợp nhân sự"
+    # Truy vấn gốc cho: "Cơ cấu trình độ học vấn", "Phân khúc mức lương thỏa thuận theo HĐ", "Thâm niên gắn bó với TechZone"
     # 1. Danh sách chi tiết nhân viên (chuẩn hóa store_name, salary_bracket, seniority_label)
     details_query = f"""
         SELECT 
@@ -710,6 +778,7 @@ async def get_demographics_report(
 
     total_emp = max(len(rows), 1)
 
+    # [Huỳnh Viễn Thông | UI] Biểu đồ "Cơ cấu trình độ học vấn" — Tổng hợp phân bổ theo bằng cấp
     formatted_edu = [
         {
             "education_level": k,
@@ -721,6 +790,7 @@ async def get_demographics_report(
         for k, v in sorted(edu_counts.items(), key=lambda x: x[1], reverse=True)
     ]
 
+    # [Huỳnh Viễn Thông | UI] Biểu đồ "Phân khúc mức lương thỏa thuận theo HĐ" — Tổng hợp khung lương cơ bản
     salary_order = ["Chưa có hợp đồng", "Dưới 7 triệu", "Từ 7 - 12 triệu", "Từ 12 - 20 triệu", "Trên 20 triệu"]
     formatted_salary = [
         {
@@ -733,6 +803,7 @@ async def get_demographics_report(
         for k in salary_order if k in salary_counts
     ]
 
+    # [Huỳnh Viễn Thông | UI] Biểu đồ "Thâm niên gắn bó với TechZone" — Tổng hợp số năm làm việc
     seniority_order = ["Dưới 1 năm", "Từ 1 - 3 năm", "Từ 3 - 5 năm", "Trên 5 năm"]
     formatted_seniority = [
         {
@@ -775,6 +846,14 @@ async def get_demographics_report(
 # 4. BÁO CÁO QUỸ LƯƠNG & CHI PHÍ THEO CHI NHÁNH CỬA HÀNG (TCOW)
 # ===================================================================================
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Tab "Báo cáo lương tháng" (ReportsPage.tsx)
+# - Thẻ KPI 2: "Quỹ thực chi Net" (Tổng Gross / Thực chi Net)
+# - Biểu đồ 2: "Cơ cấu thu nhập Gross" / "Cơ cấu thu nhập Gross tháng"
+#     ("Lương theo ngày công", "Phụ cấp", "Hoa hồng doanh số", "Thưởng KPI & hiệu suất", "Tăng ca (OT)")
+# - Bảng: "Bảng tổng hợp & đối soát quỹ lương theo đơn vị"
+# - Dùng chung cho nút: "In / PDF (A4)" (ReportsPrintModal.tsx)
+# ==============================================================================
 @router.get("/payroll-fund", summary="Báo cáo tổng hợp chi phí tiền lương theo chi nhánh & phòng ban (TCOW)")
 async def get_payroll_fund_summary(
     period: Optional[str] = Query("2026-09", description="Kỳ lương (YYYY-MM)"),
@@ -812,6 +891,7 @@ async def get_payroll_fund_summary(
             scope_params["store_id"] = store_id
             scope_sql = " AND e.store_id = :store_id"
 
+    # [Huỳnh Viễn Thông | UI] "Quỹ thực chi Net" & "Cơ cấu thu nhập Gross" — Truy vấn chi tiết bảng lương & 5 cấu phần thu nhập
     # Truy vấn chi tiết toàn bộ nhân sự có bảng lương trong kỳ
     payroll_rows = (await db.execute(text(f"""
         SELECT 
@@ -965,6 +1045,7 @@ async def get_payroll_fund_summary(
             u["payment_status"] = "CONFIRMED"
         u["employees"].append(emp_data)
 
+    # [Huỳnh Viễn Thông | UI] "Bảng tổng hợp & đối soát quỹ lương theo đơn vị" — Đối soát Net = Gross - BHXH - Thuế TNCN - Giảm trừ khác
     by_unit_list = sorted(list(by_unit_map.values()), key=lambda x: x["tcow"], reverse=True)
     for u in by_unit_list:
         u["other_deductions"] = round(max(0.0, u["total_gross"] - u["total_net"] - u["total_insurance"] - u["total_tax"]), 2)
@@ -1056,6 +1137,10 @@ async def get_payroll_fund_summary(
 # 5. BÁO CÁO HIỆU SUẤT BÁN LẺ & TỶ LỆ ĐẠT KPI DOANH SỐ
 # ===================================================================================
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Đối chiếu "Hoa hồng doanh số" & Hiệu suất bán lẻ 3 ngành hàng
+# Tab: "Báo cáo lương tháng" — Biểu đồ "Cơ cấu thu nhập Gross" (ReportsPage.tsx)
+# ==============================================================================
 @router.get("/sales-performance", summary="Báo cáo hiệu suất bán lẻ 3 ngành hàng và tỷ lệ hoàn thành KPI")
 async def get_sales_performance_report(
     period: Optional[str] = Query("2026-09", description="Kỳ doanh số (YYYY-MM)"),
@@ -1147,6 +1232,9 @@ async def get_sales_performance_report(
 # 7. XUẤT DỮ LIỆU BÁO CÁO RA FILE EXCEL & CSV (SPEC 9.5 & RUBRIC SGU)
 # ===================================================================================
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Xuất Excel "Cơ cấu nhân sự cuối kỳ" & "Cơ cấu trình độ học vấn"
+# ==============================================================================
 @router.get("/export/demographics/excel", summary="Xuất báo cáo nhân sự & học vấn ra file Excel (.xlsx) chuẩn TechZone (Rubric III.3.1.5)")
 async def export_demographics_excel(
     store_id: Optional[int] = Query(None, description="Lọc theo cửa hàng"),
@@ -1192,6 +1280,9 @@ async def export_demographics_excel(
     )
 
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Xuất CSV "Cơ cấu nhân sự cuối kỳ" (UTF-8 BOM)
+# ==============================================================================
 @router.get("/export/demographics/csv", summary="Xuất báo cáo nhân sự ra file CSV (UTF-8 BOM)")
 async def export_demographics_csv(
     store_id: Optional[int] = Query(None, description="Lọc theo cửa hàng"),
@@ -1229,6 +1320,10 @@ async def export_demographics_csv(
     )
 
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Nút "Tải bảng lương Excel"
+# Tab: "Báo cáo lương tháng" — Xuất "Bảng tổng hợp & đối soát quỹ lương theo đơn vị" (.xlsx) (ReportsPage.tsx)
+# ==============================================================================
 @router.get("/export/payroll-summary/excel", summary="Xuất báo cáo quỹ lương theo chi nhánh ra file Excel (.xlsx)")
 async def export_payroll_fund_excel(
     period: Optional[str] = Query("2026-09", description="Kỳ lương (YYYY-MM)"),
@@ -1329,6 +1424,10 @@ async def export_payroll_fund_excel(
 # 8. CÁC ENDPOINT XU HƯỚNG PHỤC VỤ BIỂU ĐỒ RECHARTS (DASHBOARD CHARTS)
 # ===================================================================================
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Biểu đồ 1: "Xu hướng biến động quân số"
+# Tab: "Biến động & cơ cấu nhân sự" — AreaChart 6 tháng (ReportsPage.tsx)
+# ==============================================================================
 @router.get("/headcount-trend", summary="Xu hướng biến động quân số và tuyển dụng theo tháng")
 async def get_headcount_trend(
     months: int = Query(6, ge=3, le=24, description="Số tháng thống kê gần nhất"),
@@ -1388,6 +1487,10 @@ async def get_headcount_trend(
     return result
 
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Biểu đồ 1: "Biến động quỹ chi trả tiền lương qua các kỳ" / "Xu hướng tổng quỹ lương"
+# Tab: "Báo cáo lương tháng" — ComposedChart 6 kỳ (ReportsPage.tsx)
+# ==============================================================================
 @router.get("/payroll-trend", summary="Xu hướng tổng quỹ lương các kỳ gần nhất")
 async def get_payroll_trend(
     limit: int = Query(6, ge=2, le=12, description="Số kỳ lương gần nhất"),
@@ -1452,6 +1555,12 @@ async def get_payroll_trend(
     ]
 
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Tab "Chấm công & nghỉ phép" (ReportsPage.tsx)
+# - Thẻ KPI 3: "Tỷ lệ chuyên cần đúng giờ" (Tổng giờ làm & Tăng ca OT)
+# - Biểu đồ 1: "Tỷ lệ trạng thái chấm công tháng" / "Tỷ lệ chuyên cần & trạng thái chấm công"
+# - Bảng: "Chi tiết chuyên cần & nghỉ phép theo điểm bán"
+# ==============================================================================
 @router.get("/attendance-summary", summary="Thống kê chuyên cần và làm thêm giờ trong kỳ")
 async def get_attendance_summary(
     period: Optional[str] = Query(None, description="Kỳ thống kê (YYYY-MM)"),
@@ -1477,6 +1586,7 @@ async def get_attendance_summary(
             params["sid"] = store_id
             details_store_filter = " AND (a.store_id = :sid OR e.store_id = :sid)"
 
+    # [Huỳnh Viễn Thông | UI] Biểu đồ "Tỷ lệ trạng thái chấm công tháng" / "Tỷ lệ chuyên cần & trạng thái chấm công"
     # 1. Phân bổ theo trạng thái chấm công
     status_query = text(f"""
         SELECT 
@@ -1489,6 +1599,7 @@ async def get_attendance_summary(
     """)
     status_rows = (await db.execute(status_query, params)).mappings().all()
 
+    # [Huỳnh Viễn Thông | UI] Thẻ KPI "Tỷ lệ chuyên cần đúng giờ" — Tổng lượt công, giờ làm thực tế & giờ tăng ca (OT)
     # 2. Tổng giờ làm, giờ OT và số lượt chấm công
     totals_query = text(f"""
         SELECT 
@@ -1582,6 +1693,7 @@ async def get_attendance_summary(
     """)
     att_details = (await db.execute(att_details_query, params)).mappings().all()
 
+    # [Huỳnh Viễn Thông | UI] Bảng "Chi tiết chuyên cần & nghỉ phép theo điểm bán" — Thống kê theo từng cơ sở
     # 5. Thống kê theo từng cơ sở phục vụ bảng chuyên cần chi tiết
     store_stats_query = text(f"""
         SELECT 
@@ -1631,6 +1743,11 @@ async def get_attendance_summary(
     }
 
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Tab "Chấm công & nghỉ phép" (ReportsPage.tsx)
+# - Biểu đồ 2: "Cơ cấu loại nghỉ phép (Số ngày nghỉ)" / "Cơ cấu đơn nghỉ phép"
+# - Bảng: "Chi tiết chuyên cần & nghỉ phép theo điểm bán" (cột Đơn nghỉ phép)
+# ==============================================================================
 @router.get("/leave-summary", summary="Thống kê cơ cấu đơn nghỉ phép và tỷ lệ phê duyệt")
 async def get_leave_summary(
     period: Optional[str] = Query(None, description="Kỳ thống kê (YYYY-MM)"),
@@ -1656,6 +1773,7 @@ async def get_leave_summary(
             params["sid"] = store_id
             store_filter = " AND e.store_id = :sid"
 
+    # [Huỳnh Viễn Thông | UI] Biểu đồ "Cơ cấu loại nghỉ phép (Số ngày nghỉ)" / "Cơ cấu đơn nghỉ phép"
     # 1. Phân bổ theo loại đơn nghỉ
     types_query = text(f"""
         SELECT 
@@ -1746,6 +1864,7 @@ async def get_leave_summary(
     """)
     leave_details = (await db.execute(leave_details_query, params)).mappings().all()
 
+    # [Huỳnh Viễn Thông | UI] Bảng "Chi tiết chuyên cần & nghỉ phép theo điểm bán" — Đơn nghỉ phép theo từng cơ sở
     # 4. Thống kê đơn nghỉ phép theo từng cơ sở
     leave_store_query = text(f"""
         SELECT 
@@ -1784,6 +1903,10 @@ async def get_leave_summary(
 # 9. XUẤT BÁO CÁO TỔNG QUAN ĐA SHEET EXCEL (MULTI-SHEET WORKBOOK)
 # ===================================================================================
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Nút "Xuất Excel" / "Excel báo cáo tháng" / "Xuất Excel Chấm công & Phép"
+# Trang: "Trung tâm báo cáo & thống kê" — Xuất Workbook 4 Sheet (ReportsPage.tsx)
+# ==============================================================================
 @router.get("/export/overview/excel", summary="Xuất báo cáo tổng quan đa trang (Workbook) chuẩn TechZone")
 async def export_overview_excel(
     period: Optional[str] = Query(None, description="Kỳ báo cáo (YYYY-MM)"),
@@ -1933,6 +2056,10 @@ async def export_overview_excel(
 # Phục vụ thiết kế Main-Subform: Bảng ma trận Master -> Click hiển thị Subform Detail
 # ===================================================================================
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Tab 4: "So sánh lương theo kỳ" — Xem theo "Khoản mục chi phí lương"
+# Biểu đồ: "Cơ cấu quỹ lương theo kỳ" | Bảng Pivot 4 Quý (PeriodPayrollReport.tsx)
+# ==============================================================================
 @router.get("/matrix/quarterly-payroll", summary="Thống kê ma trận chi phí lương và quỹ thưởng theo Quý & Năm")
 async def get_quarterly_payroll_matrix(
     year: int = Query(2026, description="Năm thống kê"),
@@ -2130,6 +2257,10 @@ async def get_quarterly_payroll_matrix(
     }
 
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Tab 4: "So sánh lương theo kỳ" — Xem theo "Chi nhánh / Cơ sở"
+# Biểu đồ: "Top 5 chi nhánh theo kỳ" | Bảng Pivot "Top 10 chi nhánh" ("Thực lĩnh (Net)" / "Tổng Gross") (PeriodPayrollReport.tsx)
+# ==============================================================================
 @router.get("/matrix/by-store", summary="Thống kê ma trận chi phí lương theo Chi nhánh và 4 Quý")
 async def get_payroll_matrix_by_store(
     year: int = Query(2026, description="Năm thống kê"),
@@ -2271,6 +2402,10 @@ async def get_payroll_matrix_by_store(
     }
 
 
+# ==============================================================================
+# [Huỳnh Viễn Thông | UI] Tab 4: "So sánh lương theo kỳ" — Xem theo "Nhân viên"
+# Biểu đồ: "Top 5 nhân viên theo kỳ" | Bảng Pivot "Top 10 nhân viên" ("Thực lĩnh (Net)" / "Tổng Gross") (PeriodPayrollReport.tsx)
+# ==============================================================================
 @router.get("/matrix/by-employee", summary="Thống kê ma trận thu nhập theo từng Nhân viên và 4 Quý")
 async def get_payroll_matrix_by_employee(
     year: int = Query(2026, description="Năm thống kê"),
