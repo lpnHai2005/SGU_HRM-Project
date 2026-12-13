@@ -25,6 +25,8 @@ import {
   buildPositionAllowanceTooltipLines,
   buildSeniorityAllowanceTooltipLines,
   buildHolidayBonusTooltip,
+  buildInsuranceTooltip,
+  extractInsuranceRatesSummary,
 } from '../components/common/PayslipHoverItem'
 import { MonthPicker } from '../components/common/MonthPicker'
 import { EmployeeSearchSelect } from '../components/common/EmployeeSearchSelect'
@@ -1327,6 +1329,8 @@ export function PayrollPage({ user }: PayrollPageProps) {
     return payrolls.find(p => p.employee_id === user?.employee_id) || payrolls[0] || null
   }, [payrolls, user?.employee_id])
 
+  const insuranceRatesSummary = useMemo(() => extractInsuranceRatesSummary(payrolls), [payrolls])
+
   return (
     <div className="page-container">
       {/* Toast Feedback */}
@@ -1875,9 +1879,9 @@ export function PayrollPage({ user }: PayrollPageProps) {
             <StatCard
               icon={Icons.shield}
               iconColor="amber"
-              label="Trích nộp bảo hiểm (10.5%)"
+              label={insuranceRatesSummary.label}
               value={formatCurrency(metrics.totalInsurance)}
-              footerNote="BHXH 8%, BHYT 1.5%, BHTN 1%"
+              footerNote={insuranceRatesSummary.footerNote}
             />
             <StatCard
               icon={Icons.users}
@@ -2891,51 +2895,23 @@ export function PayrollPage({ user }: PayrollPageProps) {
                           </div>
                           <table className="table" style={{ width: '100%', fontSize: '12.5px', margin: 0 }}>
                             <tbody>
-                              <tr>
-                                <td style={{ padding: '8px 12px' }}>
-                                  <PayslipHoverItem
-                                    label={selectedPayroll?.details?.find(d => d.item_code === 'BHXH')?.item_name || 'Bảo hiểm Xã hội (BHXH)'}
-                                    tooltipTitle="Bảo hiểm Xã hội bắt buộc (8%)"
-                                    tooltipLines={[
-                                      { label: 'Tỷ lệ người lao động:', value: '8.00% trích nộp' },
-                                      { label: 'Mức trích nộp:', value: '-' + formatCurrency(selectedPayroll?.details?.find(d => d.item_code === 'BHXH')?.amount ?? selectedPayroll.bhxh_amount), isHighlight: true, color: 'var(--status-error)' }
-                                    ]}
-                                  />
-                                </td>
-                                <td style={{ padding: '8px 12px', textAlign: 'right', fontFamily: 'var(--font-mono)', color: 'var(--status-error)' }}>
-                                  -{formatCurrency(selectedPayroll?.details?.find(d => d.item_code === 'BHXH')?.amount ?? selectedPayroll.bhxh_amount)}
-                                </td>
-                              </tr>
-                              <tr>
-                                <td style={{ padding: '8px 12px' }}>
-                                  <PayslipHoverItem
-                                    label={selectedPayroll?.details?.find(d => d.item_code === 'BHYT')?.item_name || 'Bảo hiểm Y tế (BHYT)'}
-                                    tooltipTitle="Bảo hiểm Y tế bắt buộc (1.5%)"
-                                    tooltipLines={[
-                                      { label: 'Tỷ lệ người lao động:', value: '1.50% trích nộp' },
-                                      { label: 'Mức trích nộp:', value: '-' + formatCurrency(selectedPayroll?.details?.find(d => d.item_code === 'BHYT')?.amount ?? selectedPayroll.bhyt_amount), isHighlight: true, color: 'var(--status-error)' }
-                                    ]}
-                                  />
-                                </td>
-                                <td style={{ padding: '8px 12px', textAlign: 'right', fontFamily: 'var(--font-mono)', color: 'var(--status-error)' }}>
-                                  -{formatCurrency(selectedPayroll?.details?.find(d => d.item_code === 'BHYT')?.amount ?? selectedPayroll.bhyt_amount)}
-                                </td>
-                              </tr>
-                              <tr>
-                                <td style={{ padding: '8px 12px' }}>
-                                  <PayslipHoverItem
-                                    label={selectedPayroll?.details?.find(d => d.item_code === 'BHTN')?.item_name || 'Bảo hiểm Thất nghiệp (BHTN)'}
-                                    tooltipTitle="Bảo hiểm Thất nghiệp (1%)"
-                                    tooltipLines={[
-                                      { label: 'Tỷ lệ người lao động:', value: '1.00% trích nộp' },
-                                      { label: 'Mức trích nộp:', value: '-' + formatCurrency(selectedPayroll?.details?.find(d => d.item_code === 'BHTN')?.amount ?? selectedPayroll.bhtn_amount), isHighlight: true, color: 'var(--status-error)' }
-                                    ]}
-                                  />
-                                </td>
-                                <td style={{ padding: '8px 12px', textAlign: 'right', fontFamily: 'var(--font-mono)', color: 'var(--status-error)' }}>
-                                  -{formatCurrency(selectedPayroll?.details?.find(d => d.item_code === 'BHTN')?.amount ?? selectedPayroll.bhtn_amount)}
-                                </td>
-                              </tr>
+                              {(['BHXH', 'BHYT', 'BHTN'] as const).map((code) => {
+                                const info = buildInsuranceTooltip(selectedPayroll, code)
+                                return (
+                                  <tr key={code}>
+                                    <td style={{ padding: '8px 12px' }}>
+                                      <PayslipHoverItem
+                                        label={info.label}
+                                        tooltipTitle={info.tooltipTitle}
+                                        tooltipLines={info.tooltipLines}
+                                      />
+                                    </td>
+                                    <td style={{ padding: '8px 12px', textAlign: 'right', fontFamily: 'var(--font-mono)', color: 'var(--status-error)' }}>
+                                      -{formatCurrency(info.amount)}
+                                    </td>
+                                  </tr>
+                                )
+                              })}
                               {(selectedPayroll.personal_income_tax || 0) > 0 && (
                                 <tr>
                                   <td style={{ padding: '8px 12px' }}>

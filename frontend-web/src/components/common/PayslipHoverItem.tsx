@@ -682,6 +682,144 @@ export function buildHolidayBonusTooltip(payroll: any): {
     }
 }
 
+export type InsuranceCode = 'BHXH' | 'BHYT' | 'BHTN'
+
+const INSURANCE_CONFIG: Record<
+  InsuranceCode,
+  { defaultLabel: string; baseTitle: string; amountField: 'bhxh_amount' | 'bhyt_amount' | 'bhtn_amount'; fallbackPct: number }
+> = {
+  BHXH: {
+    defaultLabel: 'Bảo hiểm Xã hội (BHXH)',
+    baseTitle: 'Bảo hiểm Xã hội bắt buộc',
+    amountField: 'bhxh_amount',
+    fallbackPct: 8,
+  },
+  BHYT: {
+    defaultLabel: 'Bảo hiểm Y tế (BHYT)',
+    baseTitle: 'Bảo hiểm Y tế bắt buộc',
+    amountField: 'bhyt_amount',
+    fallbackPct: 1.5,
+  },
+  BHTN: {
+    defaultLabel: 'Bảo hiểm Thất nghiệp (BHTN)',
+    baseTitle: 'Bảo hiểm Thất nghiệp',
+    amountField: 'bhtn_amount',
+    fallbackPct: 1,
+  },
+}
+
+export function formatPercentClean(pct: number): string {
+  return Number(pct).toFixed(2).replace(/\.?0+$/, '')
+}
+
+export function extractRatePctFromDetail(detail?: { item_name?: string; calculation_formula?: string } | null): number | null {
+  if (!detail) return null
+  for (const source of [detail.calculation_formula, detail.item_name]) {
+    if (!source) continue
+    const match = String(source).match(/(\d+(?:[.,]\d+)?)\s*%/)
+    if (!match) continue
+    const val = Number(match[1].replace(',', '.'))
+    if (Number.isFinite(val) && val >= 0) {
+      return val
+    }
+  }
+  return null
+}
+
+/**
+ * Xây dựng dữ liệu tooltip & label động cho BHXH / BHYT / BHTN từ payroll_details thực tế của phiếu lương.
+ */
+export function buildInsuranceTooltip(
+  payroll: any,
+  code: InsuranceCode,
+): {
+  label: string
+  tooltipTitle: string
+  tooltipLines: PayslipHoverItemProps['tooltipLines']
+  amount: number
+} {
+  const cfg = INSURANCE_CONFIG[code]
+  const details: any[] = Array.isArray(payroll?.details) ? payroll.details : []
+  const detail = details.find((d) => d?.item_code === code)
+  const amount = Number(detail?.amount ?? payroll?.[cfg.amountField] ?? 0)
+  const parsedPct = extractRatePctFromDetail(detail)
+  const ratePct = parsedPct !== null ? parsedPct : amount <= 0 ? 0 : cfg.fallbackPct
+
+  const tooltipLines: PayslipHoverItemProps['tooltipLines'] = [
+    { label: 'Tỷ lệ người lao động:', value: `${ratePct.toFixed(2)}% trích nộp` },
+  ]
+  if (detail?.calculation_formula) {
+    tooltipLines.push({ label: 'Công thức:', value: String(detail.calculation_formula) })
+  }
+  tooltipLines.push({
+    label: 'Mức trích nộp:',
+    value: '-' + formatCurrency(amount),
+    isHighlight: true,
+    color: 'var(--status-error)',
+  })
+
+  return {
+    label: detail?.item_name || cfg.defaultLabel,
+    tooltipTitle: `${cfg.baseTitle} (${formatPercentClean(ratePct)}%)`,
+    tooltipLines,
+    amount,
+  }
+}
+
+/**
+ * Tổng hợp tỷ lệ BHXH/BHYT/BHTN thực tế của kỳ lương để hiển thị trên thẻ thống kê.
+ */
+export function extractInsuranceRatesSummary(payrolls: any[]): {
+  bhxh: number
+  bhyt: number
+  bhtn: number
+  total: number
+  label: string
+  footerNote: string
+} {
+  let bhxh: number | null = null
+  let bhyt: number | null = null
+  let bhtn: number | null = null
+
+  for (const p of payrolls || []) {
+    const details: any[] = Array.isArray(p?.details) ? p.details : []
+    for (const d of details) {
+      if (d?.item_code === 'BHXH' && bhxh === null) bhxh = extractRatePctFromDetail(d)
+      if (d?.item_code === 'BHYT' && bhyt === null) bhyt = extractRatePctFromDetail(d)
+      if (d?.item_code === 'BHTN' && bhtn === null) bhtn = extractRatePctFromDetail(d)
+    }
+    if (bhxh !== null && bhyt !== null && bhtn !== null) break
+  }
+
+  let resolvedBhxh = 8
+  let resolvedBhyt = 1.5
+  let resolvedBhtn = 1
+
+  if (bhxh !== null || bhyt !== null || bhtn !== null) {
+    resolvedBhxh = bhxh ?? 0
+    resolvedBhyt = bhyt ?? 0
+    resolvedBhtn = bhtn ?? 0
+  } else if (
+    Array.isArray(payrolls) &&
+    payrolls.length > 0 &&
+    payrolls.every((p) => Array.isArray(p?.details) && p.details.length > 0 && Number(p?.total_insurance || 0) === 0)
+  ) {
+    resolvedBhxh = 0
+    resolvedBhyt = 0
+    resolvedBhtn = 0
+  }
+
+  const total = Math.round((resolvedBhxh + resolvedBhyt + resolvedBhtn) * 100) / 100
+  return {
+    bhxh: resolvedBhxh,
+    bhyt: resolvedBhyt,
+    bhtn: resolvedBhtn,
+    total,
+    label: `Trích nộp bảo hiểm (${formatPercentClean(total)}%)`,
+    footerNote: `BHXH ${formatPercentClean(resolvedBhxh)}%, BHYT ${formatPercentClean(resolvedBhyt)}%, BHTN ${formatPercentClean(resolvedBhtn)}%`,
+  }
+}
+
 const WEEKDAY_VI = ['Chủ nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy']
 
 function parseIsoDateLocal(iso?: string | null): Date | null {
