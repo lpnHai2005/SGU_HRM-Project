@@ -1089,7 +1089,7 @@ class PayrollPolicySettingOut(BaseModel):
 
 
 class PayrollPolicySettingUpdate(BaseModel):
-    numeric_value: float = Field(..., description="Giá trị tham số mới")
+    numeric_value: float = Field(..., ge=0, allow_inf_nan=False, description="Giá trị tham số mới")
     description: Optional[str] = None
 
 class PositionAllowanceOut(BaseModel):

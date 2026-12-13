@@ -227,30 +227,36 @@ export function PayrollRegulationDialog({ onClose, initialTab }: PayrollRegulati
 
   // Xử lý lưu tham số quy chế
   const handleSaveSetting = async (s: PayrollPolicySetting) => {
-    const rawStr = editInputText.trim().replace(',', '.')
-    const parsedVal = parseFloat(rawStr)
-    if (isNaN(parsedVal) || parsedVal < 0) {
+    let rawStr = editInputText.trim()
+    if (s.unit === 'TY_LE') {
+      rawStr = rawStr.replace(/%$/, '').trim()
+    }
+    rawStr = rawStr.replace(',', '.')
+    const parsedVal = Number(rawStr)
+    if (rawStr === '' || !Number.isFinite(parsedVal) || parsedVal < 0) {
       toast.error('Vui lòng nhập giá trị số hợp lệ')
       return
     }
 
-    // Nếu đơn vị là TY_LE (phần trăm):
-    // Người dùng nhập 1 là 1% (0.01), nhập 3.5 là 3.5% (0.035), nhập 1.5 là 1.5% (0.015), nhập 8 là 8% (0.08)
-    // Nếu người dùng quen tay nhập dạng số thập phân (<= 0.09 ví dụ 0.015 hoặc 0.08) thì giữ nguyên
     let finalValue = parsedVal
     if (s.unit === 'TY_LE') {
-      finalValue = (parsedVal > 0 && parsedVal <= 0.09) ? parsedVal : parsedVal / 100.0
+      if (parsedVal > 100) {
+        toast.error('Tỷ lệ phần trăm phải từ 0% đến 100%')
+        return
+      }
+      finalValue = Number((parsedVal / 100).toFixed(4))
     }
 
     setSavingKey(s.setting_key)
     try {
-      await payrollApi.updatePolicySetting(s.setting_key, {
+      const updated = await payrollApi.updatePolicySetting(s.setting_key, {
         numeric_value: finalValue,
         description: editDesc || undefined,
       })
+      const savedVal = updated?.numeric_value ?? finalValue
       const displayStr = s.unit === 'TY_LE'
-        ? `${(finalValue * 100).toFixed(2).replace(/\.?0+$/, '')}%`
-        : s.unit === 'VND' ? formatCurrency(finalValue) : `${finalValue}`
+        ? `${(savedVal * 100).toFixed(2).replace(/\.?0+$/, '')}%`
+        : s.unit === 'VND' ? formatCurrency(savedVal) : `${savedVal}`
       toast.success(`Đã cập nhật tham số ${s.setting_name} (${displayStr})! Phiếu lương nháp đã tự động cập nhật.`)
       setEditingKey(null)
       await fetchSettings()

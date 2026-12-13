@@ -1,6 +1,7 @@
 import io
 import csv
 import json
+import math
 import re
 from datetime import date, datetime
 from typing import Optional, List, Annotated, Tuple, Dict, Any
@@ -1701,11 +1702,20 @@ async def update_payroll_policy_setting(
     old_val = float(current_setting["numeric_value"])
     desc_to_set = req.description if req.description is not None else current_setting["description"]
 
-    # Chuẩn hóa nếu người dùng nhập số phần trăm (VD nhập 1 là 1% -> 0.01, nhập 3.5 là 3.5% -> 0.035, nhập 1.5 là 1.5% -> 0.015)
     val_to_set = float(req.numeric_value)
+    if not math.isfinite(val_to_set) or val_to_set < 0:
+        raise HTTPException(
+            status_code=422,
+            detail="Giá trị tham số phải là số không âm hợp lệ.",
+        )
+
     if current_setting["unit"] == "TY_LE":
-        if val_to_set >= 0.1:
-            val_to_set = val_to_set / 100.0
+        if val_to_set > 1.0:
+            raise HTTPException(
+                status_code=422,
+                detail="Tỷ lệ phần trăm phải nằm trong khoảng từ 0% đến 100% (giá trị hệ số từ 0 đến 1).",
+            )
+        val_to_set = round(val_to_set, 4)
 
     res = await db.execute(text("""
         UPDATE payroll_policy_settings
