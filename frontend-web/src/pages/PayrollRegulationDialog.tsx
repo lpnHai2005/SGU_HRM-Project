@@ -1493,6 +1493,22 @@ export function PayrollRegulationDialog({ onClose, initialTab }: PayrollRegulati
 
                     <tr>
                       <td>
+                        <strong>Vắng mặt không phép vs Nghỉ có phép không lương</strong>
+                        <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>Phân biệt chế tài</div>
+                      </td>
+                      <td>
+                        <strong>Nghỉ có phép không lương</strong> (<code>UNPAID_LEAVE</code> / <code>SICK_LEAVE</code> đã duyệt) chỉ không tính ngày công đó. <strong>Vắng mặt không phép</strong> (bản ghi chấm công <code>ABSENT</code>) bị khấu trừ ngày công <strong>và</strong> chịu thêm khoản phạt kỷ luật riêng. Không áp phạt lên ngày chưa vào làm, ngày sau nghỉ việc hoặc ngày tương lai trong tháng.
+                      </td>
+                      <td>
+                        <span className="prd-badge">PHẠT VẮNG K.P</span>
+                        <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)', marginTop: '4px' }}>
+                          Nghỉ có phép không lương: 0 đ phạt. Vắng không phép: trừ ngày công + phạt <code>ABSENT_PENALTY_AMOUNT</code>/lần.
+                        </div>
+                      </td>
+                    </tr>
+
+                    <tr>
+                      <td>
                         <strong>Nhãn phiên chấm công</strong>
                         <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>Thứ tự ưu tiên</div>
                       </td>
@@ -1657,31 +1673,42 @@ export function PayrollRegulationDialog({ onClose, initialTab }: PayrollRegulati
               </div>
 
               {/* 4. KHẤU TRỪ & BẢO HIỂM */}
-              <div className="prd-rule-section">
-                <div className="prd-rule-header">
-                  <h4 className="prd-rule-title">4. Khấu Trừ Thời Gian, Phạt Đi Trễ & Bảo Hiểm Bắt Buộc</h4>
-                  <span className="prd-badge">KHẤU TRỪ</span>
-                </div>
+              {(() => {
+                const lateTol = Number(settings.find(x => x.setting_key === 'LATE_TOLERANCE_MINUTES')?.numeric_value ?? 15)
+                const latePenalty = Number(settings.find(x => x.setting_key === 'LATE_PENALTY_AMOUNT')?.numeric_value ?? 50000)
+                const absentPenalty = Number(settings.find(x => x.setting_key === 'ABSENT_PENALTY_AMOUNT')?.numeric_value ?? 100000)
+                return (
+                  <div className="prd-rule-section">
+                    <div className="prd-rule-header">
+                      <h4 className="prd-rule-title">4. Khấu Trừ Thời Gian, Phạt Vi Phạm & Bảo Hiểm Bắt Buộc</h4>
+                      <span className="prd-badge">KHẤU TRỪ</span>
+                    </div>
 
-                <div className="prd-rule-formula">
-                  Tổng Khấu Trừ = (Lương Ngày × Ngày Nghỉ K.Lương) + (Lần Trễ Quá 15p × 50.000 đ) + (Lương Đóng BH × 10.5%)
-                </div>
+                    <div className="prd-rule-formula">
+                      Tổng Khấu Trừ = (Lương Ngày × Ngày Nghỉ K.Lương / Vắng) + (Lần Trễ &gt; {lateTol}p × {formatCurrency(latePenalty)}) + (Ngày Vắng K.P × {formatCurrency(absentPenalty)}) + (Lương Đóng BH × 10.5%)
+                    </div>
 
-                <div className="prd-rule-list">
-                  <div className="prd-rule-item">
-                    <span className="dot">•</span>
-                    <span><strong>Phạt đi trễ ca:</strong> Đi trễ quá 15 phút so với giờ bắt đầu ca sẽ bị phạt 50.000 đ/lần.</span>
+                    <div className="prd-rule-list">
+                      <div className="prd-rule-item">
+                        <span className="dot">•</span>
+                        <span><strong>Phạt đi trễ ca:</strong> Đi trễ quá {lateTol} phút so với giờ bắt đầu ca sẽ bị phạt <strong>{formatCurrency(latePenalty)}/lần</strong> (mã <code>LATE_PENALTY_AMOUNT</code>).</span>
+                      </div>
+                      <div className="prd-rule-item">
+                        <span className="dot">•</span>
+                        <span><strong>Nghỉ có phép không lương (<code>UNPAID_LEAVE</code> / <code>SICK_LEAVE</code>):</strong> Chỉ không tính ngày công đó — khấu trừ trực tiếp <code>(Lương HĐ / D_std) × Số ngày nghỉ</code>, <strong>không bị phạt thêm (0 đ)</strong>.</span>
+                      </div>
+                      <div className="prd-rule-item">
+                        <span className="dot">•</span>
+                        <span><strong>Vắng mặt không phép (<code>ABSENT</code>):</strong> Vẫn không tính ngày công đó (trừ <code>BASE_SALARY_DEDUCTION</code>) <strong>VÀ</strong> bị phạt thêm <strong>{formatCurrency(absentPenalty)}/lần</strong> (mã <code>ABSENT_PENALTY_AMOUNT</code> — chỉnh tại Tab "Tham số quy chế" → "Giảm trừ & Phạt").</span>
+                      </div>
+                      <div className="prd-rule-item">
+                        <span className="dot">•</span>
+                        <span><strong>Bảo hiểm bắt buộc (Tổng 10.5%):</strong> BHXH 8.0% • BHYT 1.5% • BHTN 1.0%.</span>
+                      </div>
+                    </div>
                   </div>
-                  <div className="prd-rule-item">
-                    <span className="dot">•</span>
-                    <span><strong>Nghỉ không lương:</strong> Khấu trừ trực tiếp <code>(Lương HĐ / D_std) × Số ngày nghỉ</code>.</span>
-                  </div>
-                  <div className="prd-rule-item">
-                    <span className="dot">•</span>
-                    <span><strong>Bảo hiểm bắt buộc (Tổng 10.5%):</strong> BHXH 8.0% • BHYT 1.5% • BHTN 1.0%.</span>
-                  </div>
-                </div>
-              </div>
+                )
+              })()}
 
               {/* 5. QUY TRÌNH PHÊ DUYỆT 3 CẤP & KHÓA BẢO VỆ 3 LỚP */}
               <div className="prd-rule-section">

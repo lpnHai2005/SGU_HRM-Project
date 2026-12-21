@@ -932,7 +932,7 @@ async def get_payroll_fund_summary(
         ) comm ON comm.payroll_id = p.payroll_id
         LEFT JOIN (
             SELECT payroll_id, SUM(amount) as amount FROM payroll_details 
-            WHERE item_code = 'PENALTY' GROUP BY payroll_id
+            WHERE item_code IN ('PENALTY', 'ABSENT_PENALTY') GROUP BY payroll_id
         ) pen ON pen.payroll_id = p.payroll_id
         LEFT JOIN (
             SELECT payroll_id, SUM(amount) as amount FROM payroll_details 

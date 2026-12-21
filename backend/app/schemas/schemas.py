@@ -829,6 +829,7 @@ class PayrollOut(BaseModel):
     store_name: Optional[str] = None
     position_name: Optional[str] = None
     join_date: Optional[date] = None
+    resignation_date: Optional[date] = None
     salary_period: str
     standard_working_days: Optional[float] = 26.0
     actual_working_days: Optional[float] = 0.0
@@ -836,6 +837,10 @@ class PayrollOut(BaseModel):
     holiday_paid_days: Optional[float] = 0.0
     unpaid_leave_days: Optional[float] = 0.0
     absent_days: Optional[float] = 0.0
+    confirmed_absent_days: Optional[int] = 0
+    confirmed_absent_dates: List[str] = Field(default_factory=list)
+    pre_join_days: Optional[int] = 0
+    post_resign_days: Optional[int] = 0
     daily_standard_hours: Optional[float] = 8.0
     unworked_hours: Optional[float] = 0.0
     time_deduction_amount: Optional[float] = 0.0
@@ -866,6 +871,7 @@ class PayrollOut(BaseModel):
     total_insurance: Optional[float] = 0.0
     personal_income_tax: Optional[float] = 0.0
     penalty_deduction: Optional[float] = 0.0
+    absent_penalty_deduction: Optional[float] = 0.0
     extra_penalty_amount: Optional[float] = 0.0
     total_deduction: Optional[float] = 0.0
     net_salary: Optional[float] = 0.0

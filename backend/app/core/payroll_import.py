@@ -1,3 +1,10 @@
+# ==============================================================================
+# Tác giả / Phụ trách: Võ Hoàng Bảo
+# Trang Frontend: Modal "Nhập bảng lương từ Excel" (PayrollImportDialog.tsx)
+#   & nút "Nhập Excel" / "Khôi phục gốc" trên "Quản lý bảng lương" (PayrollPage.tsx)
+# Tra cứu nhanh: Nhấn Ctrl+F gõ "Nhập bảng lương từ Excel", "Tải file mẫu (.xlsx)",
+#   "Xác nhận nạp", "Khôi phục gốc" để nhảy tới hàm đọc & phân loại Excel.
+# ==============================================================================
 import io
 import os
 import re
@@ -59,6 +66,8 @@ TEMPLATE_HEADERS_V2 = [
 TOTAL_ROW_LABELS = {"TỔNG CỘNG", "TONG CONG", "TOTAL", "CỘNG", "CONG"}
 
 
+# [Võ Hoàng Bảo | Helper] Chuẩn hóa tên tiêu đề cột Excel (bỏ khoảng trắng thừa, viết thường) để tự nhận diện cột khi "Nhập bảng lương từ Excel"
+# Tham số trả về: str (chuỗi tiêu đề đã chuẩn hóa hoặc "" nếu None).
 def _normalize_header(text_val: Any) -> str:
     if text_val is None:
         return ""
@@ -93,11 +102,15 @@ EDITABLE_FIELD_KEYS = (
 )
 
 
+# [Võ Hoàng Bảo | Helper] Ngoại lệ cấu trúc file Excel không hợp lệ trong Modal "Nhập bảng lương từ Excel" (PayrollImportDialog.tsx)
+# Tham số trả về: Exception (bị bắt và chuyển thành HTTP 400 Bad Request).
 class ImportFileError(Exception):
     """Lỗi định dạng cấu trúc file import (trả về 400 Bad Request)."""
     pass
 
 
+# [Võ Hoàng Bảo | Helper] Làm sạch tên file .xlsx tải lên trước khi lưu vào bảng lịch sử payroll_import_batches
+# Tham số trả về: str (tên file an toàn tối đa 255 ký tự, mặc định "import.xlsx").
 def sanitize_file_name(name: Optional[str]) -> str:
     if not name:
         return "import.xlsx"
@@ -107,6 +120,8 @@ def sanitize_file_name(name: Optional[str]) -> str:
     return cleaned if cleaned else "import.xlsx"
 
 
+# [Võ Hoàng Bảo | Helper] Đọc sheet ẩn _TZ_META lấy template_stamp, source_type và baseline_map hỗ trợ Round-Trip Export -> Import
+# Tham số trả về: Tuple[Dict[str, str], Dict[str, Dict[str, Any]]] — (meta_kv, baseline_map).
 def _read_meta_sheet(wb_data) -> Tuple[Dict[str, str], Dict[str, Dict[str, Any]]]:
     """Đọc sheet ẩn _TZ_META (nếu có). Trả về (meta_kv, baseline_map)."""
     if META_SHEET_NAME not in wb_data.sheetnames:
@@ -141,6 +156,8 @@ def _read_meta_sheet(wb_data) -> Tuple[Dict[str, str], Dict[str, Dict[str, Any]]
     return meta_kv, baseline_map
 
 
+# [Võ Hoàng Bảo | Helper] Quét dòng 1..10 tìm dòng tiêu đề chứa cột Mã NV và ánh xạ vị trí từng cột trong file Excel
+# Tham số trả về: Tuple[Optional[int], Dict[str, int]] — (số thứ tự dòng header hoặc None, map tên_trường -> chỉ_số_cột).
 def _detect_header_row(preview_rows: List[Tuple[Any, ...]]) -> Tuple[Optional[int], Dict[str, int]]:
     """Quét dòng 1..10 tìm dòng tiêu đề chứa cột Mã NV và ánh xạ các cột theo tên chuẩn hóa."""
     for offset, row in enumerate(preview_rows):
@@ -159,6 +176,8 @@ def _detect_header_row(preview_rows: List[Tuple[Any, ...]]) -> Tuple[Optional[in
     return None, {}
 
 
+# [Võ Hoàng Bảo | Helper] Ép giá trị ô Excel sang số thực float an toàn
+# Tham số trả về: Optional[float] (giá trị float hoặc None nếu ô rỗng/không hợp lệ).
 def _to_float_or_none(val: Any) -> Optional[float]:
     if val is None or str(val).strip() == "":
         return None
@@ -168,6 +187,8 @@ def _to_float_or_none(val: Any) -> Optional[float]:
         return None
 
 
+# [Võ Hoàng Bảo | Helper] Chuyển giá trị ô Excel sang boolean ("true", "1", "yes")
+# Tham số trả về: bool.
 def _to_bool(val: Any) -> bool:
     if isinstance(val, bool):
         return val
@@ -176,6 +197,10 @@ def _to_bool(val: Any) -> bool:
     return str(val).strip().lower() in ("true", "1", "yes")
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Modal "Nhập bảng lương từ Excel" — Đọc & kiểm tra file .xlsx khi xem trước (POST /payrolls/import/preview) (PayrollImportDialog.tsx)
+# Tham số trả về: Dict[str, Any] gồm: template_stamp, source_type, baseline_map, rows, errors, warnings.
+# ==============================================================================
 def parse_import_workbook_detailed(content: bytes, period: str) -> Dict[str, Any]:
     """
     Parse đa định dạng file Excel import bảng lương:
@@ -450,12 +475,16 @@ def parse_import_workbook_detailed(content: bytes, period: str) -> Dict[str, Any
         wb_formula.close()
 
 
+# [Võ Hoàng Bảo | Helper] Wrapper tương thích ngược gọi parse_import_workbook_detailed
+# Tham số trả về: Tuple[Optional[str], List[Dict[str, Any]], List[Dict[str, Any]]] — (template_stamp, rows, errors).
 def parse_import_workbook(content: bytes, period: str) -> Tuple[Optional[str], List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Wrapper tương thích ngược trả về (template_stamp, rows, errors)."""
     parsed = parse_import_workbook_detailed(content, period)
     return parsed["template_stamp"], parsed["rows"], parsed["errors"]
 
 
+# [Võ Hoàng Bảo | Helper] Truy vấn tổng giờ OT đã duyệt chia 3 mức (ngày thường, Chủ nhật, ngày Lễ) theo employee_id để đối soát khi "Tải file mẫu (.xlsx)" & "Nhập bảng lương từ Excel"
+# Tham số trả về: Dict[int, Tuple[float, float, float]] — {employee_id: (ot_normal_hours, ot_weekend_hours, ot_holiday_hours)}.
 async def get_approved_ot_hours(db, period: str) -> Dict[int, Tuple[float, float, float]]:
     """Đọc số giờ OT đã duyệt chia 3 mức (thường, chủ nhật, lễ) theo employee_id."""
     res = await db.execute(text("""
@@ -488,6 +517,8 @@ async def get_approved_ot_hours(db, period: str) -> Dict[int, Tuple[float, float
     return ot_map
 
 
+# [Võ Hoàng Bảo | Helper] Chuẩn hóa bản ghi override thành Tuple để so sánh phát hiện thay đổi giữa file Excel và dữ liệu DB/baseline
+# Tham số trả về: Tuple gồm các giá trị ngày nghỉ, hoa hồng, thưởng, phụ cấp, khấu trừ và ghi chú đã chuẩn hóa.
 def _norm(rec: Dict[str, Any]) -> Tuple:
     """Chuẩn hóa dữ liệu override để so sánh chính xác giữa DB và File."""
     d2 = lambda v: None if v is None else Decimal(str(v)).quantize(Decimal("0.01"))
@@ -502,6 +533,10 @@ def _norm(rec: Dict[str, Any]) -> Tuple:
     )
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Modal "Nhập bảng lương từ Excel" — Phân loại dòng thành CREATE / UPDATE / DELETE / UNCHANGED & phát hiện lỗi trước khi bấm "Xác nhận nạp" (PayrollImportDialog.tsx)
+# Tham số trả về: Dict[str, Any] gồm: standard_working_days, actions, invalid_records, warnings.
+# ==============================================================================
 async def classify_import_rows(
     db,
     period: str,

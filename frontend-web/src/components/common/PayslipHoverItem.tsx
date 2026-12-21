@@ -1538,6 +1538,362 @@ export function AttendanceViolationHoverItem({
   )
 }
 
+/**
+ * Hover / nhấp ghim giải trình mục "Vắng không phép" ở dòng footer Subform:
+ * Phân biệt rõ ngày vắng không phép thực tế (ABSENT, có phạt) với các ngày không tính công
+ * do mới vào làm giữa tháng, nghỉ việc giữa tháng, ngày lễ trong kỳ thai sản, hoặc kỳ đang chạy (0 đ phạt).
+ */
+export function AbsentDaysHoverItem({
+  payroll,
+  delayMs = 250,
+}: {
+  payroll: any
+  delayMs?: number
+}) {
+  const navigate = useNavigate()
+  const { user } = useAuth()
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const popoverRef = useRef<HTMLDivElement>(null)
+  const openTimerRef = useRef<number | null>(null)
+  const closeTimerRef = useRef<number | null>(null)
+  const [isHoverOpen, setIsHoverOpen] = useState(false)
+  const [isPinned, setIsPinned] = useState(false)
+  const [coords, setCoords] = useState<{ top: number; left: number; width: number }>({
+    top: 0,
+    left: 12,
+    width: 420,
+  })
+
+  const canOpenAttendanceManagement = canAccessPath('/attendance', user)
+  const canOpenPersonalAttendance = canAccessPath('/my-attendance', user)
+  const canJumpToAttendance = canOpenAttendanceManagement || canOpenPersonalAttendance
+  const jumpTargetLabel = canOpenAttendanceManagement ? 'Quản lý công' : 'Bảng công cá nhân'
+
+  const clearTimers = () => {
+    if (openTimerRef.current !== null) {
+      window.clearTimeout(openTimerRef.current)
+      openTimerRef.current = null
+    }
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current)
+      closeTimerRef.current = null
+    }
+  }
+
+  const updatePosition = () => {
+    const rect = wrapRef.current?.getBoundingClientRect()
+    if (!rect) return
+    const margin = 12
+    const boxWidth = Math.min(440, window.innerWidth - margin * 2)
+    const clampedLeft = Math.max(margin, Math.min(rect.left, window.innerWidth - boxWidth - margin))
+    const estimatedHeight = popoverRef.current?.offsetHeight || 260
+    const spaceBelow = window.innerHeight - rect.bottom - margin
+    const top =
+      spaceBelow >= Math.min(estimatedHeight, 220) || spaceBelow >= rect.top - margin
+        ? Math.min(rect.bottom + 6, window.innerHeight - margin - 120)
+        : Math.max(margin, rect.top - estimatedHeight - 6)
+    setCoords({ top, left: clampedLeft, width: boxWidth })
+  }
+
+  useEffect(() => () => clearTimers(), [])
+
+  const isVisible = isPinned || isHoverOpen
+
+  useEffect(() => {
+    if (!isVisible) return
+    updatePosition()
+    const handleReposition = () => updatePosition()
+    window.addEventListener('resize', handleReposition)
+    window.addEventListener('scroll', handleReposition, true)
+    return () => {
+      window.removeEventListener('resize', handleReposition)
+      window.removeEventListener('scroll', handleReposition, true)
+    }
+  }, [isVisible])
+
+  useEffect(() => {
+    if (!isPinned) return
+    const handleClickOutside = (e: MouseEvent) => {
+      const target = e.target as Node
+      if (
+        wrapRef.current && !wrapRef.current.contains(target) &&
+        (!popoverRef.current || !popoverRef.current.contains(target))
+      ) {
+        setIsPinned(false)
+        setIsHoverOpen(false)
+      }
+    }
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsPinned(false)
+        setIsHoverOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', handleClickOutside)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [isPinned])
+
+  const confirmedDays = Number(payroll?.confirmed_absent_days ?? 0)
+  const confirmedDates: string[] = Array.isArray(payroll?.confirmed_absent_dates)
+    ? payroll.confirmed_absent_dates
+    : []
+  const totalMissing = Number(payroll?.absent_days ?? 0)
+  const preJoinDays = Number(payroll?.pre_join_days ?? 0)
+  const postResignDays = Number(payroll?.post_resign_days ?? 0)
+  const matDays = Number(payroll?.maternity_leave_days ?? 0)
+  const nonViolationDays = Math.max(0, Math.round((totalMissing - confirmedDays) * 100) / 100)
+  const preJoinShown = Math.min(nonViolationDays, preJoinDays)
+  const afterPre = Math.max(0, Math.round((nonViolationDays - preJoinShown) * 100) / 100)
+  const postResignShown = Math.min(afterPre, postResignDays)
+  const afterResign = Math.max(0, Math.round((afterPre - postResignShown) * 100) / 100)
+
+  const now = new Date()
+  const currentPeriod = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
+  const periodStr = String(payroll?.salary_period || '').slice(0, 7)
+  const isOngoingPeriod = payroll?.payment_status === 'DRAFT' && !!periodStr && periodStr >= currentPeriod
+  const absentPenalty = Number(payroll?.absent_penalty_deduction ?? 0)
+
+  if (confirmedDays === 0 && nonViolationDays === 0) {
+    return (
+      <span className="payslip-stats-footer-item">
+        <span>Vắng không phép:</span>
+        <strong>0 ngày</strong>
+      </span>
+    )
+  }
+
+  let inlineNote = ''
+  if (nonViolationDays > 0) {
+    if (preJoinShown > 0 && postResignShown === 0) {
+      inlineNote = `(mới vào làm ${formatDate(payroll?.join_date)}: ${preJoinShown} ngày chưa tính công)`
+    } else if (postResignShown > 0 && preJoinShown === 0) {
+      inlineNote = `(nghỉ việc ${formatDate(payroll?.resignation_date)}: ${postResignShown} ngày không tính công)`
+    } else if (preJoinShown > 0 && postResignShown > 0) {
+      inlineNote = `(+${nonViolationDays} ngày ngoài thời gian làm việc)`
+    } else if (matDays > 0) {
+      inlineNote = `(ngày lễ trong kỳ TS: ${afterResign} ngày)`
+    } else if (isOngoingPeriod) {
+      inlineNote = `(chưa đến ngày công: ${afterResign} ngày)`
+    } else {
+      inlineNote = `(không tính công khác: ${afterResign} ngày)`
+    }
+  }
+
+  const handleTriggerEnter = () => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current)
+      closeTimerRef.current = null
+    }
+    if (isPinned || isHoverOpen) return
+    openTimerRef.current = window.setTimeout(() => {
+      updatePosition()
+      setIsHoverOpen(true)
+      openTimerRef.current = null
+    }, delayMs)
+  }
+
+  const handlePopoverEnter = () => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current)
+      closeTimerRef.current = null
+    }
+  }
+
+  const handleMouseLeave = () => {
+    if (openTimerRef.current !== null) {
+      window.clearTimeout(openTimerRef.current)
+      openTimerRef.current = null
+    }
+    if (isPinned) return
+    closeTimerRef.current = window.setTimeout(() => {
+      setIsHoverOpen(false)
+      closeTimerRef.current = null
+    }, 180)
+  }
+
+  const handleTogglePin = () => {
+    clearTimers()
+    if (isPinned) {
+      setIsPinned(false)
+      setIsHoverOpen(false)
+    } else {
+      updatePosition()
+      setIsPinned(true)
+      setIsHoverOpen(true)
+    }
+  }
+
+  const handleJumpToDate = (e: React.MouseEvent, workDate: string) => {
+    e.stopPropagation()
+    if (!canJumpToAttendance) return
+    const params = new URLSearchParams()
+    if (periodStr) params.set('period', periodStr)
+    if (workDate) params.set('work_date', String(workDate).slice(0, 10))
+    if (canOpenAttendanceManagement && payroll?.employee_id) {
+      params.set('employee_id', String(payroll.employee_id))
+    }
+    clearTimers()
+    setIsPinned(false)
+    setIsHoverOpen(false)
+    navigate(`${canOpenAttendanceManagement ? '/attendance' : '/my-attendance'}?${params.toString()}`)
+  }
+
+  return (
+    <div
+      ref={wrapRef}
+      className={`payslip-stats-footer-item payslip-delayed-hover-wrap ${isVisible ? 'is-open' : ''} ${isPinned ? 'is-pinned' : ''}`}
+      onMouseEnter={handleTriggerEnter}
+      onMouseLeave={handleMouseLeave}
+      onClick={handleTogglePin}
+    >
+      <span className="payslip-item-hover-label" title="Rê chuột hoặc nhấp để xem chi tiết ngày vắng & ngày chưa tính công">
+        <span>Vắng không phép: </span>
+        <strong style={{ color: confirmedDays > 0 ? 'var(--status-error)' : undefined }}>
+          {confirmedDays} ngày
+        </strong>
+        {inlineNote && (
+          <span style={{ color: 'var(--text-secondary)', fontWeight: 400, marginLeft: '4px', fontSize: '11.5px' }}>
+            {inlineNote}
+          </span>
+        )}
+      </span>
+
+      {isVisible && createPortal(
+        <div
+          ref={popoverRef}
+          className={`payslip-item-tooltip-box payslip-tooltip-portal is-open ${isPinned ? 'is-pinned' : ''}`}
+          style={{
+            position: 'fixed',
+            top: `${coords.top}px`,
+            left: `${coords.left}px`,
+            width: `${coords.width}px`,
+            minWidth: 0,
+            maxWidth: 'calc(100vw - 24px)',
+          }}
+          onMouseEnter={handlePopoverEnter}
+          onMouseLeave={handleMouseLeave}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="payslip-item-tooltip-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span>Giải trình ngày vắng & ngày không tính công</span>
+            {isPinned ? (
+              <button
+                type="button"
+                className="payslip-tooltip-close-btn"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  clearTimers()
+                  setIsPinned(false)
+                  setIsHoverOpen(false)
+                }}
+                title="Đóng bảng ghim (Esc)"
+                aria-label="Đóng"
+              >
+                {Icons.x}
+              </button>
+            ) : (
+              <span className="payslip-tooltip-pin-hint">Nhấp để ghim</span>
+            )}
+          </div>
+          <div className="payslip-item-tooltip-body">
+            <div className="payslip-item-tooltip-row">
+              <span className="payslip-tooltip-row-label">1. Vắng không phép (<code>ABSENT</code>):</span>
+              <span className="payslip-tooltip-row-val" style={{ color: confirmedDays > 0 ? 'var(--status-error)' : 'var(--status-success)', fontWeight: 700 }}>
+                {confirmedDays} ngày {confirmedDays > 0 ? `(-${formatCurrency(absentPenalty)})` : '(0 đ phạt)'}
+              </span>
+            </div>
+
+            {confirmedDates.length > 0 ? (
+              <div className="payslip-tooltip-late-box">
+                <div className="payslip-tooltip-late-header">
+                  <span>Các ngày bị ghi nhận vắng không phép:</span>
+                  <span className="payslip-tooltip-late-badge">{confirmedDates.length} ngày</span>
+                </div>
+                <div className="payslip-tooltip-late-list" style={{ maxHeight: '160px' }}>
+                  {confirmedDates.map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      className={`payslip-tooltip-late-row ${canJumpToAttendance ? 'payslip-tooltip-late-row-link' : ''}`}
+                      onClick={(e) => handleJumpToDate(e, d)}
+                      disabled={!canJumpToAttendance}
+                      title={canJumpToAttendance ? `Bấm để mở công ngày ${formatDate(d)} bên ${jumpTargetLabel}` : undefined}
+                    >
+                      <span className="payslip-tooltip-late-top">
+                        <span className="payslip-tooltip-late-date">
+                          • <strong>{formatDate(d)}</strong> — Trạng thái: Vắng không phép (ABSENT)
+                        </span>
+                        {canJumpToAttendance && (
+                          <span className="payslip-tooltip-late-jump">Xem công ↗</span>
+                        )}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="payslip-item-tooltip-row payslip-tooltip-subrow" style={{ paddingLeft: 0, justifyContent: 'flex-start' }}>
+                <span>Không phát sinh phạt vắng không phép (0 đ).</span>
+              </div>
+            )}
+
+            {nonViolationDays > 0 && (
+              <>
+                <div className="payslip-calc-tooltip-divider" />
+                <div className="payslip-item-tooltip-row">
+                  <span className="payslip-tooltip-row-label">2. Không tính công (0 đ phạt):</span>
+                  <span className="payslip-tooltip-row-val" style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
+                    {nonViolationDays} ngày
+                  </span>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                  {preJoinShown > 0 && (
+                    <div>
+                      • <strong style={{ color: 'var(--text-primary)' }}>Mới vào làm ngày {formatDate(payroll?.join_date)}:</strong>{' '}
+                      {preJoinShown} ngày làm việc từ đầu tháng đến trước ngày nhận việc không tính công (chỉ giảm lương cơ bản theo ngày, <strong>0 đ phạt</strong>).
+                    </div>
+                  )}
+                  {postResignShown > 0 && (
+                    <div>
+                      • <strong style={{ color: 'var(--text-primary)' }}>Nghỉ việc ngày {formatDate(payroll?.resignation_date)}:</strong>{' '}
+                      {postResignShown} ngày làm việc sau ngày nghỉ việc không tính công (<strong>0 đ phạt</strong>).
+                    </div>
+                  )}
+                  {afterResign > 0 && matDays > 0 && (
+                    <div>
+                      • {afterResign} ngày lễ nằm trong kỳ nghỉ thai sản trọn tháng không tính công công ty (đã hưởng chế độ BHXH, <strong>0 đ phạt</strong>).
+                    </div>
+                  )}
+                  {afterResign > 0 && matDays <= 0 && isOngoingPeriod && (
+                    <div>
+                      • {afterResign} ngày làm việc còn lại của kỳ đang chạy chưa phát sinh chấm công (<strong>0 đ phạt</strong>).
+                    </div>
+                  )}
+                  {afterResign > 0 && matDays <= 0 && !isOngoingPeriod && (
+                    <div>
+                      • {afterResign} ngày thiếu dữ liệu chấm công (không gắn trạng thái <code>ABSENT</code>, <strong>0 đ phạt</strong>).
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+
+            <div className="payslip-calc-tooltip-divider" />
+            <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>
+              Phân biệt: Nghỉ có phép không lương ({payroll?.unpaid_leave_days ?? 0} ngày) chỉ không tính ngày công (0 đ phạt); chỉ bản ghi chấm công <code>ABSENT</code> mới bị phạt quy chế.
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+    </div>
+  )
+}
+
 const PROJECT_STATUS_LABEL_MAP: Record<string, string> = {
   IN_PROGRESS: 'Đang thực hiện',
   ACTIVE: 'Đang thực hiện',

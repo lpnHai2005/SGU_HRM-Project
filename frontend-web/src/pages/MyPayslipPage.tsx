@@ -22,6 +22,7 @@ import {
   PenaltyDeductionHoverItem,
   HolidayPaidDaysStatCell,
   AttendanceViolationHoverItem,
+  AbsentDaysHoverItem,
   ProjectAllowanceHoverItem,
   ManualAdjustmentRow,
   useA4PortraitPrintPage,
@@ -1181,12 +1182,7 @@ export function MyPayslipPage({ user, employeeId, initialTab = 'monthly' }: MyPa
                           </div>
 
                           <div className="payslip-stats-footer">
-                            <span className="payslip-stats-footer-item">
-                              <span>Vắng không phép:</span>
-                              <strong style={{ color: (displayPayroll.absent_days || 0) > 0 ? 'var(--status-error)' : undefined }}>
-                                {displayPayroll.absent_days ?? 0} ngày
-                              </strong>
-                            </span>
+                            <AbsentDaysHoverItem payroll={displayPayroll} />
                             <span className="payslip-stats-footer-item">
                               {timeBreakdown?.payroll_id === displayPayroll.payroll_id ? (
                                 <>
@@ -1459,6 +1455,27 @@ export function MyPayslipPage({ user, employeeId, initialTab = 'monthly' }: MyPa
                                 </td>
                               </tr>
                             )}
+                            {(displayPayroll.absent_penalty_deduction || 0) > 0 && (() => {
+                              const absDetail = (displayPayroll.details || []).find((d) => d.item_code === 'ABSENT_PENALTY')
+                              return (
+                                <tr>
+                                  <td style={{ padding: '8px 12px' }}>
+                                    <PayslipHoverItem
+                                      label="Phạt vắng mặt không phép"
+                                      tooltipTitle="Phạt vi phạm vắng mặt không phép"
+                                      tooltipLines={[
+                                        { label: 'Công thức:', value: absDetail?.calculation_formula || 'Số ngày vắng không phép (ABSENT) × mức phạt quy chế' },
+                                        { label: 'Phân biệt:', value: 'Nghỉ có phép không lương chỉ trừ ngày công (0 đ phạt); vắng không phép bị trừ ngày công + phạt riêng' },
+                                        { label: 'Tiền phạt:', value: '-' + formatCurrency(displayPayroll.absent_penalty_deduction), isHighlight: true, color: 'var(--status-error)' },
+                                      ]}
+                                    />
+                                  </td>
+                                  <td style={{ padding: '8px 12px', textAlign: 'right', fontFamily: 'var(--font-mono)', color: 'var(--status-error)' }}>
+                                    -{formatCurrency(displayPayroll.absent_penalty_deduction)}
+                                  </td>
+                                </tr>
+                              )
+                            })()}
                             <ManualAdjustmentRow
                               kind="deduction"
                               amount={displayPayroll.manual_deduction}
@@ -2264,7 +2281,7 @@ export function MyPayslipPage({ user, employeeId, initialTab = 'monthly' }: MyPa
                         </thead>
                         <tbody>
                           {printableDeductions?.map((d: any, idx: number) => {
-                            const isPenalty = d.item_code === 'PENALTY' || (d.item_name && d.item_name.toLowerCase().includes('phạt'))
+                            const isPenalty = d.item_code === 'PENALTY'
                             const penCount = monthlyPrintData?.attendance?.penalized_late_count || (monthlyPrintData?.attendance?.late_count) || Math.round(Number(d.amount) / 50000)
                             const displayName = isPenalty && penCount > 0 ? `Phạt vi phạm quy chế chấm công (${penCount} lần đi muộn > 15 phút)` : (d.item_name || d.name)
                             return (

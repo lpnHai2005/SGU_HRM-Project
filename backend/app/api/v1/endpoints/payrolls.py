@@ -22,10 +22,11 @@
 # ==============================================================================
 import io
 import csv
+import calendar
 import json
 import math
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Optional, List, Annotated, Tuple, Dict, Any
 from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form, Body, status
@@ -360,6 +361,7 @@ def populate_payroll_breakdown_from_details(pr_dict: dict, details_list: list):
         - pr_dict["extra_bonus_amount"],
     )
     pr_dict["penalty_deduction"] = det_map.get("PENALTY", 0.0)
+    pr_dict["absent_penalty_deduction"] = det_map.get("ABSENT_PENALTY", 0.0)
     pr_dict["extra_allowance_amount"] = det_map.get("EXTRA_ALLOWANCE", 0.0)
     pr_dict["extra_penalty_amount"] = det_map.get("EXTRA_PENALTY", 0.0)
     pr_dict["personal_income_tax"] = det_map.get("PIT", 0.0)
@@ -427,8 +429,95 @@ async def attach_payroll_details_batch(db: AsyncSession, payroll_rows: list) -> 
         populate_payroll_breakdown_from_details(pr_dict, details_list)
 
     await attach_project_allowance_items_batch(db, result)
+    await attach_absent_breakdown_batch(db, result)
 
     return result
+
+
+# [Võ Hoàng Bảo | Helper] Phân rã ngày vắng không phép thực tế (ABSENT) so với ngày chưa vào làm / sau nghỉ việc
+# Tham số trả về: None (cập nhật trực tiếp resignation_date, confirmed_absent_days, confirmed_absent_dates, pre_join_days, post_resign_days).
+async def attach_absent_breakdown_batch(db: AsyncSession, payroll_dicts: list[dict]) -> None:
+    if not payroll_dicts:
+        return
+    emp_ids = sorted({int(pr["employee_id"]) for pr in payroll_dicts if pr.get("employee_id") is not None})
+    periods = sorted({str(pr["salary_period"]).strip() for pr in payroll_dicts if pr.get("salary_period")})
+    if not emp_ids or not periods:
+        for pr_dict in payroll_dicts:
+            pr_dict.setdefault("resignation_date", None)
+            pr_dict["confirmed_absent_days"] = 0
+            pr_dict["confirmed_absent_dates"] = []
+            pr_dict["pre_join_days"] = 0
+            pr_dict["post_resign_days"] = 0
+        return
+
+    emp_rows = (await db.execute(
+        text("SELECT employee_id, join_date, resignation_date FROM employees WHERE employee_id = ANY(:eids)"),
+        {"eids": emp_ids},
+    )).mappings().all()
+    emp_map = {int(r["employee_id"]): r for r in emp_rows}
+
+    abs_rows = (await db.execute(
+        text("""
+            SELECT DISTINCT a.employee_id, TO_CHAR(a.work_date, 'YYYY-MM') AS period, a.work_date
+            FROM attendances a
+            JOIN employees e ON e.employee_id = a.employee_id
+            WHERE a.employee_id = ANY(:eids)
+              AND TO_CHAR(a.work_date, 'YYYY-MM') = ANY(:periods)
+              AND a.status = 'ABSENT'
+              AND a.work_date >= e.join_date
+              AND (e.resignation_date IS NULL OR a.work_date <= e.resignation_date)
+            ORDER BY a.work_date ASC
+        """),
+        {"eids": emp_ids, "periods": periods},
+    )).mappings().all()
+    abs_map: Dict[Tuple[int, str], list[str]] = {}
+    for r in abs_rows:
+        key = (int(r["employee_id"]), str(r["period"]))
+        abs_map.setdefault(key, []).append(r["work_date"].isoformat())
+
+    hol_rows = (await db.execute(
+        text("SELECT holiday_date FROM public_holidays WHERE TO_CHAR(holiday_date, 'YYYY-MM') = ANY(:periods)"),
+        {"periods": periods},
+    )).all()
+    holiday_set = {r[0] for r in hol_rows if r[0] is not None}
+
+    for pr_dict in payroll_dicts:
+        eid = pr_dict.get("employee_id")
+        period = str(pr_dict.get("salary_period") or "").strip()
+        emp_info = emp_map.get(int(eid)) if eid is not None else None
+        join_dt: Optional[date] = emp_info["join_date"] if emp_info else pr_dict.get("join_date")
+        resign_dt: Optional[date] = emp_info["resignation_date"] if emp_info else pr_dict.get("resignation_date")
+        if pr_dict.get("join_date") is None and join_dt is not None:
+            pr_dict["join_date"] = join_dt
+        pr_dict["resignation_date"] = resign_dt
+
+        dates_list = abs_map.get((int(eid), period), []) if eid is not None else []
+        pr_dict["confirmed_absent_dates"] = dates_list
+        pr_dict["confirmed_absent_days"] = len(dates_list)
+
+        pre_join_days = 0
+        post_resign_days = 0
+        m_iso = re.match(r"^(\d{4})-(\d{1,2})$", period)
+        if m_iso:
+            yr, mo = int(m_iso.group(1)), int(m_iso.group(2))
+            if 1 <= mo <= 12:
+                last_day = calendar.monthrange(yr, mo)[1]
+                p_start = date(yr, mo, 1)
+                p_end = date(yr, mo, last_day)
+                if join_dt is not None and p_start < join_dt <= p_end:
+                    cur = p_start
+                    while cur < join_dt:
+                        if cur.weekday() != 6 and cur not in holiday_set:
+                            pre_join_days += 1
+                        cur += timedelta(days=1)
+                if resign_dt is not None and p_start <= resign_dt < p_end:
+                    cur = resign_dt + timedelta(days=1)
+                    while cur <= p_end:
+                        if cur.weekday() != 6 and cur not in holiday_set:
+                            post_resign_days += 1
+                        cur += timedelta(days=1)
+        pr_dict["pre_join_days"] = pre_join_days
+        pr_dict["post_resign_days"] = post_resign_days
 
 
 # [Võ Hoàng Bảo | Helper] Gắn chi tiết phụ cấp từng dự án (project_allowance_items) phục vụ tooltip "Phụ cấp dự án" & deep-link sang "Quản lý dự án" (PayslipHoverItem.tsx)
@@ -3304,6 +3393,7 @@ async def export_payroll_excel(
         {"key": "gross_income", "title": "TỔNG GROSS", "width": 20, "format": "currency"},
         {"key": "total_insurance", "title": "Bảo hiểm (10.5%)", "width": 18, "format": "currency"},
         {"key": "penalty_deduction", "title": "Phạt trễ", "width": 14, "format": "currency"},
+        {"key": "absent_penalty_deduction", "title": "Phạt vắng K.P", "width": 16, "format": "currency"},
         {"key": "extra_penalty_amount", "title": "Khấu trừ vi phạm", "width": 18, "format": "currency"},
         {"key": "total_deduction", "title": "Tổng giảm trừ", "width": 18, "format": "currency"},
         {"key": "maternity_bhxh_benefit", "title": "Trợ cấp BHXH (Miễn TNCN)", "width": 22, "format": "currency"},
@@ -3316,7 +3406,7 @@ async def export_payroll_excel(
         "contract_salary", "time_deduction_amount", "actual_base_salary",
         "position_allowance", "seniority_allowance", "meal_transport_allowance", "project_allowance", "extra_allowance_amount",
         "commission_amount", "extra_commission_amount", "system_bonus_amount", "extra_bonus_amount", "overtime_salary",
-        "gross_income", "total_insurance", "penalty_deduction", "extra_penalty_amount", "total_deduction", "maternity_bhxh_benefit", "net_salary"
+        "gross_income", "total_insurance", "penalty_deduction", "absent_penalty_deduction", "extra_penalty_amount", "total_deduction", "maternity_bhxh_benefit", "net_salary"
     ]
 
     editable_keys = [
@@ -3454,6 +3544,7 @@ async def export_annual_payroll_excel(
             {"key": "total_insurance", "title": "Bảo hiểm (10.5%)", "width": 18, "format": "currency"},
             {"key": "personal_income_tax", "title": "Thuế TNCN", "width": 16, "format": "currency"},
             {"key": "penalty_deduction", "title": "Phạt trễ", "width": 14, "format": "currency"},
+            {"key": "absent_penalty_deduction", "title": "Phạt vắng K.P", "width": 16, "format": "currency"},
             {"key": "total_deduction", "title": "Tổng giảm trừ", "width": 18, "format": "currency"},
             {"key": "net_salary", "title": "THỰC LĨNH (NET)", "width": 22, "format": "currency"},
             {"key": "payment_status_label", "title": "Trạng thái", "width": 14, "align": "center"}
@@ -3463,7 +3554,7 @@ async def export_annual_payroll_excel(
             "contract_salary", "time_deduction_amount", "actual_base_salary",
             "position_allowance", "seniority_allowance", "meal_transport_allowance", "project_allowance",
             "commission_amount", "bonus_amount", "overtime_salary",
-            "gross_income", "total_insurance", "personal_income_tax", "penalty_deduction",
+            "gross_income", "total_insurance", "personal_income_tax", "penalty_deduction", "absent_penalty_deduction",
             "total_deduction", "net_salary"
         ]
 
@@ -3577,7 +3668,7 @@ async def export_payroll_csv(
         "Công chuẩn", "Công thực tế", "Phép có lương", "Nghỉ Lễ có lương", "Nghỉ thai sản",
         "Lương HĐ", "Trừ thời gian", "Lương CB thực", "Phụ cấp CV",
         "Phụ cấp Thâm niên", "Phụ cấp Dự án", "PC đặc thù", "Phụ cấp Cơm xe", "Hoa hồng",
-        "Tổng thưởng", "Lương Gross", "Bảo hiểm 10.5%", "Phạt trễ", "Khấu trừ vi phạm", "Tổng khấu trừ",
+        "Tổng thưởng", "Lương Gross", "Bảo hiểm 10.5%", "Phạt trễ", "Phạt vắng K.P", "Khấu trừ vi phạm", "Tổng khấu trừ",
         "Trợ cấp BHXH", "Thực lĩnh Net", "Trạng thái"
     ])
 
@@ -3591,7 +3682,7 @@ async def export_payroll_csv(
             p_dict.get("contract_salary"), p_dict.get("time_deduction_amount"), p_dict.get("actual_base_salary"),
             p_dict.get("position_allowance"), p_dict.get("seniority_allowance"), p_dict.get("project_allowance"), p_dict.get("extra_allowance_amount"),
             p_dict.get("meal_transport_allowance"), p_dict.get("commission_amount"), p_dict.get("bonus_amount"),
-            p_dict.get("gross_income"), p_dict.get("total_insurance"), p_dict.get("penalty_deduction"), p_dict.get("extra_penalty_amount"),
+            p_dict.get("gross_income"), p_dict.get("total_insurance"), p_dict.get("penalty_deduction"), p_dict.get("absent_penalty_deduction"), p_dict.get("extra_penalty_amount"),
             p_dict.get("total_deduction"), p_dict.get("maternity_bhxh_benefit"), p_dict.get("net_salary"), p_dict.get("payment_status")
         ])
 
@@ -3681,6 +3772,8 @@ async def get_printable_payslip(
         {'emp':row['employee_id'],'period':row['salary_period']})).mappings().one()
     has_run=(await db.execute(text('SELECT 1 FROM payroll_calculation_runs WHERE salary_period=:period'),
         {'period':row['salary_period']})).first()
+    absent_meta = dict(row)
+    await attach_absent_breakdown_batch(db, [absent_meta])
 
     earnings = [d for d in details if d["item_type"] in ("EARNING", "ALLOWANCE", "BONUS")]
     deductions = [d for d in details if d["item_type"] == "DEDUCTION"]
@@ -3837,6 +3930,12 @@ async def get_printable_payslip(
             "is_insurance_exempt": bool(row.get("is_insurance_exempt")),
             "unpaid_leave_days": float(row["unpaid_leave_days"] if row["unpaid_leave_days"] is not None else 0),
             "absent_days": float(row["absent_days"] if row.get("absent_days") is not None else 0),
+            "confirmed_absent_days": int(absent_meta.get("confirmed_absent_days") or 0),
+            "confirmed_absent_dates": absent_meta.get("confirmed_absent_dates") or [],
+            "pre_join_days": int(absent_meta.get("pre_join_days") or 0),
+            "post_resign_days": int(absent_meta.get("post_resign_days") or 0),
+            "join_date": str(absent_meta["join_date"]) if absent_meta.get("join_date") else None,
+            "resignation_date": str(absent_meta["resignation_date"]) if absent_meta.get("resignation_date") else None,
             "unworked_hours": float(row["unworked_hours"] if row["unworked_hours"] is not None else 0),
             "actual_work_hours": float(metrics['actual_work_hours']),
             "late_minutes": int(metrics['late_minutes']),
@@ -3858,6 +3957,12 @@ async def get_printable_payslip(
             "is_insurance_exempt": bool(row.get("is_insurance_exempt")),
             "unpaid_leave_days": float(row["unpaid_leave_days"] if row["unpaid_leave_days"] is not None else 0),
             "absent_days": float(row["absent_days"] if row.get("absent_days") is not None else 0),
+            "confirmed_absent_days": int(absent_meta.get("confirmed_absent_days") or 0),
+            "confirmed_absent_dates": absent_meta.get("confirmed_absent_dates") or [],
+            "pre_join_days": int(absent_meta.get("pre_join_days") or 0),
+            "post_resign_days": int(absent_meta.get("post_resign_days") or 0),
+            "join_date": str(absent_meta["join_date"]) if absent_meta.get("join_date") else None,
+            "resignation_date": str(absent_meta["resignation_date"]) if absent_meta.get("resignation_date") else None,
             "unworked_hours": float(row["unworked_hours"] if row["unworked_hours"] is not None else 0)
         },
         "earnings": final_earnings,
@@ -3973,6 +4078,7 @@ async def get_payroll_detail(
     pr_dict["details"] = details_list
     populate_payroll_breakdown_from_details(pr_dict, details_list)
     await attach_project_allowance_items_batch(db, [pr_dict])
+    await attach_absent_breakdown_batch(db, [pr_dict])
 
     return pr_dict
 

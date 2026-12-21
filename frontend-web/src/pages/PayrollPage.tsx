@@ -19,6 +19,7 @@ import {
   PenaltyDeductionHoverItem,
   HolidayPaidDaysStatCell,
   AttendanceViolationHoverItem,
+  AbsentDaysHoverItem,
   ProjectAllowanceHoverItem,
   ManualAdjustmentRow,
   useA4PortraitPrintPage,
@@ -1045,7 +1046,7 @@ export function PayrollPage({ user }: PayrollPageProps) {
       'Mã NV', 'Họ và Tên', 'Cửa hàng', 'Chức vụ', 'Kỳ lương',
       'Công chuẩn', 'Công thực tế', 'Phép có lương', 'Nghỉ Lễ có lương', 'Lương HĐ', 'Trừ thời gian', 'Lương CB thực',
       'PC Chức vụ', 'PC Thâm niên', 'PC Dự án', 'PC Cơm xe',
-      'Hoa hồng', 'Tổng thưởng', 'Tổng Gross', 'Bảo hiểm (10.5%)', 'Phạt trễ', 'Tổng giảm trừ', 'Thực lĩnh (NET)', 'Trạng thái'
+      'Hoa hồng', 'Tổng thưởng', 'Tổng Gross', 'Bảo hiểm (10.5%)', 'Phạt trễ', 'Phạt vắng K.P', 'Tổng giảm trừ', 'Thực lĩnh (NET)', 'Trạng thái'
     ]
     const rows = data.map(p => [
       p.employee_code || '',
@@ -1069,6 +1070,7 @@ export function PayrollPage({ user }: PayrollPageProps) {
       p.gross_income ?? 0,
       p.total_insurance ?? 0,
       p.penalty_deduction ?? 0,
+      p.absent_penalty_deduction ?? 0,
       p.total_deduction ?? 0,
       p.net_salary ?? 0,
       `"${getStatusLabel(p.payment_status)}"`
@@ -1248,6 +1250,7 @@ export function PayrollPage({ user }: PayrollPageProps) {
     { key: 'maternity_bhxh_benefit', label: 'Trợ cấp thai sản (BHXH)', type: 'number', group: 'Thu nhập & Khấu trừ (VNĐ)', placeholder: 'VD: 8700000' },
     { key: 'total_insurance', label: 'Trích nộp bảo hiểm (10.5%)', type: 'number', group: 'Thu nhập & Khấu trừ (VNĐ)', placeholder: 'VD: 1050000' },
     { key: 'penalty_deduction', label: 'Tiền phạt đi trễ', type: 'number', group: 'Thu nhập & Khấu trừ (VNĐ)', placeholder: 'VD: 50000' },
+  { key: 'absent_penalty_deduction', label: 'Tiền phạt vắng không phép', type: 'number', group: 'Thu nhập & Khấu trừ (VNĐ)', placeholder: 'VD: 100000' },
     { key: 'total_deduction', label: 'Tổng giảm trừ', type: 'number', group: 'Thu nhập & Khấu trừ (VNĐ)', placeholder: 'VD: 1200000' },
     {
       key: 'payment_status',
@@ -2735,12 +2738,7 @@ export function PayrollPage({ user }: PayrollPageProps) {
                             </div>
 
                             <div className="payslip-stats-footer">
-                              <span className="payslip-stats-footer-item">
-                                <span>Vắng không phép:</span>
-                                <strong style={{ color: (selectedPayroll.absent_days || 0) > 0 ? 'var(--status-error)' : undefined }}>
-                                  {selectedPayroll.absent_days ?? 0} ngày
-                                </strong>
-                              </span>
+                              <AbsentDaysHoverItem payroll={selectedPayroll} />
                               <span className="payslip-stats-footer-item">
                                 {timeBreakdown?.payroll_id === selectedPayroll.payroll_id ? (
                                   <>
@@ -3044,6 +3042,27 @@ export function PayrollPage({ user }: PayrollPageProps) {
                                   </td>
                                 </tr>
                               )}
+                              {(selectedPayroll.absent_penalty_deduction || 0) > 0 && (() => {
+                                const absDetail = (selectedPayroll.details || []).find((d) => d.item_code === 'ABSENT_PENALTY')
+                                return (
+                                  <tr>
+                                    <td style={{ padding: '8px 12px' }}>
+                                      <PayslipHoverItem
+                                        label="Phạt vắng mặt không phép"
+                                        tooltipTitle="Phạt vi phạm vắng mặt không phép"
+                                        tooltipLines={[
+                                          { label: 'Công thức:', value: absDetail?.calculation_formula || 'Số ngày vắng không phép (ABSENT) × mức phạt quy chế' },
+                                          { label: 'Phân biệt:', value: 'Nghỉ có phép không lương chỉ trừ ngày công (0 đ phạt); vắng không phép bị trừ ngày công + phạt riêng' },
+                                          { label: 'Tiền phạt:', value: '-' + formatCurrency(selectedPayroll.absent_penalty_deduction), isHighlight: true, color: 'var(--status-error)' },
+                                        ]}
+                                      />
+                                    </td>
+                                    <td style={{ padding: '8px 12px', textAlign: 'right', fontFamily: 'var(--font-mono)', color: 'var(--status-error)' }}>
+                                      -{formatCurrency(selectedPayroll.absent_penalty_deduction)}
+                                    </td>
+                                  </tr>
+                                )
+                              })()}
                               <ManualAdjustmentRow
                                 kind="deduction"
                                 amount={selectedPayroll.manual_deduction}
@@ -3646,7 +3665,19 @@ export function PayrollPage({ user }: PayrollPageProps) {
                     {(monthlyPrintData.attendance?.maternity_leave_days ?? selectedPayroll?.maternity_leave_days ?? 0) > 0 && (
                       <div>Nghỉ thai sản (BHXH): <strong style={{ color: '#be185d' }}>{monthlyPrintData.attendance?.maternity_leave_days ?? selectedPayroll?.maternity_leave_days} ngày làm</strong></div>
                     )}
-                    <div>Vắng không phép: <strong>{monthlyPrintData.attendance?.absent_days ?? selectedPayroll?.absent_days ?? 0} ngày</strong></div>
+                    <div>
+                      Vắng không phép: <strong>{monthlyPrintData.attendance?.confirmed_absent_days ?? selectedPayroll?.confirmed_absent_days ?? 0} ngày</strong>
+                      {(monthlyPrintData.attendance?.pre_join_days ?? selectedPayroll?.pre_join_days ?? 0) > 0 && (
+                        <span style={{ fontSize: '10px', color: '#64748b', marginLeft: '4px' }}>
+                          (vào làm {formatDate(monthlyPrintData.attendance?.join_date ?? selectedPayroll?.join_date)}, {monthlyPrintData.attendance?.pre_join_days ?? selectedPayroll?.pre_join_days} ngày chưa tính công)
+                        </span>
+                      )}
+                      {(monthlyPrintData.attendance?.post_resign_days ?? selectedPayroll?.post_resign_days ?? 0) > 0 && (
+                        <span style={{ fontSize: '10px', color: '#64748b', marginLeft: '4px' }}>
+                          (nghỉ việc {formatDate(monthlyPrintData.attendance?.resignation_date ?? selectedPayroll?.resignation_date)}, {monthlyPrintData.attendance?.post_resign_days ?? selectedPayroll?.post_resign_days} ngày sau nghỉ)
+                        </span>
+                      )}
+                    </div>
                     <div>Định mức ca: <strong>{monthlyPrintData.attendance?.daily_standard_hours ?? selectedPayroll?.daily_standard_hours ?? 8}h/ngày</strong></div>
                     <div>Giờ công thực: <strong>{monthlyPrintData.attendance?.actual_work_hours ?? 0} giờ</strong></div>
                     <div>Đi trễ: <strong>{monthlyPrintData.attendance?.late_count ?? (monthlyPrintData.attendance?.late_minutes ? 1 : 0)} lần</strong></div>
@@ -3707,7 +3738,7 @@ export function PayrollPage({ user }: PayrollPageProps) {
                         </thead>
                         <tbody>
                           {printableDeductions?.map((d: any, idx: number) => {
-                            const isPenalty = d.item_code === 'PENALTY' || (d.item_name && d.item_name.toLowerCase().includes('phạt'))
+                            const isPenalty = d.item_code === 'PENALTY'
                             const penCount = monthlyPrintData?.attendance?.penalized_late_count || (monthlyPrintData?.attendance?.late_count) || Math.round(Number(d.amount) / 50000)
                             const displayName = isPenalty && penCount > 0 ? `Phạt vi phạm quy chế chấm công (${penCount} lần đi muộn > 15 phút)` : (d.item_name || d.name)
                             return (

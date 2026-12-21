@@ -826,7 +826,12 @@ export interface Payroll {
   paid_leave_days?: number;
   holiday_paid_days?: number;
   unpaid_leave_days?: number;
-  absent_days?: number;            // Số ngày vắng mặt không phép
+  absent_days?: number;
+  resignation_date?: string | null;
+  confirmed_absent_days?: number;
+  confirmed_absent_dates?: string[];
+  pre_join_days?: number;
+  post_resign_days?: number;            // Số ngày vắng mặt không phép
   daily_standard_hours?: number;   // Định mức giờ làm việc chuẩn mỗi ngày
   unworked_hours?: number;
   time_deduction_amount?: number;
@@ -853,6 +858,7 @@ export interface Payroll {
   total_insurance?: number;
   personal_income_tax?: number;
   penalty_deduction?: number;
+  absent_penalty_deduction?: number;
   total_deduction?: number;
   net_salary?: number;
   attendance_actual_days?: number;
