@@ -1,3 +1,25 @@
+# ==============================================================================
+# Tác giả / Phụ trách: Võ Hoàng Bảo
+# Trang Frontend: "Quản lý bảng lương" (PayrollPage.tsx),
+#   "Thu nhập & hợp đồng của tôi" / "Lương & Hợp đồng" (MyPayslipPage.tsx),
+#   "Quy Chế Tính Lương & Tham Số Doanh Nghiệp" (PayrollRegulationDialog.tsx),
+#   "Nhập bảng lương từ Excel" (PayrollImportDialog.tsx),
+#   "Điều chỉnh lương" (PayrollAdjustmentDialog.tsx),
+#   "Mở lại kỳ lương?" (PayrollReopenDialog.tsx),
+#   "Hoàn tác duyệt phiếu?" (PayrollUnconfirmDialog.tsx),
+#   "Quản lý dự án" / "Dự án của tôi" (ProjectsPage.tsx),
+#   "Doanh số & Hoa hồng" (SalesCommissionPage.tsx),
+#   "Giờ OT thực tế & được duyệt" (PayrollOvertimePanel.tsx)
+#   & Mobile (mobile/src/app/(staff)/payroll.tsx)
+# Tra cứu nhanh: Nhấn Ctrl+F gõ đúng tiêu đề / nút / modal trên giao diện Frontend
+#   (VD: "Tính lương nháp", "Chưa thể duyệt lương", "Duyệt", "Chi trả",
+#    "Mở lại kỳ lương?", "Hoàn tác duyệt phiếu?", "Điều chỉnh lương",
+#    "Nhập bảng lương từ Excel", "Khôi phục gốc", "In Phiếu Lương (PDF)",
+#    "Bảng lương năm", "Quy Chế Tính Lương & Tham Số Doanh Nghiệp",
+#    "Chỉnh Sửa Dự Án", "Tạo Dự Án Mới", "Thêm Nhân Sự Vào Dự Án",
+#    "Cấu Hình Định Mức Phụ Cấp Vai Trò", "Doanh số & Hoa hồng", ...)
+#   để nhảy thẳng tới hàm & câu truy vấn.
+# ==============================================================================
 import io
 import csv
 import json
@@ -51,11 +73,15 @@ from app.schemas.schemas import (
 logger = logging.getLogger("techzone_hrm.payrolls")
 router = APIRouter()
 
+# [Võ Hoàng Bảo | Helper] Khóa advisory transaction theo kỳ lương chống race condition khi "Tính lương nháp" / "Nhập bảng lương từ Excel"
+# Tham số trả về: None.
 async def lock_payroll_period(db, period):
     # Serialize calculation and approval, including periods with no rows yet.
     await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"payroll:{period}"})
 
 
+# [Võ Hoàng Bảo | Helper] Đọc mã nguồn SQL của Stored Procedure sp_generate_monthly_payroll từ pg_proc để kiểm tra phiên bản
+# Tham số trả về: str (nội dung Stored Procedure viết thường đã chuẩn hóa khoảng trắng).
 async def _payroll_procedure_code(db) -> str:
     body = (await db.execute(text("""SELECT pg_get_functiondef(p.oid) FROM pg_proc p
         WHERE p.proname='sp_generate_monthly_payroll' AND p.prokind='p' AND p.pronargs=3
@@ -65,6 +91,8 @@ async def _payroll_procedure_code(db) -> str:
     return re.sub(r"\s+", " ", body.lower())
 
 
+# [Võ Hoàng Bảo | Helper] Kiểm tra sp_generate_monthly_payroll đã áp dụng quy tắc chỉ tính giờ OT đã được HR duyệt
+# Tham số trả về: None (ném HTTPException 409 nếu procedure chưa cập nhật).
 async def ensure_payroll_ot_procedure_is_approval_gated(db):
     """Fail closed before payroll writes if the installed procedure pays raw attendance OT."""
     code = await _payroll_procedure_code(db)
@@ -81,20 +109,28 @@ async def ensure_payroll_ot_procedure_is_approval_gated(db):
         )
 
 
+# [Võ Hoàng Bảo | Helper] Kiểm tra sp_generate_monthly_payroll đã hỗ trợ đọc bảng payroll_import_overrides
+# Tham số trả về: None (ném HTTPException 409 nếu CSDL chưa chạy migration import).
 async def ensure_payroll_procedure_supports_import(db):
     if "payroll_import_overrides" not in await _payroll_procedure_code(db):
         raise HTTPException(409, "Chưa thể Import: CSDL chưa chạy migration 20261103_payroll_excel_import.sql.")
 
 
+# [Võ Hoàng Bảo | Helper] Chặn sửa hoặc tính lại nếu kỳ lương đã có phiếu CONFIRMED hoặc PAID
+# Tham số trả về: None (ném HTTPException 409 nếu kỳ lương đã duyệt/chi trả).
 async def ensure_period_not_finalized(db, period: str):
     finalized = (await db.execute(text("SELECT 1 FROM payrolls WHERE salary_period=:period AND payment_status IN ('CONFIRMED','PAID') LIMIT 1"), {"period": period})).first()
     if finalized:
         raise HTTPException(409, "Kỳ lương đã duyệt/chi trả. Không được tính lại; cần quy trình điều chỉnh có phê duyệt riêng.")
 
 
+# [Võ Hoàng Bảo | Helper] Trích xuất cặp (user_id, employee_id) của người thực hiện thao tác trên bảng lương
+# Tham số trả về: Tuple[int, int] — (user_id, employee_id).
 def payroll_actor(current_user: dict) -> Tuple[int, int]:
     return current_user["user_id"], current_user.get("employee_id") or 2
 
+# [Võ Hoàng Bảo | Helper] Gắn cờ NEEDS_RECALCULATION cho phiếu DRAFT trong kỳ khi thay đổi quy chế, ngày lễ hoặc công chuẩn
+# Tham số trả về: None.
 async def mark_draft_payrolls_need_recalc(db: AsyncSession, period: str) -> None:
     await db.execute(text("""
         UPDATE payrolls
@@ -103,6 +139,8 @@ async def mark_draft_payrolls_need_recalc(db: AsyncSession, period: str) -> None
     """), {"period": period})
 
 
+# [Võ Hoàng Bảo | Helper] Tự động tính lại total_days của đơn nghỉ phép giao với ngày Lễ mới thêm/sửa trong "Lịch Lễ, Tết & Công chuẩn"
+# Tham số trả về: Tuple[int, Optional[str]] — (số đơn nghỉ đã điều chỉnh, chuỗi cảnh báo nếu có chấm công ngày lễ hoặc None).
 async def reconcile_leaves_for_added_holiday(
     db: AsyncSession,
     h_date: date,
@@ -199,6 +237,8 @@ async def reconcile_leaves_for_added_holiday(
     return adjusted_count, (" ".join(warnings) if warnings else None)
 
 
+# [Võ Hoàng Bảo | Helper] Kiểm tra kỳ lương nháp đã tính mới nhất (không còn NEEDS_RECALCULATION, khớp ngày công chuẩn, khớp OT) trước khi bấm "Duyệt"
+# Tham số trả về: None (ném HTTPException 409 nếu bảng lương cần tính lại).
 async def ensure_fresh_payroll(db, period):
     await ensure_ot_period_policy(db, period)
     run = (await db.execute(text('SELECT calculated_at FROM payroll_calculation_runs WHERE salary_period=:period'), {'period': period})).scalar_one_or_none()
@@ -227,6 +267,8 @@ async def ensure_fresh_payroll(db, period):
         raise HTTPException(409, 'Ngày công chuẩn của phiếu lương nháp không khớp quy chế hiện hành; vui lòng tính lại toàn kỳ trước khi duyệt.')
 
 
+# [Võ Hoàng Bảo | Helper] Kiểm tra kỳ lương có vướng chính sách OT mới cần đối soát trước khi "Tính lương nháp" hoặc "Duyệt"
+# Tham số trả về: None (ném HTTPException 409 nếu kỳ bị giữ hoặc còn OT chưa đối soát).
 async def ensure_ot_period_policy(db, period):
     """Hold unsafe new-period payroll before any calculation or DRAFT confirmation."""
     if not period_overlaps_policy(period):
@@ -244,6 +286,8 @@ async def ensure_ot_period_policy(db, period):
         raise HTTPException(409, {"code": "OT_PAYROLL_REVIEW_REQUIRED",
             "message": "Kỳ lương có giờ ngoài ca từ ngày áp dụng quy chế OT mới. Chưa có đường đối chiếu OT được phép với giờ thực tế; vui lòng rà soát trước khi tính lại hoặc chốt lương."})
 
+# [Võ Hoàng Bảo | Helper] Dựng chuỗi giải trình công thức "Lương cơ bản thực nhận" cho tooltip (PayslipHoverItem.tsx) & Phiếu lương A4
+# Tham số trả về: str (chuỗi công thức giải trình chi tiết).
 def _build_actual_base_salary_formula(
     contract_sal: float,
     std_days: float,
@@ -266,6 +310,8 @@ def _build_actual_base_salary_formula(
     return f"Lương HĐ: {contract_sal:,.0f} đ ÷ {std_days:g} ngày chuẩn × ({work_summary})"
 
 
+# [Võ Hoàng Bảo | Helper] Bóc tách các dòng payroll_details thành từng trường cấu phần phẳng trên Subform "Quản lý bảng lương" & "Thu nhập & hợp đồng của tôi"
+# Tham số trả về: dict (pr_dict đã điền đầy đủ actual_base_salary, overtime_salary, các phụ cấp/thưởng/hoa hồng, bảo hiểm & details).
 def populate_payroll_breakdown_from_details(pr_dict: dict, details_list: list):
     """Bottom-Up architecture helper: derives granular breakdown fields from payroll_details."""
     det_map = {d["item_code"]: float(d["amount"] or 0) for d in details_list}
@@ -317,6 +363,19 @@ def populate_payroll_breakdown_from_details(pr_dict: dict, details_list: list):
     pr_dict["extra_allowance_amount"] = det_map.get("EXTRA_ALLOWANCE", 0.0)
     pr_dict["extra_penalty_amount"] = det_map.get("EXTRA_PENALTY", 0.0)
     pr_dict["personal_income_tax"] = det_map.get("PIT", 0.0)
+    pr_dict["maternity_bhxh_monthly"] = det_map.get("MATERNITY_BHXH_MONTHLY", 0.0)
+    pr_dict["maternity_bhxh_lump_sum"] = det_map.get("MATERNITY_BHXH_LUMP_SUM", 0.0)
+    pr_dict["maternity_bhxh_recovery"] = det_map.get("MATERNITY_BHXH_RECOVERY", 0.0)
+    pr_dict["maternity_company_support"] = det_map.get("MATERNITY_COMPANY_SUPPORT", 0.0)
+    pr_dict["maternity_bhxh_benefit"] = float(
+        pr_dict.get("maternity_bhxh_benefit")
+        if pr_dict.get("maternity_bhxh_benefit") is not None
+        else sum(float(d.get("amount") or 0) for d in details_list if d.get("item_type") == "BHXH_BENEFIT")
+    )
+    pr_dict["maternity_leave_days"] = float(pr_dict.get("maternity_leave_days") or 0.0)
+    pr_dict["maternity_calendar_days"] = float(pr_dict.get("maternity_calendar_days") or 0.0)
+    pr_dict["bhxh_payout_mode"] = pr_dict.get("bhxh_payout_mode") or "COMPANY_ADVANCE"
+    pr_dict["is_insurance_exempt"] = bool(pr_dict.get("is_insurance_exempt"))
     
     # Bóc tách chính xác các khoản bảo hiểm
     tot_ins = float(pr_dict.get("total_insurance") or 0.0)
@@ -339,6 +398,8 @@ def populate_payroll_breakdown_from_details(pr_dict: dict, details_list: list):
     return pr_dict
 
 
+# [Võ Hoàng Bảo | Helper] Nạp hàng loạt payroll_details và project_allowance_items cho danh sách phiếu lương (tránh N+1 query)
+# Tham số trả về: list[dict] (danh sách phiếu lương đã gắn đầy đủ cấu phần chi tiết).
 async def attach_payroll_details_batch(db: AsyncSession, payroll_rows: list) -> list[dict]:
     """Fetch all payroll_details for a list of payrolls in a single query (eliminates N+1 round-trips)."""
     if not payroll_rows:
@@ -370,6 +431,8 @@ async def attach_payroll_details_batch(db: AsyncSession, payroll_rows: list) -> 
     return result
 
 
+# [Võ Hoàng Bảo | Helper] Gắn chi tiết phụ cấp từng dự án (project_allowance_items) phục vụ tooltip "Phụ cấp dự án" & deep-link sang "Quản lý dự án" (PayslipHoverItem.tsx)
+# Tham số trả về: None (cập nhật trực tiếp key project_allowance_items trong từng dict của payroll_dicts).
 async def attach_project_allowance_items_batch(db: AsyncSession, payroll_dicts: list[dict]) -> None:
     """Attach per-project allowance breakdown matching sp_generate_monthly_payroll tier rules."""
     if not payroll_dicts:
@@ -486,6 +549,8 @@ async def attach_project_allowance_items_batch(db: AsyncSession, payroll_dicts: 
     for pr_dict in payroll_dicts:
         pr_dict["project_allowance_items"] = items_by_pid.get(pr_dict["payroll_id"], [])
 
+# [Võ Hoàng Bảo | Helper] Áp lại các khoản "Điều chỉnh lương" thủ công (manual_addition, manual_deduction) sau khi chạy lại SP tính lương
+# Tham số trả về: None.
 async def reapply_payroll_adjustments(db, period, adjustments):
     """Carry audited draft adjustments across recalculation, keyed by employee."""
     for adjustment in adjustments:
@@ -517,6 +582,10 @@ class PayrollAdjustmentRequest(BaseModel):
 class PayrollUnconfirmRequest(BaseModel):
     reason: str = Field(min_length=5,max_length=500)
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Panel "Giờ OT thực tế & được duyệt" & "Xem lịch sử quyết định OT cũ" / "Đăng ký & đối soát OT" (PayrollOvertimePanel.tsx)
+# Tham số trả về: List[dict] gồm: attendance_id, employee_id, employee_code, full_name, store_id, work_date, actual_overtime_hours, approved_hours, decision, reason, reviewer_user_id, updated_at, legacy_decision_locked, legacy_decision_message, actual_overtime_label.
+# ==============================================================================
 @router.get('/overtime-approvals')
 async def list_overtime_approvals(period:str=Query(...,pattern=r'^\d{4}-(0[1-9]|1[0-2])$'),
     current_user:dict=Depends(require_roles(['STORE_MANAGER', 'HR_MANAGER', 'DIRECTOR'])),db:AsyncSession=Depends(get_db)):
@@ -548,6 +617,10 @@ async def list_overtime_approvals(period:str=Query(...,pattern=r'^\d{4}-(0[1-9]|
             if row['decision'] == 'APPROVED' else 'Giờ ngoài ca ghi nhận — chưa xác nhận OT được phép')
     return rows
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Nút "Duyệt" / "Từ chối" trong Panel "Giờ OT thực tế & được duyệt" (PayrollOvertimePanel.tsx)
+# Tham số trả về: dict gồm: attendance_id, approved_hours, decision.
+# ==============================================================================
 @router.put('/overtime-approvals/{attendance_id}')
 async def decide_overtime(attendance_id:int,req:OvertimeDecision,
     current_user:dict=Depends(require_roles(['STORE_MANAGER', 'HR_MANAGER', 'DIRECTOR'])),db:AsyncSession=Depends(get_db)):
@@ -598,6 +671,13 @@ async def decide_overtime(attendance_id:int,req:OvertimeDecision,
 # 1. PAYROLL LIST (PHÂN HỆ 8 - QUẢN LÝ TIỀN LƯƠNG & CHỐT LƯƠNG)
 # ===================================================================================
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Trang "Quản lý bảng lương" — Tab "Bảng lương tháng" (PayrollPage.tsx, PayrollSettlementsPage.tsx, ReportsPage.tsx, DashboardPage.tsx)
+# - 4 Thẻ KPI: "Tổng quỹ lương GROSS", "Tổng thực chi NET", "Tiến độ duyệt & chi trả"
+# - Bộ lọc: "Kỳ tính lương", "Lọc theo cửa hàng", "Lọc theo chức vụ", "Lọc theo trạng thái phiếu lương"
+# - Bảng danh sách bảng lương tháng & Subform chi tiết 12+ dòng cấu phần
+# Tham số trả về: List[PayrollOut] gồm: payroll_id, employee_id, employee_code, employee_name, store_name, position_name, join_date, salary_period, ngày công/nghỉ phép (standard_working_days, actual_working_days, paid_leave_days, holiday_paid_days, unpaid_leave_days, absent_days, unworked_hours), các khoản thu nhập/phụ cấp/thưởng/hoa hồng/OT (contract_salary, actual_base_salary, actual_base_salary_formula, overtime_salary, position_allowance, seniority_allowance, project_allowance, meal_transport_allowance, commission_amount, extra_commission_amount, bonus_amount, holiday_bonus, productivity_bonus, gross_income), bảo hiểm & khấu trừ (bhxh_amount, bhyt_amount, bhtn_amount, total_insurance, personal_income_tax, penalty_deduction, total_deduction), net_salary, manual_addition, manual_deduction, adjustment_reason, payment_status, payment_date, details (List[PayrollDetailOut]), project_allowance_items.
+# ==============================================================================
 @router.get("", response_model=List[PayrollOut], summary="Danh sách bảng lương theo kỳ tháng (Rubric III.3.1.7)")
 async def list_payrolls(
     period: Optional[str] = Query("2026-09", description="Kỳ lương (YYYY-MM)"),
@@ -618,6 +698,12 @@ async def list_payrolls(
                s.store_name, pos.position_name, e.join_date, p.salary_period,
                p.standard_working_days, p.actual_working_days, p.paid_leave_days,
                COALESCE(p.holiday_paid_days, 0) AS holiday_paid_days, p.unpaid_leave_days,
+               COALESCE(p.maternity_leave_days, 0) AS maternity_leave_days,
+               COALESCE(p.maternity_calendar_days, 0) AS maternity_calendar_days,
+               COALESCE(p.maternity_bhxh_benefit, 0) AS maternity_bhxh_benefit,
+               COALESCE(p.maternity_company_support, 0) AS maternity_company_support,
+               COALESCE(p.bhxh_payout_mode, 'COMPANY_ADVANCE') AS bhxh_payout_mode,
+               COALESCE(p.is_insurance_exempt, FALSE) AS is_insurance_exempt,
                p.absent_days, COALESCE(p.daily_standard_hours, 8.00) AS daily_standard_hours,
                p.unworked_hours,
                p.contract_salary,
@@ -699,6 +785,8 @@ async def list_payrolls(
 # 2. PAYROLL CALCULATION ENGINE & BATCH WORKFLOW
 # ===================================================================================
 
+# [Võ Hoàng Bảo | Helper] Thực thi Stored Procedure sp_generate_monthly_payroll toàn kỳ hoặc 1 nhân viên, áp lại điều chỉnh thủ công và ghi mốc payroll_calculation_runs
+# Tham số trả về: dict gồm: skipped_employees (danh sách nhân viên bị bỏ qua do chưa có hợp đồng hiệu lực).
 async def execute_payroll_calculation(db, period: str, hr_id: int, employee_id: int | None = None) -> dict:
     await lock_payroll_period(db, period)
     await ensure_period_not_finalized(db, period)
@@ -758,6 +846,10 @@ async def execute_payroll_calculation(db, period: str, hr_id: int, employee_id: 
     return {"skipped_employees": skipped}
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Trang "Quản lý bảng lương" — Nút "Tính lương nháp" ("Tính bảng lương nháp theo dữ liệu chấm công và OT") (PayrollPage.tsx)
+# Tham số trả về: dict gồm: message, salary_period, total_employees_calculated, total_gross_income, total_net_salary, skipped_employees, calculated_at.
+# ==============================================================================
 @router.post("/calculate", summary="Chốt công và tự động tính bảng lương toàn chuỗi (Rubric III.3.1.7)")
 async def calculate_payroll(
     req: CalculatePayrollRequest,
@@ -787,6 +879,10 @@ async def calculate_payroll(
     }
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Subform chi tiết phiếu lương — Nút "Tính lại bảng lương cho nhân viên này" (PayrollPage.tsx)
+# Tham số trả về: dict gồm: message, salary_period, employee_id, payroll_id.
+# ==============================================================================
 @router.post("/{payroll_id}/recalculate", summary="Tính lại lương cho một nhân viên")
 async def recalculate_single_payroll(
     payroll_id: int,
@@ -814,6 +910,10 @@ async def recalculate_single_payroll(
     }
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Alias lấy danh sách "Bảng lương tháng" theo kỳ YYYY-MM (PayrollPage.tsx)
+# Tham số trả về: List[PayrollOut] (trả về kết quả của list_payrolls).
+# ==============================================================================
 @router.get("/generate/{month}", summary="Lấy danh sách bảng lương tháng (Alias workflow GET)")
 async def get_generate_payroll_month(
     month: str,
@@ -824,6 +924,10 @@ async def get_generate_payroll_month(
     return await list_payrolls(period=month, employee_id=None, store_id=None, payment_status=None, current_user=current_user, db=db)
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Chốt và tính toàn bộ "Bảng lương tháng" theo kỳ YYYY-MM rồi trả về danh sách mới (PayrollPage.tsx)
+# Tham số trả về: List[PayrollOut] (danh sách phiếu lương tháng sau khi tính).
+# ==============================================================================
 @router.post("/generate/{month}", summary="Chốt và tự động tính bảng lương tháng (Week 3.2)")
 async def generate_payroll_month(
     month: str,
@@ -835,6 +939,8 @@ async def generate_payroll_month(
     return await list_payrolls(period=month, employee_id=None, store_id=None, payment_status=None, current_user=current_user, db=db)
 
 
+# [Võ Hoàng Bảo | Helper] Đếm số ca nghi vắng và phiên chấm công cần đối soát trước khi bấm nút "Duyệt" trên "Quản lý bảng lương"
+# Tham số trả về: dict gồm: salary_period, shift_count, employee_count, review_session_count, review_employee_count, blocking (từ monthly_attendance_review_counts).
 async def payroll_attendance_review(db, period: str):
     from app.api.v1.endpoints.operations import prepare_attendance_calendar_session
 
@@ -847,6 +953,10 @@ async def payroll_attendance_review(db, period: str):
     )}
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Kiểm tra đối soát trước khi duyệt -> Dialog cảnh báo "Chưa thể duyệt lương" ("ca nghi vắng", "phiên cần kiểm tra", "Xem ca nghi vắng", "Xem ca cần kiểm tra") (PayrollPage.tsx)
+# Tham số trả về: dict gồm: salary_period, shift_count, employee_count, review_session_count, review_employee_count, blocking.
+# ==============================================================================
 @router.get("/attendance-review", summary="Đếm ca công cần đối soát trước khi duyệt lương")
 async def get_payroll_attendance_review(
     period: str = Query(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
@@ -856,6 +966,8 @@ async def get_payroll_attendance_review(
     return await payroll_attendance_review(db, period)
 
 
+# [Võ Hoàng Bảo | Helper] Cổng chặn duyệt bảng lương nếu kỳ vẫn còn ca nghi vắng hoặc phiên chấm công cần kiểm tra
+# Tham số trả về: None (ném HTTPException 409 kèm detail là dict từ payroll_attendance_review).
 async def ensure_payroll_attendance_review_complete(db, period: str):
     review = await payroll_attendance_review(db, period)
     problems = []
@@ -871,6 +983,10 @@ async def ensure_payroll_attendance_review_complete(db, period: str):
         )
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Trang "Quản lý bảng lương" & "Quỹ lương" — Nút "Duyệt" ("Kiểm tra và duyệt bảng lương") chuyển toàn kỳ DRAFT -> CONFIRMED (PayrollPage.tsx, PayrollFundPage.tsx)
+# Tham số trả về: dict gồm: message, confirmed_count, salary_period.
+# ==============================================================================
 @router.post("/confirm-all", summary="Duyệt chốt toàn bộ bảng lương trong kỳ (DRAFT -> CONFIRMED)")
 async def confirm_all_payrolls(
     req: BatchPayrollStatusRequest,
@@ -898,6 +1014,10 @@ async def confirm_all_payrolls(
     }
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Trang "Quản lý bảng lương" — Nút "Chi trả" ("Xác nhận đã chi trả chuyển khoản") chuyển toàn kỳ CONFIRMED -> PAID (PayrollPage.tsx)
+# Tham số trả về: dict gồm: message, paid_count, payment_date.
+# ==============================================================================
 @router.post("/pay-all", summary="Xác nhận chi trả toàn bộ bảng lương trong kỳ (CONFIRMED -> PAID)")
 async def pay_all_payrolls(
     req: BatchPayrollStatusRequest,
@@ -923,6 +1043,10 @@ async def pay_all_payrolls(
     }
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Nút "Mở lại kỳ lương" -> Modal "Mở lại kỳ lương?" -> Nút "Mở lại toàn kỳ" (PayrollPage.tsx, PayrollReopenDialog.tsx)
+# Tham số trả về: dict gồm: salary_period, reopened_count, payment_status ("NEEDS_RECALCULATION"), message.
+# ==============================================================================
 @router.post("/reopen-period", summary="Mở lại kỳ lương để rà soát Attendance và tính lại toàn kỳ")
 async def reopen_payroll_period(
     req: PayrollPeriodReopenRequest,
@@ -954,6 +1078,10 @@ async def reopen_payroll_period(
         "message":f"Đã mở lại {len(rows)} phiếu của kỳ {period}; HR rà soát Attendance rồi tính lại toàn kỳ. Lý do đã được ghi audit."}
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Subform phiếu CONFIRMED — Nút "Hoàn tác" ("Hoàn tác duyệt phiếu về DRAFT") -> Modal "Hoàn tác duyệt phiếu?" -> Nút "Hoàn tác về bản nháp" (PayrollPage.tsx, PayrollUnconfirmDialog.tsx)
+# Tham số trả về: dict gồm: payroll_id, payment_status ("DRAFT"), message.
+# ==============================================================================
 @router.post("/{payroll_id}/unconfirm", summary="Hoàn tác duyệt một phiếu CONFIRMED về DRAFT")
 async def unconfirm_payroll(
     payroll_id: int,
@@ -991,6 +1119,12 @@ async def unconfirm_payroll(
         "message": f"Đã hoàn tác duyệt phiếu lương #{payroll_id} về bản nháp. Lý do đã được ghi audit."}
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Tab "Bảng lương năm" trên "Quản lý bảng lương" (PayrollPage.tsx), "Thu nhập & hợp đồng của tôi" (MyPayslipPage.tsx) & Mobile (payroll.tsx)
+# - 4 Thẻ KPI: "Tổng GROSS cả năm", "Tổng thực lĩnh cả năm (NET)", "Thu nhập trung bình / tháng", "Bảo hiểm trích nộp cả năm"
+# - Bảng tổng hợp 12 tháng & Nút "In Bảng Lương Năm (PDF)"
+# Tham số trả về: dict gồm: employee_id, employee_code, full_name, salary_year, total_paid_months, các tổng cả năm (total_contract_salary_year, total_time_deducted_year, total_base_salary_year, total_position_allowance_year, total_seniority_allowance_year, total_project_allowance_year, total_commission_year, total_holiday_bonus_year, total_productivity_bonus_year, total_bonus_year, total_overtime_year, total_gross_income_year, total_insurance_deducted_year, total_tax_deducted_year, total_net_salary_year), net_salary_in_words, employee, company, monthly_records (hoặc dict rỗng kèm message nếu chưa có dữ liệu năm).
+# ==============================================================================
 @router.get("/employee/{employee_id}/annual", summary="Bảng in tổng hợp thu nhập năm của nhân sự (Workflow Week 3.2)")
 @router.get("/annual-summary/{employee_id}", summary="Bảng in tổng hợp thu nhập năm của nhân sự (Rubric III.3.2.5)")
 async def get_annual_salary(
@@ -1032,6 +1166,12 @@ async def get_annual_salary(
         SELECT p.payroll_id, p.employee_id, p.salary_period,
                p.standard_working_days, p.actual_working_days, p.paid_leave_days,
                COALESCE(p.holiday_paid_days, 0) AS holiday_paid_days, p.unpaid_leave_days,
+               COALESCE(p.maternity_leave_days, 0) AS maternity_leave_days,
+               COALESCE(p.maternity_calendar_days, 0) AS maternity_calendar_days,
+               COALESCE(p.maternity_bhxh_benefit, 0) AS maternity_bhxh_benefit,
+               COALESCE(p.maternity_company_support, 0) AS maternity_company_support,
+               COALESCE(p.bhxh_payout_mode, 'COMPANY_ADVANCE') AS bhxh_payout_mode,
+               COALESCE(p.is_insurance_exempt, FALSE) AS is_insurance_exempt,
                p.absent_days, COALESCE(p.daily_standard_hours, 8.00) AS daily_standard_hours,
                p.unworked_hours,
                p.contract_salary,
@@ -1115,6 +1255,10 @@ async def get_annual_salary(
 # 3. SALES RECORDS & COMMISSIONS (PHÂN HỆ 6 - DOANH SỐ & HOA HỒNG BÁN LẺ)
 # ===================================================================================
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Tra cứu doanh số cá nhân của nhân viên đang đăng nhập (Employee Self-Service, api.ts)
+# Tham số trả về: dict bản ghi doanh số cá nhân trong kỳ (employee_id, salary_period, phone_revenue, laptop_revenue, accessory_revenue, total_revenue, target_kpi, kpi_achievement_rate, ...; hoặc dict mặc định 0 kèm message).
+# ==============================================================================
 @router.get("/sales-records/me", summary="Doanh số cá nhân của nhân viên đang đăng nhập (Employee Self-Service)")
 async def get_my_sales_record(
     period: Optional[str] = Query("2026-09", description="Kỳ doanh số (YYYY-MM)"),
@@ -1144,6 +1288,10 @@ async def get_my_sales_record(
     return row
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Trang "Doanh số & Hoa hồng" — Bộ chọn "Kỳ thống kê" & Bảng cột "Nhân viên", "Cửa hàng", "Doanh số", "Chỉ tiêu", "Hoàn thành" (SalesCommissionPage.tsx)
+# Tham số trả về: List[SalesRecordOut] gồm: sale_record_id, employee_id, employee_code, employee_name, store_name, salary_period, phone_revenue, laptop_revenue, accessory_revenue, total_revenue, target_kpi, kpi_achievement_rate, notes.
+# ==============================================================================
 @router.get("/sales-records", response_model=List[SalesRecordOut], summary="Danh sách doanh số bán lẻ theo kỳ tháng")
 async def list_sales_records(
     period: Optional[str] = Query("2026-09", description="Kỳ doanh số (YYYY-MM)"),
@@ -1187,6 +1335,10 @@ async def list_sales_records(
     return res.mappings().all()
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Trang "Doanh số & Hoa hồng" — Ghi nhận / cập nhật doanh số 3 ngành hàng & chỉ tiêu KPI (SalesCommissionPage.tsx, api.ts)
+# Tham số trả về: SalesRecordOut gồm: sale_record_id, total_revenue, kpi_achievement_rate, employee_name.
+# ==============================================================================
 @router.post("/sales-records", response_model=SalesRecordOut, summary="Ghi nhận doanh số bán lẻ thiết bị công nghệ (Week 3.1)")
 async def record_sales(
     req: SalesRecordCreate,
@@ -1244,6 +1396,10 @@ async def record_sales(
     return record_dict
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Tra cứu hoa hồng cá nhân của nhân viên đang đăng nhập (Employee Self-Service, api.ts)
+# Tham số trả về: dict bản ghi hoa hồng cá nhân (employee_id, commission_amount, kpi_bonus_amount, commission_rate, ...; hoặc dict mặc định 0 kèm message).
+# ==============================================================================
 @router.get("/commissions/me", summary="Hoa hồng của tôi trong kỳ (Employee Self-Service)")
 async def get_my_commission(
     period: Optional[str] = Query("2026-09", description="Kỳ hoa hồng (YYYY-MM)"),
@@ -1268,6 +1424,10 @@ async def get_my_commission(
     return row
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Chạy tính hoa hồng bán lẻ toàn chuỗi theo tháng (sp_calculate_monthly_commission)
+# Tham số trả về: List[CommissionOut] (danh sách hoa hồng sau khi chạy tính toán).
+# ==============================================================================
 @router.post("/commissions/calculate/{month}", response_model=List[CommissionOut], summary="Chạy tính hoa hồng và trả về kết quả theo tháng (Week 3.1)")
 async def calculate_commissions_endpoint(
     month: str,
@@ -1280,6 +1440,10 @@ async def calculate_commissions_endpoint(
     return await list_commissions(period=month, store_id=None, employee_id=None, current_user=current_user, db=db)
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Trang "Doanh số & Hoa hồng" — Cột "Hoa hồng" theo kỳ (SalesCommissionPage.tsx)
+# Tham số trả về: List[CommissionOut] gồm: commission_id, sale_record_id, employee_id, employee_code, employee_name, salary_period, commission_rate, commission_amount, kpi_bonus_amount, notes, phone_revenue, laptop_revenue, accessory_revenue, total_revenue, kpi_achievement_rate, created_at.
+# ==============================================================================
 @router.get("/commissions", response_model=List[CommissionOut], summary="Danh sách hoa hồng bán lẻ toàn chuỗi theo tháng")
 async def list_commissions(
     period: Optional[str] = Query("2026-09", description="Kỳ hoa hồng (YYYY-MM)"),
@@ -1325,6 +1489,12 @@ async def list_commissions(
 # 4. PROJECTS & PROJECT ALLOWANCES (PHÂN HỆ 7 - DỰ ÁN & PHỤ CẤP DỰ ÁN)
 # ===================================================================================
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Trang "Quản lý dự án" / "Dự án của tôi" (ProjectsPage.tsx)
+# - 4 Thẻ KPI: "Dự án hoạt động", "Nhân sự dự án", "Quỹ phụ cấp tháng", "Tổng ngân sách" / "Dự án đang tham gia", "Phụ cấp dự án / tháng", "Vai trò trong dự án", "Trạng thái ghi nhận"
+# - "Danh sách thành viên & phụ cấp" & "Định Mức Phụ Cấp Theo Vai Trò Nội Bộ"
+# Tham số trả về: List[ProjectOut] gồm: project_id, project_code, project_name, description, start_date, end_date, status, budget, role_allowances, members.
+# ==============================================================================
 @router.get("/projects/list", response_model=List[ProjectOut], summary="Danh sách dự án và phụ cấp thành viên (Week 3.2 & Rubric III.3.1.7)")
 async def list_projects_with_allowances(
     current_user: dict = Depends(get_current_user),
@@ -1385,6 +1555,10 @@ async def list_projects_with_allowances(
     return result
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Trang "Quản lý dự án" — Nút "Danh mục vai trò" -> Modal "Danh Mục Vai Trò Nội Bộ Dự Án" (ProjectsPage.tsx)
+# Tham số trả về: List[ProjectRoleOut] gồm: role_code, role_name, description, display_order, is_active, created_at.
+# ==============================================================================
 @router.get("/projects/roles", response_model=List[ProjectRoleOut], summary="Danh mục các vai trò nội bộ dự án")
 async def list_project_roles(
     current_user: dict = Depends(get_current_user),
@@ -1394,6 +1568,10 @@ async def list_project_roles(
     return res.mappings().all()
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Modal "Danh Mục Vai Trò Nội Bộ Dự Án" — Nút "+ Thêm" (ProjectsPage.tsx)
+# Tham số trả về: ProjectRoleOut gồm: role_code, role_name, description, display_order, is_active, created_at.
+# ==============================================================================
 @router.post("/projects/roles", response_model=ProjectRoleOut, summary="Tạo vai trò dự án mới (Admin / HR / Director)")
 async def create_project_role(
     req: ProjectRoleCreate,
@@ -1414,6 +1592,10 @@ async def create_project_role(
         raise HTTPException(status_code=400, detail=f"Lỗi tạo vai trò dự án: {str(e)}")
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Bảng "Định Mức Phụ Cấp Theo Vai Trò Nội Bộ" & Modal "Cấu Hình Định Mức Phụ Cấp Vai Trò" (ProjectsPage.tsx)
+# Tham số trả về: List[ProjectRoleAllowanceOut] gồm: id, project_id, role_code, role_name, allowance_amount, notes, created_at, updated_at.
+# ==============================================================================
 @router.get("/projects/{project_id}/role-allowances", response_model=List[ProjectRoleAllowanceOut], summary="Xem định mức phụ cấp vai trò của dự án")
 async def get_project_role_allowances(
     project_id: int,
@@ -1430,6 +1612,10 @@ async def get_project_role_allowances(
     return res.mappings().all()
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Nút "Thiết lập định mức" / "Chỉnh sửa định mức" -> Modal "Cấu Hình Định Mức Phụ Cấp Vai Trò" -> Nút "Lưu định mức" (ProjectsPage.tsx)
+# Tham số trả về: ProjectRoleAllowanceOut gồm: id, project_id, role_code, role_name, allowance_amount, notes, created_at, updated_at.
+# ==============================================================================
 @router.post("/projects/{project_id}/role-allowances", response_model=ProjectRoleAllowanceOut, summary="Thiết lập/cập nhật định mức phụ cấp vai trò trong dự án")
 async def set_project_role_allowance(
     project_id: int,
@@ -1460,6 +1646,10 @@ async def set_project_role_allowance(
         raise HTTPException(status_code=400, detail=f"Lỗi thiết lập định mức vai trò: {str(e)}")
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Nút "Tạo dự án mới" -> Modal "Tạo Dự Án Mới" -> Nút "Tạo dự án" (ProjectsPage.tsx)
+# Tham số trả về: dict gồm: message, project (dict thông tin dự án vừa tạo).
+# ==============================================================================
 @router.post("/projects", summary="Tạo dự án mới (Admin / HR / Director)")
 async def create_project(
     req: ProjectCreate,
@@ -1484,6 +1674,10 @@ async def create_project(
         raise HTTPException(status_code=400, detail=f"Lỗi tạo dự án: {str(e)}")
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Menu "Tùy chọn thao tác" -> "Chỉnh sửa thành viên" -> Modal "Chỉnh Sửa Thành Viên Dự Án" -> Nút "Lưu thay đổi" & thao tác "Kết thúc tham gia" (ProjectsPage.tsx)
+# Tham số trả về: dict gồm: message, member (dict thông tin thành viên dự án sau cập nhật).
+# ==============================================================================
 @router.put("/projects/members/{member_id}", summary="Cập nhật phụ cấp, vai trò hoặc thời gian tham gia thành viên dự án")
 async def update_project_member(
     member_id: int,
@@ -1537,6 +1731,10 @@ async def update_project_member(
     return {"message": "Cập nhật thành viên dự án thành công!", "member": dict(row)}
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Menu "Tùy chọn thao tác" -> "Gỡ khỏi dự án" (ProjectsPage.tsx)
+# Tham số trả về: dict gồm: message.
+# ==============================================================================
 @router.delete("/projects/members/{member_id}", summary="Xóa thành viên khỏi dự án")
 async def remove_project_member(
     member_id: int,
@@ -1551,6 +1749,10 @@ async def remove_project_member(
     return {"message": f"Đã xóa thành viên #{member_id} khỏi dự án!"}
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Nút "Chỉnh sửa dự án" ("Chỉnh sửa tên, thời gian, ngân sách và trạng thái dự án") -> Modal "Chỉnh Sửa Dự Án" -> Nút "Lưu thay đổi" (ProjectsPage.tsx)
+# Tham số trả về: dict gồm: message, project (dict bản ghi dự án sau cập nhật: project_id, project_code, project_name, description, start_date, end_date, status, budget, ...).
+# ==============================================================================
 @router.put("/projects/{project_id}", summary="Cập nhật thông tin dự án (Admin / HR / Director)")
 async def update_project(
     project_id: int,
@@ -1610,6 +1812,10 @@ async def update_project(
     return {"message": "Cập nhật dự án thành công!", "project": dict(row)}
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Xóa dự án trên trang "Quản lý dự án" (ProjectsPage.tsx)
+# Tham số trả về: dict gồm: message.
+# ==============================================================================
 @router.delete("/projects/{project_id}", summary="Xóa dự án (Admin / Director)")
 async def delete_project(
     project_id: int,
@@ -1624,6 +1830,10 @@ async def delete_project(
     return {"message": f"Đã xóa dự án #{project_id} thành công!"}
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Nút "Thêm thành viên" -> Modal "Thêm Nhân Sự Vào Dự Án" ("Chọn nhân sự tham gia", "Ngày bắt đầu tham gia") -> Nút "Xác nhận thêm" (ProjectsPage.tsx)
+# Tham số trả về: dict gồm: message, member (dict thông tin thành viên vừa gán vào dự án).
+# ==============================================================================
 @router.post("/projects/{project_id}/members", summary="Gán nhân viên vào dự án kèm phụ cấp dự án hàng tháng")
 async def add_project_member(
     project_id: int,
@@ -1674,6 +1884,11 @@ async def add_project_member(
 # 4.1. SALARY POLICY SETTINGS & PERIOD BONUSES (QUẢN TRỊ QUY CHẾ LƯƠNG & THƯỞNG LỄ/TẾT)
 # ===================================================================================
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Nút "Quy chế & Cài đặt lương" / "Quy chế lương" -> Modal "Quy Chế Tính Lương & Tham Số Doanh Nghiệp" — Tab "Tham số quy chế" (PayrollRegulationDialog.tsx)
+# - Bộ lọc: "Tất cả", "Phụ cấp & Thâm niên", "Bảo hiểm", "Công & Ca", "Giảm trừ & Phạt"
+# Tham số trả về: List[PayrollPolicySettingOut] gồm: setting_id, setting_key, setting_name, setting_group, numeric_value, unit, description, is_active, updated_at.
+# ==============================================================================
 @router.get("/policies/settings", response_model=List[PayrollPolicySettingOut], summary="Danh sách cấu hình quy chế lương doanh nghiệp")
 async def list_payroll_policy_settings(
     current_user: dict = Depends(require_roles(["HR_MANAGER", "DIRECTOR"])),
@@ -1687,6 +1902,10 @@ async def list_payroll_policy_settings(
     return res.mappings().all()
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Modal "Quy Chế Tính Lương & Tham Số Doanh Nghiệp" — Lưu chỉnh sửa tham số trong Tab "Tham số quy chế" (PayrollRegulationDialog.tsx)
+# Tham số trả về: PayrollPolicySettingOut gồm: setting_id, setting_key, setting_name, setting_group, numeric_value, unit, description, is_active, updated_at.
+# ==============================================================================
 @router.put("/policies/settings/{setting_key}", response_model=PayrollPolicySettingOut, summary="Cập nhật tham số quy chế lương (Phạt trễ, cơm xe, ngày công...)")
 async def update_payroll_policy_setting(
     setting_key: str,
@@ -1716,6 +1935,26 @@ async def update_payroll_policy_setting(
                 detail="Tỷ lệ phần trăm phải nằm trong khoảng từ 0% đến 100% (giá trị hệ số từ 0 đến 1).",
             )
         val_to_set = round(val_to_set, 4)
+    elif current_setting["setting_key"] == "MATERNITY_DEFAULT_PAYOUT_MODE":
+        if int(val_to_set) not in (1, 2):
+            raise HTTPException(
+                status_code=422,
+                detail="Hình thức chi trả thai sản mặc định chỉ nhận giá trị 1 (Công ty tạm ứng/chi hộ) hoặc 2 (BHXH chi trả trực tiếp).",
+            )
+        val_to_set = float(int(val_to_set))
+    elif current_setting["setting_key"] == "MATERNITY_COMPANY_TOPUP_MODE":
+        if int(val_to_set) not in (0, 1, 2, 3):
+            raise HTTPException(
+                status_code=422,
+                detail="Chế độ hỗ trợ thêm thai sản chỉ nhận giá trị 0 (Không), 1 (GAP_FILL), 2 (% Lương HĐ), hoặc 3 (Số tiền cố định).",
+            )
+        val_to_set = float(int(val_to_set))
+    elif current_setting["setting_key"] == "INSURANCE_EXEMPT_WORKING_DAYS":
+        if val_to_set < 1 or val_to_set > 31:
+            raise HTTPException(
+                status_code=422,
+                detail="Ngưỡng ngày nghỉ miễn đóng BHXH phải nằm trong khoảng từ 1 đến 31 ngày.",
+            )
 
     res = await db.execute(text("""
         UPDATE payroll_policy_settings
@@ -1755,6 +1994,10 @@ async def update_payroll_policy_setting(
 
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Modal "Quy Chế Tính Lương & Tham Số Doanh Nghiệp" — Mục "Định Mức Phụ Cấp Chức Vụ & Hệ Số Chức Vụ Theo Vị Trí Công Việc" / Nhóm "Phụ cấp chức vụ" (PayrollRegulationDialog.tsx)
+# Tham số trả về: List[PositionAllowanceOut] gồm: position_id, position_name, position_allowance, position_coefficient.
+# ==============================================================================
 @router.get("/policies/position-allowances", response_model=List[PositionAllowanceOut], summary="Danh sách định mức phụ cấp chức vụ theo vị trí công việc")
 async def list_position_allowances(
     current_user: dict = Depends(require_roles(["HR_MANAGER", "DIRECTOR"])),
@@ -1768,6 +2011,10 @@ async def list_position_allowances(
     return res.mappings().all()
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Modal "Quy Chế Tính Lương & Tham Số Doanh Nghiệp" — Lưu chỉnh sửa "Định Mức Phụ Cấp Chức Vụ & Hệ Số Chức Vụ Theo Vị Trí Công Việc" (PayrollRegulationDialog.tsx)
+# Tham số trả về: PositionAllowanceOut gồm: position_id, position_name, position_allowance, position_coefficient.
+# ==============================================================================
 @router.put("/policies/position-allowances/{position_id}", response_model=PositionAllowanceOut, summary="Cập nhật định mức phụ cấp chức vụ")
 async def update_position_allowance(
     position_id: int,
@@ -1819,6 +2066,10 @@ async def update_position_allowance(
     await db.commit()
     return dict(updated_row)
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Modal "Quy Chế Tính Lương & Tham Số Doanh Nghiệp" — Tab "Thưởng theo kỳ" (PayrollRegulationDialog.tsx)
+# Tham số trả về: List[PayrollPeriodBonusOut] gồm: bonus_id, salary_period, bonus_code, bonus_name, calculation_type, base_amount, applies_to, is_recurring, is_active, created_at, updated_at.
+# ==============================================================================
 @router.get("/policies/period-bonuses", response_model=List[PayrollPeriodBonusOut], summary="Danh sách các khoản thưởng Lễ, Tết & Sự kiện theo kỳ")
 async def list_payroll_period_bonuses(
     period: Optional[str] = Query(None, pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$"),
@@ -1836,6 +2087,10 @@ async def list_payroll_period_bonuses(
     return res.mappings().all()
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Tab "Thưởng theo kỳ" — Nút "Thêm khoản thưởng kỳ" -> Modal "Thiết Lập Thưởng Kỳ Mới" (PayrollRegulationDialog.tsx)
+# Tham số trả về: PayrollPeriodBonusOut (khoản thưởng kỳ vừa tạo).
+# ==============================================================================
 @router.post("/policies/period-bonuses", response_model=PayrollPeriodBonusOut, summary="Thiết lập khoản thưởng Tết / Lễ cho kỳ lương")
 async def create_payroll_period_bonus(
     req: PayrollPeriodBonusCreate,
@@ -1869,6 +2124,10 @@ async def create_payroll_period_bonus(
         raise HTTPException(status_code=400, detail=f"Lỗi tạo khoản thưởng kỳ: {str(e)}")
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Tab "Thưởng theo kỳ" -> Modal "Chỉnh Sửa Khoản Thưởng Kỳ" (PayrollRegulationDialog.tsx)
+# Tham số trả về: PayrollPeriodBonusOut (khoản thưởng kỳ sau cập nhật).
+# ==============================================================================
 @router.put("/policies/period-bonuses/{bonus_id}", response_model=PayrollPeriodBonusOut, summary="Cập nhật khoản thưởng kỳ")
 async def update_payroll_period_bonus(
     bonus_id: int,
@@ -1913,6 +2172,10 @@ async def update_payroll_period_bonus(
     return dict(row)
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Tab "Thưởng theo kỳ" — Xóa khoản thưởng kỳ (PayrollRegulationDialog.tsx)
+# Tham số trả về: dict gồm: message.
+# ==============================================================================
 @router.delete("/policies/period-bonuses/{bonus_id}", summary="Xóa khoản thưởng kỳ")
 async def delete_payroll_period_bonus(
     bonus_id: int,
@@ -1932,6 +2195,10 @@ async def delete_payroll_period_bonus(
 # 4.2. PUBLIC HOLIDAYS & FLEXIBLE STANDARD WORKING DAYS
 # ===================================================================================
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Trang "Quản lý bảng lương" (hiển thị công chuẩn kỳ) & Modal "Quy Chế Tính Lương & Tham Số Doanh Nghiệp" — Tab "Lịch Lễ, Tết & Công chuẩn" (PayrollPage.tsx, PayrollRegulationDialog.tsx)
+# Tham số trả về: PayrollPeriodWorkingDaysOut gồm: salary_period, calendar_days, sundays_count, holidays_count, auto_standard_days, manual_standard_days, locked_standard_days, applied_standard_days, is_manual_override, is_locked, reason, updated_at, is_sync_needed, draft_standard_days.
+# ==============================================================================
 @router.get("/working-days/{period}", response_model=PayrollPeriodWorkingDaysOut, summary="Lấy chi tiết ngày công chuẩn của kỳ lương")
 async def get_payroll_period_working_days(
     period: str,
@@ -1973,6 +2240,10 @@ async def get_payroll_period_working_days(
     return dict(row)
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Tab "Lịch Lễ, Tết & Công chuẩn" — Nút "Lưu công chuẩn kỳ này" (PayrollRegulationDialog.tsx)
+# Tham số trả về: PayrollPeriodWorkingDaysOut (trạng thái ngày công chuẩn sau khi ghi đè thủ công).
+# ==============================================================================
 @router.post("/working-days/{period}", response_model=PayrollPeriodWorkingDaysOut, summary="Ghi đè ngày công chuẩn thủ công cho kỳ lương")
 async def override_payroll_period_working_days(
     period: str,
@@ -2024,6 +2295,10 @@ async def override_payroll_period_working_days(
     return await get_payroll_period_working_days(period=period, current_user=current_user, db=db)
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Tab "Lịch Lễ, Tết & Công chuẩn" — Nút "Đặt lại tự động" (PayrollRegulationDialog.tsx)
+# Tham số trả về: PayrollPeriodWorkingDaysOut (trạng thái ngày công chuẩn sau khi đưa về tự động theo lịch).
+# ==============================================================================
 @router.delete("/working-days/{period}", response_model=PayrollPeriodWorkingDaysOut, summary="Hủy ghi đè thủ công, đưa về tự động tính theo lịch")
 async def reset_payroll_period_working_days(
     period: str,
@@ -2061,6 +2336,10 @@ async def reset_payroll_period_working_days(
     return await get_payroll_period_working_days(period=period, current_user=current_user, db=db)
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Tab "Lịch Lễ, Tết & Công chuẩn" (PayrollRegulationDialog.tsx), tooltip ngày Lễ trên "Quản lý bảng lương" (PayrollPage.tsx), "Thu nhập & hợp đồng của tôi" (MyPayslipPage.tsx) & "Quản lý nghỉ phép" (LeaveRequestsPage.tsx)
+# Tham số trả về: List[PublicHolidayOut] gồm: holiday_id, holiday_date, holiday_name, notes, created_by, created_at.
+# ==============================================================================
 @router.get("/holidays", response_model=List[PublicHolidayOut], summary="Danh sách ngày nghỉ Lễ, Tết & Nghỉ bù theo năm")
 async def list_public_holidays(
     year: Optional[int] = Query(None, ge=2020, le=2040, description="Năm cần lấy danh sách ngày lễ"),
@@ -2078,6 +2357,10 @@ async def list_public_holidays(
     return res.mappings().all()
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Tab "Lịch Lễ, Tết & Công chuẩn" — Nút "Thêm ngày nghỉ" -> Modal "Thêm Ngày Nghỉ Lễ/Tết Mới" (PayrollRegulationDialog.tsx)
+# Tham số trả về: PublicHolidayOut (kèm warning và adjusted_leaves_count nếu có đơn nghỉ giao cắt được tự điều chỉnh).
+# ==============================================================================
 @router.post("/holidays", response_model=PublicHolidayOut, summary="Thêm mới ngày nghỉ Lễ, Tết / Nghỉ bù")
 async def create_public_holiday(
     req: PublicHolidayCreate,
@@ -2132,6 +2415,10 @@ async def create_public_holiday(
     return row
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Tab "Lịch Lễ, Tết & Công chuẩn" -> Modal "Chỉnh Sửa Ngày Nghỉ Lễ/Tết" (PayrollRegulationDialog.tsx)
+# Tham số trả về: PublicHolidayOut (kèm warning và adjusted_leaves_count).
+# ==============================================================================
 @router.put("/holidays/{holiday_id}", response_model=PublicHolidayOut, summary="Cập nhật ngày nghỉ Lễ, Tết (Kiểm tra kép Dual-Period Check)")
 async def update_public_holiday(
     holiday_id: int,
@@ -2240,6 +2527,10 @@ async def update_public_holiday(
     return row
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Tab "Lịch Lễ, Tết & Công chuẩn" — Xóa ngày nghỉ Lễ/Tết (PayrollRegulationDialog.tsx)
+# Tham số trả về: dict gồm: message, warning, overlapping_leaves_count.
+# ==============================================================================
 @router.delete("/holidays/{holiday_id}", summary="Xóa ngày nghỉ Lễ, Tết")
 async def delete_public_holiday(
     holiday_id: int,
@@ -2336,6 +2627,8 @@ class PayrollImportRevertRequest(BaseModel):
     salary_period: str = Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
 
 
+# [Võ Hoàng Bảo | Helper] Lấy dấu thời gian phiên bản import của kỳ lương để chặn nạp file mẫu cũ
+# Tham số trả về: str (chuỗi ISO timestamp lần import/revert gần nhất hoặc "none").
 async def get_import_stamp(db, period: str) -> str:
     ts = (await db.execute(text("""
         SELECT MAX(GREATEST(imported_at, COALESCE(reverted_at, imported_at)))
@@ -2344,6 +2637,8 @@ async def get_import_stamp(db, period: str) -> str:
     return ts.isoformat() if ts else "none"
 
 
+# [Võ Hoàng Bảo | Helper] Kiểm tra template_stamp của file Excel tải lên còn khớp với trạng thái hiện tại của kỳ lương
+# Tham số trả về: None (ném HTTPException 409 nếu file mẫu đã cũ).
 async def ensure_import_stamp_current(db, period: str, stamp: str):
     current = await get_import_stamp(db, period)
     if stamp != current:
@@ -2353,6 +2648,10 @@ async def ensure_import_stamp_current(db, period: str, stamp: str):
         )
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Modal "Nhập bảng lương từ Excel" — Nút "Tải file mẫu (.xlsx)" / "Tải file mẫu mới" (PayrollImportDialog.tsx)
+# Tham số trả về: StreamingResponse (file nhị phân .xlsx chứa bảng dữ liệu mẫu & sheet ẩn _TZ_META gồm template_stamp, baseline_map).
+# ==============================================================================
 @router.get("/import/template", summary="Tải file mẫu Excel nhập công và khoản bổ sung")
 async def download_payroll_import_template(
     period: str = Query(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
@@ -2506,6 +2805,10 @@ async def download_payroll_import_template(
     )
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Modal "Nhập bảng lương từ Excel" — Chọn/kéo thả file .xlsx để xem trước đối chiếu dữ liệu (PayrollImportDialog.tsx)
+# Tham số trả về: dict gồm: salary_period, file_name, source_type, standard_working_days, template_stamp, counts (create, update, delete, unchanged, invalid), records, invalid_records, warnings, import_summary, period_summary_before, period_summary.
+# ==============================================================================
 @router.post("/import/preview", summary="Xem trước kết quả nhập Excel bảng lương")
 async def preview_payroll_import(
     period: str = Form(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
@@ -2709,6 +3012,10 @@ async def preview_payroll_import(
     }
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Modal "Nhập bảng lương từ Excel" — Nút "Xác nhận nạp" ("Xác nhận ghi đè và tính lại bảng lương") (PayrollImportDialog.tsx)
+# Tham số trả về: dict gồm: message, batch_id, counts (create, update, delete), totals (gross, net, insurance), skipped_employees.
+# ==============================================================================
 @router.post("/import/confirm", summary="Xác nhận nạp dữ liệu import vào bảng lương")
 async def confirm_payroll_import(
     body: PayrollImportConfirm,
@@ -2841,6 +3148,10 @@ async def confirm_payroll_import(
     }
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Trang "Quản lý bảng lương" — Nút "Khôi phục gốc" ("Hủy dữ liệu import và tính lại bảng lương theo chấm công máy") (PayrollPage.tsx)
+# Tham số trả về: dict gồm: message, salary_period, reverted_count, skipped_employees.
+# ==============================================================================
 @router.post("/import/revert", summary="Khôi phục dữ liệu chấm công gốc (xóa toàn bộ override của kỳ)")
 async def revert_payroll_import(
     body: PayrollImportRevertRequest,
@@ -2895,6 +3206,10 @@ async def revert_payroll_import(
     }
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Trang "Quản lý bảng lương" — Nhãn "Đang áp dụng dữ liệu import" & điều kiện bật nút "Khôi phục gốc" (PayrollPage.tsx)
+# Tham số trả về: dict gồm: override_count, latest_batch, batches (lịch sử các đợt import kỳ này).
+# ==============================================================================
 @router.get("/import/status", summary="Lấy trạng thái và lịch sử import bảng lương của kỳ")
 async def get_payroll_import_status(
     period: str = Query(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
@@ -2947,6 +3262,10 @@ async def get_payroll_import_status(
         "batches": batches
     }
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Trang "Quản lý bảng lương" — Nút "Xuất file Excel" ("Xuất bảng lương tháng ra file Excel (.xlsx)") (PayrollPage.tsx)
+# Tham số trả về: StreamingResponse (file .xlsx bảng lương tháng chuẩn TechZone kèm sheet ẩn _TZ_META phục vụ Round-Trip import).
+# ==============================================================================
 @router.get("/export/excel", summary="Xuất bảng lương tháng ra file Excel (.xlsx) chuẩn TechZone (Rubric III.3.1.7)")
 async def export_payroll_excel(
     period: Optional[str] = Query("2026-09", description="Kỳ lương (YYYY-MM)"),
@@ -2968,6 +3287,7 @@ async def export_payroll_excel(
         {"key": "actual_working_days", "title": "Công thực tế", "width": 13, "format": "number"},
         {"key": "paid_leave_days", "title": "Phép có lương", "width": 14, "format": "number"},
         {"key": "holiday_paid_days", "title": "Nghỉ Lễ có lương", "width": 16, "format": "number"},
+        {"key": "maternity_leave_days", "title": "Nghỉ thai sản (BHXH)", "width": 18, "format": "number"},
         {"key": "contract_salary", "title": "Lương Hợp đồng", "width": 18, "format": "currency"},
         {"key": "time_deduction_amount", "title": "Trừ thời gian", "width": 16, "format": "currency"},
         {"key": "actual_base_salary", "title": "Lương CB thực tế", "width": 18, "format": "currency"},
@@ -2986,6 +3306,7 @@ async def export_payroll_excel(
         {"key": "penalty_deduction", "title": "Phạt trễ", "width": 14, "format": "currency"},
         {"key": "extra_penalty_amount", "title": "Khấu trừ vi phạm", "width": 18, "format": "currency"},
         {"key": "total_deduction", "title": "Tổng giảm trừ", "width": 18, "format": "currency"},
+        {"key": "maternity_bhxh_benefit", "title": "Trợ cấp BHXH (Miễn TNCN)", "width": 22, "format": "currency"},
         {"key": "net_salary", "title": "THỰC LĨNH (NET)", "width": 22, "format": "currency"},
         {"key": "payment_status_label", "title": "Trạng thái", "width": 14, "align": "center"},
         {"key": "import_note", "title": "Ghi chú", "width": 28},
@@ -2995,7 +3316,7 @@ async def export_payroll_excel(
         "contract_salary", "time_deduction_amount", "actual_base_salary",
         "position_allowance", "seniority_allowance", "meal_transport_allowance", "project_allowance", "extra_allowance_amount",
         "commission_amount", "extra_commission_amount", "system_bonus_amount", "extra_bonus_amount", "overtime_salary",
-        "gross_income", "total_insurance", "penalty_deduction", "extra_penalty_amount", "total_deduction", "net_salary"
+        "gross_income", "total_insurance", "penalty_deduction", "extra_penalty_amount", "total_deduction", "maternity_bhxh_benefit", "net_salary"
     ]
 
     editable_keys = [
@@ -3078,6 +3399,10 @@ async def export_payroll_excel(
     )
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Tab "Bảng lương năm" — Nút "Xuất Excel" ("Xuất bảng tổng hợp thu nhập năm ra file Excel") trên "Quản lý bảng lương" (PayrollPage.tsx) & "Thu nhập & hợp đồng của tôi" (MyPayslipPage.tsx)
+# Tham số trả về: StreamingResponse (file .xlsx bảng tổng hợp thu nhập năm 12 tháng của 1 nhân viên hoặc toàn chuỗi).
+# ==============================================================================
 @router.get("/export/annual/excel", summary="Xuất bảng lương năm ra file Excel (.xlsx) chuẩn TechZone")
 async def export_annual_payroll_excel(
     year: Optional[str] = Query("2026", description="Năm thống kê (YYYY)"),
@@ -3229,6 +3554,10 @@ async def export_annual_payroll_excel(
     )
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Trang "Quản lý bảng lương" — Nút "Xuất file CSV" ("Xuất bảng lương ra file CSV") (PayrollPage.tsx)
+# Tham số trả về: Response (file .csv mã hóa UTF-8 BOM bảng lương tháng).
+# ==============================================================================
 @router.get("/export/csv", summary="Xuất bảng lương tháng ra file CSV (UTF-8 BOM)")
 async def export_payroll_csv(
     period: Optional[str] = Query("2026-09", description="Kỳ lương (YYYY-MM)"),
@@ -3245,11 +3574,11 @@ async def export_payroll_csv(
     writer = csv.writer(output)
     writer.writerow([
         "Mã NV", "Họ và Tên", "Cửa hàng", "Chức vụ", "Kỳ lương",
-        "Công chuẩn", "Công thực tế", "Phép có lương", "Nghỉ Lễ có lương",
+        "Công chuẩn", "Công thực tế", "Phép có lương", "Nghỉ Lễ có lương", "Nghỉ thai sản",
         "Lương HĐ", "Trừ thời gian", "Lương CB thực", "Phụ cấp CV",
         "Phụ cấp Thâm niên", "Phụ cấp Dự án", "PC đặc thù", "Phụ cấp Cơm xe", "Hoa hồng",
         "Tổng thưởng", "Lương Gross", "Bảo hiểm 10.5%", "Phạt trễ", "Khấu trừ vi phạm", "Tổng khấu trừ",
-        "Thực lĩnh Net", "Trạng thái"
+        "Trợ cấp BHXH", "Thực lĩnh Net", "Trạng thái"
     ])
 
     for p in payrolls:
@@ -3258,12 +3587,12 @@ async def export_payroll_csv(
             p_dict.get("employee_code"), p_dict.get("employee_name"), p_dict.get("store_name") or "Trụ sở",
             p_dict.get("position_name"), p_dict.get("salary_period"),
             p_dict.get("standard_working_days"), p_dict.get("actual_working_days"),
-            p_dict.get("paid_leave_days"), p_dict.get("holiday_paid_days"),
+            p_dict.get("paid_leave_days"), p_dict.get("holiday_paid_days"), p_dict.get("maternity_leave_days"),
             p_dict.get("contract_salary"), p_dict.get("time_deduction_amount"), p_dict.get("actual_base_salary"),
             p_dict.get("position_allowance"), p_dict.get("seniority_allowance"), p_dict.get("project_allowance"), p_dict.get("extra_allowance_amount"),
             p_dict.get("meal_transport_allowance"), p_dict.get("commission_amount"), p_dict.get("bonus_amount"),
             p_dict.get("gross_income"), p_dict.get("total_insurance"), p_dict.get("penalty_deduction"), p_dict.get("extra_penalty_amount"),
-            p_dict.get("total_deduction"), p_dict.get("net_salary"), p_dict.get("payment_status")
+            p_dict.get("total_deduction"), p_dict.get("maternity_bhxh_benefit"), p_dict.get("net_salary"), p_dict.get("payment_status")
         ])
 
     csv_bytes = output.getvalue().encode('utf-8')
@@ -3275,6 +3604,10 @@ async def export_payroll_csv(
     )
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Trang "Quản lý bảng lương" — Nhãn "Thời gian tính lương toàn kỳ gần nhất" (PayrollPage.tsx)
+# Tham số trả về: dict gồm: salary_period, calculated_at (timestamp lần tính gần nhất hoặc None).
+# ==============================================================================
 @router.get("/calculation-runs/{period}", summary="Thời điểm tính lương toàn chuỗi gần nhất")
 async def get_calculation_run(
     period: str,
@@ -3290,6 +3623,10 @@ async def get_calculation_run(
 # 6. PAYROLL BY ID (DYNAMIC PATH PARAMETER - MUST BE AT THE BOTTOM)
 # ===================================================================================
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Nút "In Phiếu Lương (PDF)" / "In phiếu lương tháng này" -> Bản in A4 "PHIẾU THANH TOÁN TIỀN LƯƠNG" ("I. THÔNG TIN NHÂN SỰ THỤ HƯỞNG", "II. THỐNG KÊ NGÀY CÔNG & CHẾ ĐỘ NGHỈ PHÉP", "III. CHI TIẾT THU NHẬP & CÁC KHOẢN KHẤU TRỪ") (PayrollPage.tsx, MyPayslipPage.tsx, Mobile payroll.tsx)
+# Tham số trả về: dict gồm: payroll_id, payroll_code, generated_date, created_at, company, payslip_title, salary_period, manual_adjustment, employee, attendance, attendance_summary, earnings, deductions, summary (contract_salary, time_deduction_amount, actual_base_salary, actual_base_salary_formula, gross_income, total_insurance, total_deduction, total_deductions, net_salary, net_salary_in_words, payment_status, payment_date).
+# ==============================================================================
 @router.get("/{payroll_id}/payslip", summary="Dữ liệu chuẩn in Phiếu lương tháng A4 có đọc số tiền bằng chữ tiếng Việt (Rubric III.3.2.4)")
 async def get_printable_payslip(
     payroll_id: int,
@@ -3347,6 +3684,10 @@ async def get_printable_payslip(
 
     earnings = [d for d in details if d["item_type"] in ("EARNING", "ALLOWANCE", "BONUS")]
     deductions = [d for d in details if d["item_type"] == "DEDUCTION"]
+    bhxh_benefits = [
+        {**dict(d), "name": d["item_name"], "amount": float(d["amount"] or 0)}
+        for d in details if d["item_type"] == "BHXH_BENEFIT"
+    ]
 
     net_val = float(row["net_salary"] or 0)
     net_in_words = currency_to_vietnamese_words(net_val)
@@ -3491,6 +3832,9 @@ async def get_printable_payslip(
             "actual_working_days": float(row["actual_working_days"] if row["actual_working_days"] is not None else 0),
             "paid_leave_days": float(row["paid_leave_days"] if row["paid_leave_days"] is not None else 0),
             "holiday_paid_days": float(row["holiday_paid_days"] if row.get("holiday_paid_days") is not None else 0),
+            "maternity_leave_days": float(row["maternity_leave_days"] if row.get("maternity_leave_days") is not None else 0),
+            "maternity_calendar_days": float(row["maternity_calendar_days"] if row.get("maternity_calendar_days") is not None else 0),
+            "is_insurance_exempt": bool(row.get("is_insurance_exempt")),
             "unpaid_leave_days": float(row["unpaid_leave_days"] if row["unpaid_leave_days"] is not None else 0),
             "absent_days": float(row["absent_days"] if row.get("absent_days") is not None else 0),
             "unworked_hours": float(row["unworked_hours"] if row["unworked_hours"] is not None else 0),
@@ -3509,12 +3853,24 @@ async def get_printable_payslip(
             "actual_working_days": float(row["actual_working_days"] if row["actual_working_days"] is not None else 0),
             "paid_leave_days": float(row["paid_leave_days"] if row["paid_leave_days"] is not None else 0),
             "holiday_paid_days": float(row["holiday_paid_days"] if row.get("holiday_paid_days") is not None else 0),
+            "maternity_leave_days": float(row["maternity_leave_days"] if row.get("maternity_leave_days") is not None else 0),
+            "maternity_calendar_days": float(row["maternity_calendar_days"] if row.get("maternity_calendar_days") is not None else 0),
+            "is_insurance_exempt": bool(row.get("is_insurance_exempt")),
             "unpaid_leave_days": float(row["unpaid_leave_days"] if row["unpaid_leave_days"] is not None else 0),
             "absent_days": float(row["absent_days"] if row.get("absent_days") is not None else 0),
             "unworked_hours": float(row["unworked_hours"] if row["unworked_hours"] is not None else 0)
         },
         "earnings": final_earnings,
         "deductions": final_deductions,
+        "bhxh_benefits": bhxh_benefits,
+        "maternity_summary": {
+            "maternity_leave_days": float(row.get("maternity_leave_days") or 0),
+            "maternity_calendar_days": float(row.get("maternity_calendar_days") or 0),
+            "maternity_bhxh_benefit": float(row.get("maternity_bhxh_benefit") or 0),
+            "maternity_company_support": float(row.get("maternity_company_support") or 0),
+            "bhxh_payout_mode": row.get("bhxh_payout_mode") or "COMPANY_ADVANCE",
+            "is_insurance_exempt": bool(row.get("is_insurance_exempt")),
+        },
         "summary": {
             "contract_salary": contract_sal,
             "time_deduction_amount": time_ded,
@@ -3540,6 +3896,10 @@ async def get_printable_payslip(
     }
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Nút "Xem chi tiết phiếu lương" / "Xem chi tiết cách tính lương" -> Subform chi tiết 12+ dòng cấu phần trên "Quản lý bảng lương" (PayrollPage.tsx) & "Thu nhập & hợp đồng của tôi" (MyPayslipPage.tsx)
+# Tham số trả về: PayrollOut (chi tiết 1 phiếu lương kèm đầy đủ cấu phần details và project_allowance_items).
+# ==============================================================================
 @router.get("/{payroll_id}", response_model=PayrollOut, summary="Xem chi tiết phiếu lương tháng và giải trình công thức (Rubric III.3.2.3)")
 async def get_payroll_detail(
     payroll_id: int,
@@ -3551,6 +3911,12 @@ async def get_payroll_detail(
                s.store_name, pos.position_name, e.join_date, p.salary_period,
                p.standard_working_days, p.actual_working_days, p.paid_leave_days,
                COALESCE(p.holiday_paid_days, 0) AS holiday_paid_days, p.unpaid_leave_days,
+               COALESCE(p.maternity_leave_days, 0) AS maternity_leave_days,
+               COALESCE(p.maternity_calendar_days, 0) AS maternity_calendar_days,
+               COALESCE(p.maternity_bhxh_benefit, 0) AS maternity_bhxh_benefit,
+               COALESCE(p.maternity_company_support, 0) AS maternity_company_support,
+               COALESCE(p.bhxh_payout_mode, 'COMPANY_ADVANCE') AS bhxh_payout_mode,
+               COALESCE(p.is_insurance_exempt, FALSE) AS is_insurance_exempt,
                p.absent_days, COALESCE(p.daily_standard_hours, 8.00) AS daily_standard_hours,
                p.unworked_hours,
                p.contract_salary,
@@ -3611,6 +3977,10 @@ async def get_payroll_detail(
     return pr_dict
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Tooltip giải trình giờ công, đi trễ/về sớm & khấu trừ thời gian trên Subform chi tiết phiếu lương (PayrollPage.tsx, MyPayslipPage.tsx, PayslipHoverItem.tsx)
+# Tham số trả về: dict gồm: payroll_id, late_tolerance_minutes, holiday_paid_days, required_hours, payable_hours, present_hours, unworked_hours, in_shift_short_hours, sessions (danh sách chi tiết từng ca công).
+# ==============================================================================
 @router.get("/{payroll_id}/time-breakdown", summary="Giải trình giờ được tính lương theo từng ca (cùng quy tắc sp_generate_monthly_payroll)")
 async def get_payroll_time_breakdown(
     payroll_id: int,
@@ -3705,6 +4075,10 @@ async def get_payroll_time_breakdown(
     }
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Subform phiếu nháp — Nút "Điều chỉnh" ("Điều chỉnh lương nháp") -> Modal "Điều chỉnh lương" ("Khoản cộng thêm (VNĐ)", "Khoản khấu trừ thêm (VNĐ)", "Lý do / chứng từ tham chiếu") -> Nút "Lưu điều chỉnh" (PayrollPage.tsx, PayrollAdjustmentDialog.tsx)
+# Tham số trả về: dict gồm: payroll_id, addition_amount, deduction_amount, reason, message.
+# ==============================================================================
 @router.put("/{payroll_id}/adjustments", summary="Điều chỉnh khoản cộng/trừ trên phiếu lương nháp có lý do và audit")
 async def update_payroll_adjustments(
     payroll_id: int,
@@ -3752,6 +4126,10 @@ async def update_payroll_adjustments(
         'message':'Đã cập nhật điều chỉnh phiếu lương nháp và ghi audit'}
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Subform từng phiếu — Nút "Duyệt" ("Duyệt phiếu lương", DRAFT -> CONFIRMED) & Nút "Chi trả" ("Xác nhận chi trả", CONFIRMED -> PAID) (PayrollPage.tsx)
+# Tham số trả về: dict gồm: message, payroll (dict bản ghi phiếu lương sau khi cập nhật trạng thái).
+# ==============================================================================
 @router.put("/{payroll_id}/status", summary="Cập nhật trạng thái phiếu lương (DRAFT -> CONFIRMED -> PAID)")
 async def update_payroll_status(
     payroll_id: int,

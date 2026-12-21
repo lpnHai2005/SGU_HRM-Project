@@ -913,6 +913,7 @@ async def get_my_payroll(args: Dict[str, Any], current_user: dict, db: AsyncSess
 
     query = text(f"""
         SELECT p.payroll_id, p.salary_period, p.standard_working_days, p.actual_working_days,
+               p.maternity_leave_days, p.maternity_bhxh_benefit, p.bhxh_payout_mode, p.is_insurance_exempt,
                p.contract_salary, p.total_allowances, p.total_bonuses, p.total_insurance,
                p.total_deductions, p.gross_income, p.net_salary, p.payment_status
         FROM payrolls p
@@ -980,6 +981,7 @@ async def get_employee_payroll(args: Dict[str, Any], current_user: dict, db: Asy
 
     query = text(f"""
         SELECT p.payroll_id, p.salary_period, p.contract_salary, p.total_allowances,
+               p.maternity_leave_days, p.maternity_bhxh_benefit, p.bhxh_payout_mode, p.is_insurance_exempt,
                p.gross_income, p.net_salary, p.payment_status
         FROM payrolls p
         WHERE p.employee_id = :id AND p.salary_period = :period{status_filter}

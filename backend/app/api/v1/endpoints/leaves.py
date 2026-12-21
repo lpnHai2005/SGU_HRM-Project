@@ -1,3 +1,13 @@
+# ==============================================================================
+# Tác giả / Phụ trách: Võ Hoàng Bảo
+# Trang Frontend: "Quản lý nghỉ phép" / "Đơn nghỉ phép của tôi" (LeaveRequestsPage.tsx)
+#   & Mobile (mobile/src/app/(staff)/requests.tsx, mobile/src/services/leaves.ts)
+# Tra cứu nhanh: Nhấn Ctrl+F gõ đúng tiêu đề / nút / modal trên giao diện Frontend
+#   (VD: "Phép năm còn lại", "Tạo đơn xin nghỉ phép", "Tạo đơn cho nhân viên",
+#    "Lịch nghỉ phép", "Duyệt cấp 1 (CHT)", "Duyệt cấp 2 (HR)", "Phê duyệt (Giám đốc)",
+#    "Từ chối đơn", "Hủy duyệt & Từ chối", "Hủy đơn xin nghỉ", "Chi Tiết Đơn Nghỉ Phép",
+#    "In đơn (A4)", ...) để nhảy thẳng tới hàm & câu truy vấn.
+# ==============================================================================
 import io
 import time
 import hashlib
@@ -17,7 +27,7 @@ from app.core.leave_days import count_leave_days, leave_working_dates
 from app.api.deps import get_current_user, require_roles, log_audit
 from app.schemas.schemas import (
     LeaveTypeOut, LeaveRequestCreate, LeaveApproveRequest, LeaveRejectRequest,
-    LeaveRequestOut, LeaveBalanceOut
+    LeaveRequestOut, LeaveBalanceOut, MaternityCaseUpdate, MaternityClaimStatusUpdate
 )
 
 router = APIRouter()
@@ -27,6 +37,8 @@ router = APIRouter()
 # 0. HELPER FUNCTIONS DÙNG CHUNG CHO HOÀN NGUYÊN & GẮN CỜ PAYROLL
 # ===================================================================================
 
+# [Võ Hoàng Bảo | Helper] Hoàn tác chấm công (attendances), phép năm và trạng thái nhân sự/hợp đồng khi thực hiện "Hủy duyệt & Từ chối" / "Thu Hồi Phê Duyệt & Từ Chối Đơn Nghỉ Phép" (LeaveRequestsPage.tsx)
+# Tham số trả về: None (cập nhật trực tiếp DB trong transaction hiện tại).
 async def revert_hr_approved_leave(db: AsyncSession, leave_req: Any, request_id: int) -> None:
     """(a1) Gỡ attendances theo note 'Đơn nghỉ phép #{request_id} (%', hoàn nguyên thôi việc (type 6). KHÔNG commit."""
     note_pattern = f"Đơn nghỉ phép #{request_id} (%"
@@ -61,11 +73,15 @@ async def revert_hr_approved_leave(db: AsyncSession, leave_req: Any, request_id:
             "reason": f"Nghỉ việc theo đơn xin thôi việc (Leave Request #{request_id})",
         })
 
+# [Võ Hoàng Bảo | Helper] Đồng bộ lại trạng thái nhân viên (sync_employee_status) sau commit khi thu hồi đơn thai sản (THAI_SAN)
+# Tham số trả về: None.
 async def revert_maternity_after_commit(db: AsyncSession, leave_req: Any, user_id: int) -> None:
     """(a2) Hoàn nguyên thai sản, gọi SAU db.commit()."""
     if leave_req.get("type_code") == "THAI_SAN" or leave_req.get("leave_type_id") == 3:
         await apply_status_rules(db, local_now().date(), user_id, leave_req["employee_id"])
 
+# [Võ Hoàng Bảo | Helper] Gắn cờ NEEDS_RECALCULATION cho phiếu lương DRAFT bị ảnh hưởng khi đơn nghỉ phép được duyệt hoặc thu hồi
+# Tham số trả về: None.
 async def flag_payroll_recalc(db: AsyncSession, employee_id: int, start: date, end: date) -> None:
     await db.execute(text("""
         UPDATE payrolls SET payment_status='NEEDS_RECALCULATION', updated_at=CURRENT_TIMESTAMP
@@ -73,6 +89,8 @@ async def flag_payroll_recalc(db: AsyncSession, employee_id: int, start: date, e
           AND salary_period BETWEEN to_char(CAST(:s AS date),'YYYY-MM') AND to_char(CAST(:e AS date),'YYYY-MM')
     """), {"eid": employee_id, "s": start, "e": end})
 
+# [Võ Hoàng Bảo | Helper] Chặn thu hồi/hủy đơn nghỉ phép đã duyệt nếu kỳ lương liên quan đã chốt (CONFIRMED/PAID)
+# Tham số trả về: None (ném HTTPException 409 nếu kỳ lương liên quan đã chốt).
 async def ensure_leave_payroll_open(db: AsyncSession, employee_id: int, start: date, end: date) -> None:
     if (await db.execute(text("""SELECT 1 FROM payrolls WHERE employee_id=:eid
           AND payment_status IN ('CONFIRMED','PAID')
@@ -85,6 +103,10 @@ async def ensure_leave_payroll_open(db: AsyncSession, employee_id: int, start: d
 # 1. DANH MỤC LOẠI ĐƠN NGHỈ PHÉP (LEAVE TYPES)
 # ===================================================================================
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Dropdown chọn loại nghỉ phép trong Modal "Tạo Đơn Xin Nghỉ Phép Mới" / "Tạo Đơn Nghỉ Phép Cho Nhân Viên" (LeaveRequestsPage.tsx, Mobile requests.tsx)
+# Tham số trả về: List[LeaveTypeOut] gồm: leave_type_id, type_code, type_name, is_paid, max_days_allowed, requires_attachment.
+# ==============================================================================
 @router.get("/types", response_model=List[LeaveTypeOut], summary="Danh mục loại đơn nghỉ phép / thôi việc")
 async def list_leave_types(db: AsyncSession = Depends(get_db)):
     """
@@ -109,6 +131,10 @@ async def list_leave_types(db: AsyncSession = Depends(get_db)):
 # 2. THỐNG KÊ NHANH & LỊCH NGHỈ PHÉP (DASHBOARD & CALENDAR)
 # ===================================================================================
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Trang "Quản lý nghỉ phép" — Thẻ KPI (StatCard): "Chờ CHT duyệt", "Đơn đang chờ duyệt" & thống kê tổng quan theo vai trò (LeaveRequestsPage.tsx, Mobile dashboard.ts)
+# Tham số trả về: dict gồm: total_requests, pending_store_approval, pending_hr_approval, approved, rejected, on_leave_today.
+# ==============================================================================
 @router.get("/summary/stats", summary="Thống kê tổng quan đơn nghỉ phép theo vai trò (Dashboard metrics)")
 async def get_leave_stats(
     current_user: dict = Depends(get_current_user),
@@ -164,6 +190,10 @@ async def get_leave_stats(
     }
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Tab "Lịch nghỉ phép" — Bộ chọn "Tháng xem lịch nghỉ", nút "Trở về tháng hiện tại", "Tháng trước", "Tháng sau" & popup xem danh sách nhân sự nghỉ trong ngày (LeaveRequestsPage.tsx)
+# Tham số trả về: List[dict] danh sách đơn nghỉ phép & nhân sự thôi việc trong tháng (request_id, employee_id, employee_code, employee_name, store_name, department_name, position_name, leave_type_id, leave_type_code, leave_type_name, start_date, end_date, total_days, status, reason, attachment_url, ...).
+# ==============================================================================
 @router.get("/calendar", summary="Lịch nghỉ phép theo tháng (Calendar View)")
 async def get_leave_calendar(
     month: Optional[str] = Query(None, description="Tháng cần xem theo định dạng YYYY-MM (mặc định tháng hiện tại)"),
@@ -311,6 +341,11 @@ async def get_leave_calendar(
 # 3. TRUY VẤN DANH SÁCH & CHI TIẾT ĐƠN NGHỈ PHÉP
 # ===================================================================================
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Trang "Quản lý nghỉ phép" / "Đơn nghỉ phép của tôi" (LeaveRequestsPage.tsx, Mobile requests.tsx)
+# - Các Tab: "Tất cả đơn", "Chờ duyệt", "Quá hạn", "Chờ GĐ duyệt", "Đã duyệt", "Từ chối" & Bảng danh sách đơn
+# Tham số trả về: List[LeaveRequestOut] gồm: request_id, employee_id, employee_code, employee_name, store_id, store_name, department_name, position_name, leave_type_id, leave_type_name, leave_type_code, start_date, end_date, total_days, reason, status, attachment_url, store_manager_*, hr_approver_*, director_approver_*, rejected_*, rejection_reason, is_store_manager_request, is_hr_or_admin_request, created_at, updated_at.
+# ==============================================================================
 @router.get("", response_model=List[LeaveRequestOut], summary="Danh sách đơn xin nghỉ phép (Phân quyền 4 vai trò)")
 async def list_leaves(
     status: Optional[str] = Query(None, description="Lọc theo trạng thái: PENDING, STORE_APPROVED, HR_APPROVED, REJECTED, CANCELLED"),
@@ -434,6 +469,10 @@ async def list_leaves(
     return res.mappings().all()
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Nút "Xem chi tiết đơn" -> Modal "Chi Tiết Đơn Nghỉ Phép" & Nút "In đơn (A4)" / "In đơn nghỉ phép (PDF / A4)" -> Modal "Bản In Đơn Nghỉ Phép (Khổ A4 Chuẩn Thể Thức Hành Chính)" (LeaveRequestsPage.tsx)
+# Tham số trả về: LeaveRequestOut (chi tiết 1 đơn nghỉ phép đầy đủ thông tin nhân viên, luồng duyệt 2 cấp/Giám đốc, lý do từ chối và attachment_url).
+# ==============================================================================
 @router.get("/{request_id}", response_model=LeaveRequestOut, summary="Chi tiết một đơn xin nghỉ phép")
 async def get_leave_detail(
     request_id: int,
@@ -516,6 +555,8 @@ async def get_leave_detail(
     return row
 
 
+# [Võ Hoàng Bảo | Helper] Nén ảnh minh chứng (JPEG/PNG/WEBP) xuống <= 1MB trước khi tải lên Cloudinary trong Modal "Tạo Đơn Xin Nghỉ Phép Mới"
+# Tham số trả về: Tuple[bytes, Optional[str]] — (dữ liệu nhị phân ảnh sau nén/nguyên gốc, 'image/jpeg' hoặc None nếu giữ nguyên).
 def compress_image_if_needed(data: bytes, max_bytes: int = 1024 * 1024) -> Tuple[bytes, Optional[str]]:
     """
     Tự động nén ảnh (JPEG/PNG/WEBP) nếu dung lượng vượt quá max_bytes (1MB).
@@ -544,6 +585,10 @@ def compress_image_if_needed(data: bytes, max_bytes: int = 1024 * 1024) -> Tuple
         return data, None
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Khu vực tải lên tệp minh chứng (ảnh / PDF <= 1MB) trong Modal "Tạo Đơn Xin Nghỉ Phép Mới" / "Tạo Đơn Nghỉ Phép Cho Nhân Viên" (LeaveRequestsPage.tsx, AiChatbotWidget.tsx, Mobile leave-proof.ts)
+# Tham số trả về: dict gồm: proof_url (URL Cloudinary HTTPS), filename, size_bytes, content_type.
+# ==============================================================================
 @router.post("/upload-proof", summary="Tải lên tệp minh chứng nghỉ phép lên Cloudinary (Nén <= 1MB)")
 async def upload_leave_proof(
     file: UploadFile = File(...),
@@ -616,6 +661,10 @@ async def upload_leave_proof(
 # 4. TẠO ĐƠN & QUY TRÌNH PHÊ DUYỆT 2 CẤP (WORKFLOW & RUBRIC III.3.2.2 & III.3.1.3)
 # ===================================================================================
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Nút "Tạo đơn xin nghỉ phép" / "Tạo đơn cho nhân viên" / "Tạo đơn hộ nhân viên này" -> Modal "Tạo Đơn Xin Nghỉ Phép Mới" / "Tạo Đơn Nghỉ Phép Cho Nhân Viên" ("Nhân viên xin nghỉ", "Từ ngày", "Đến ngày") (LeaveRequestsPage.tsx, Mobile requests.tsx)
+# Tham số trả về: dict gồm: message, request_id, status ("PENDING").
+# ==============================================================================
 @router.post("", summary="Nộp đơn xin nghỉ phép / nghỉ ốm / thôi việc (Workflow Submit)")
 async def create_leave_request(
     req: LeaveRequestCreate,
@@ -698,7 +747,11 @@ async def create_leave_request(
         raise HTTPException(status_code=400, detail=f"Loại đơn '{leave_type['type_name']}' bắt buộc phải có tệp minh chứng.")
 
     # Số ngày do server tính; giá trị client gửi lên chỉ để tương thích và không được tin.
-    total_days = await count_leave_days(db, req.start_date, req.end_date, leave_type["type_code"])
+    mat_det = req.maternity_details
+    if leave_type["type_code"] == "THAI_SAN" and mat_det and mat_det.benefit_category in ("PATERNITY_MALE", "PRENATAL_CHECKUP"):
+        total_days = float(len(await leave_working_dates(db, req.start_date, req.end_date)))
+    else:
+        total_days = await count_leave_days(db, req.start_date, req.end_date, leave_type["type_code"])
     if total_days <= 0:
         hol_rows = (await db.execute(
             text("SELECT holiday_date, holiday_name FROM public_holidays WHERE holiday_date BETWEEN :start AND :end ORDER BY holiday_date"),
@@ -730,6 +783,33 @@ async def create_leave_request(
             raise HTTPException(
                 status_code=400,
                 detail=f"Số ngày phép yêu cầu ({total_days} ngày) vượt quá số dư phép năm còn lại {who} ({balance.annual_leave_remaining} ngày). Vui lòng điều chỉnh hoặc chọn loại nghỉ không lương."
+            )
+    elif leave_type["type_code"] == "THAI_SAN":
+        # Hạn mức động theo Luật BHXH 2024 (Điều 51, 52, 53, 60)
+        cat = mat_det.benefit_category if mat_det else "CHILDBIRTH_FEMALE"
+        children = mat_det.children_count if mat_det else 1
+        is_cesarean = mat_det.is_cesarean_or_preterm if mat_det else False
+        if cat == "CHILDBIRTH_FEMALE":
+            max_mat = 180 + max(0, children - 1) * 30
+        elif cat == "PATERNITY_MALE":
+            if children >= 2:
+                max_mat = (14 if is_cesarean else 10) + max(0, children - 2) * 3
+            else:
+                max_mat = 7 if is_cesarean else 5
+        elif cat == "PRENATAL_CHECKUP":
+            max_mat = 10
+        elif cat == "MISCARRIAGE_STILLBIRTH":
+            max_mat = 50
+        elif cat == "POSTPARTUM_RECOVERY":
+            max_mat = 10 if children >= 2 else (7 if is_cesarean else 5)
+        elif cat == "CONTRACEPTION":
+            max_mat = 15
+        else:
+            max_mat = 180
+        if total_days > float(max_mat):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Chế độ thai sản đã chọn ({cat}) chỉ được nghỉ tối đa {max_mat} ngày theo Luật BHXH 2024. Bạn đang đăng ký {total_days:g} ngày."
             )
     else:
         max_days = leave_type.get("max_days_allowed")
@@ -778,6 +858,78 @@ async def create_leave_request(
         "attachment_url": req.attachment_url
     })
     req_id = res.scalar()
+
+    # Tự động khởi tạo hồ sơ thai sản (maternity_cases) khi tạo đơn THAI_SAN
+    if leave_type["type_code"] == "THAI_SAN":
+        cat = mat_det.benefit_category if mat_det else "CHILDBIRTH_FEMALE"
+        rule = mat_det.eligibility_rule if mat_det else "STD_6_IN_12"
+        prior_m = mat_det.prior_bhxh_months_override if mat_det else 0
+        delivery_d = (mat_det.delivery_date if mat_det and mat_det.delivery_date else req.start_date)
+        children = mat_det.children_count if mat_det else 1
+        is_cesarean = mat_det.is_cesarean_or_preterm if mat_det else False
+        early_ret = mat_det.early_return_date if mat_det else None
+        lump_period = (mat_det.lump_sum_period if mat_det and mat_det.lump_sum_period else delivery_d.strftime("%Y-%m"))
+        default_mode_num = (await db.execute(text(
+            "SELECT COALESCE((SELECT numeric_value FROM payroll_policy_settings WHERE setting_key='MATERNITY_DEFAULT_PAYOUT_MODE' AND is_active=TRUE), 1)"
+        ))).scalar()
+        payout_mode = (mat_det.payout_mode if mat_det else ("BHXH_DIRECT" if float(default_mode_num or 1) == 2 else "COMPANY_ADVANCE"))
+        ref_level = float((await db.execute(text(
+            "SELECT COALESCE((SELECT numeric_value FROM payroll_policy_settings WHERE setting_key='BHXH_REFERENCE_LEVEL' AND is_active=TRUE), 2530000)"
+        ))).scalar() or 2530000)
+        lump_mult = float((await db.execute(text(
+            "SELECT COALESCE((SELECT numeric_value FROM payroll_policy_settings WHERE setting_key='MATERNITY_LUMP_SUM_MULTIPLIER' AND is_active=TRUE), 2)"
+        ))).scalar() or 2)
+        hist = (await db.execute(text(
+            "SELECT * FROM public.fn_maternity_bhxh_history(:eid, :ref_d)"
+        ), {"eid": target_emp_id, "ref_d": delivery_d})).mappings().first()
+        m12 = int(hist["months_in_12m"] or 0) + prior_m if hist else prior_m
+        m24 = int(hist["months_in_24m"] or 0) + prior_m if hist else prior_m
+        m_tot = int(hist["total_months"] or 0) + prior_m if hist else prior_m
+        if rule == "NO_MIN_MONTHS" or cat in ("PRENATAL_CHECKUP", "PATERNITY_MALE", "CONTRACEPTION", "MISCARRIAGE_STILLBIRTH", "POSTPARTUM_RECOVERY"):
+            eligible = True
+        elif rule == "MEDICAL_REST_3_IN_12":
+            eligible = (m_tot >= 12 and m12 >= 3)
+        elif rule == "INFERTILITY_6_IN_24":
+            eligible = (m24 >= 6)
+        else:
+            eligible = (m12 >= 6)
+        lump_amt = round(ref_level * lump_mult * children, 0) if (eligible and cat in ("CHILDBIRTH_FEMALE", "ADOPTION_UNDER_6M")) else 0.0
+        import json as _json
+        await db.execute(text("""
+            INSERT INTO maternity_cases (
+                leave_request_id, employee_id, benefit_category, eligibility_rule,
+                prior_bhxh_months_override, bhxh_contributed_months, is_eligible_bhxh,
+                avg_insurance_salary_6m, avg_salary_source, avg_salary_breakdown,
+                delivery_date, children_count, is_cesarean_or_preterm, early_return_date,
+                lump_sum_period, lump_sum_amount, payout_mode, bhxh_claim_status, notes
+            ) VALUES (
+                :req_id, :eid, :cat, :rule,
+                :prior_m, :contrib_m, :eligible,
+                :avg_sal, :sal_src, CAST(:breakdown AS jsonb),
+                :delivery_d, :children, :is_ces, :early_ret,
+                :lump_period, :lump_amt, :payout_mode, 'DRAFT', :notes
+            )
+        """), {
+            "req_id": req_id,
+            "eid": target_emp_id,
+            "cat": cat,
+            "rule": rule,
+            "prior_m": prior_m,
+            "contrib_m": m24 if rule == "INFERTILITY_6_IN_24" else m12,
+            "eligible": eligible,
+            "avg_sal": float(hist["avg_insurance_salary_6m"] or 0) if hist else 0.0,
+            "sal_src": hist["salary_source"] if hist else "AUTO_CONTRACT_FALLBACK",
+            "breakdown": _json.dumps(hist["breakdown"] if hist and hist["breakdown"] else [], ensure_ascii=False),
+            "delivery_d": delivery_d,
+            "children": children,
+            "is_ces": is_cesarean,
+            "early_ret": early_ret,
+            "lump_period": lump_period,
+            "lump_amt": lump_amt,
+            "payout_mode": payout_mode,
+            "notes": mat_det.notes if mat_det else None,
+        })
+
     await db.commit()
 
     # 6. Ghi nhật ký thanh tra (Audit Log)
@@ -822,6 +974,10 @@ async def create_leave_request(
     }
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Menu "Tùy chọn thao tác" -> "Duyệt cấp 1 (CHT)" -> Modal "Phê Duyệt Đơn Nghỉ Phép" ("Ghi chú của Cửa hàng trưởng (sắp xếp nhân sự trực thay)") (LeaveRequestsPage.tsx, Mobile requests.tsx)
+# Tham số trả về: dict gồm: message, request_id, status ("STORE_APPROVED").
+# ==============================================================================
 @router.post("/{request_id}/approve-store", summary="Cửa hàng trưởng duyệt sơ bộ Cấp 1 (Rubric III.3.1.3)")
 @router.post("/{request_id}/approve-level1", summary="Cửa hàng trưởng duyệt sơ bộ Cấp 1 (Workflow alias)")
 async def store_approve_leave(
@@ -928,6 +1084,10 @@ async def store_approve_leave(
     }
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Menu "Tùy chọn thao tác" -> "Duyệt cấp 2 (HR)" / "Phê duyệt (Giám đốc)" / Nút "Duyệt" ("Giám đốc phê duyệt đơn này") -> Modal "Phê Duyệt Đơn Nghỉ Phép (HR)" / "Phê Duyệt Đơn Nghỉ Phép (Giám đốc)" (LeaveRequestsPage.tsx, Mobile requests.tsx)
+# Tham số trả về: dict gồm: message, request_id, status ("HR_APPROVED").
+# ==============================================================================
 @router.post("/{request_id}/approve-hr", summary="Phòng Nhân sự duyệt chính thức Cấp 2 (Rubric III.3.1.3)")
 @router.post("/{request_id}/approve-level2", summary="Phòng Nhân sự duyệt chính thức Cấp 2 (Workflow alias)")
 async def hr_approve_leave(
@@ -1062,18 +1222,27 @@ async def hr_approve_leave(
         })
 
     # 2. Đồng bộ hóa ngày nghỉ phép vào bảng chấm công (attendances) để tính công & giảm trừ lương tự động
+    is_maternity = (leave_req["type_code"] == "THAI_SAN") or (leave_req["leave_type_id"] == 3)
     is_unpaid = (leave_req["type_code"] == "KHONG_LUONG") or (leave_req["leave_type_id"] == 5)
     lt_res = await db.execute(text("SELECT is_paid FROM leave_types WHERE leave_type_id = :ltid"), {"ltid": leave_req["leave_type_id"]})
     lt_row = lt_res.first()
-    if lt_row and lt_row[0] is False:
+    if lt_row and lt_row[0] is False and not is_maternity:
         is_unpaid = True
 
-    att_status = "UNPAID_LEAVE" if is_unpaid else "ANNUAL_LEAVE"
+    if is_maternity:
+        att_status = "MATERNITY_LEAVE"
+    elif is_unpaid:
+        att_status = "UNPAID_LEAVE"
+    else:
+        att_status = "ANNUAL_LEAVE"
     emp_store_res = await db.execute(text("SELECT store_id FROM employees WHERE employee_id = :eid"), {"eid": leave_req["employee_id"]})
     emp_store_id = emp_store_res.scalar() or 1
 
     for cur_d in await leave_working_dates(db, leave_req["start_date"], leave_req["end_date"]):
-        att_note = f"Đơn nghỉ phép #{leave_req['request_id']} ({leave_req['leave_type_name']}) - {'Có trừ lương' if is_unpaid else 'Hưởng lương'}"
+        if is_maternity:
+            att_note = f"Đơn nghỉ phép #{leave_req['request_id']} ({leave_req['leave_type_name']}) - Chế độ thai sản (BHXH)"
+        else:
+            att_note = f"Đơn nghỉ phép #{leave_req['request_id']} ({leave_req['leave_type_name']}) - {'Có trừ lương' if is_unpaid else 'Hưởng lương'}"
         exist_res = await db.execute(
             text("SELECT attendance_id FROM attendances WHERE employee_id = :eid AND work_date = :w_date"),
             {"eid": leave_req["employee_id"], "w_date": cur_d}
@@ -1137,6 +1306,10 @@ async def hr_approve_leave(
     }
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Menu "Tùy chọn thao tác" -> "Từ chối đơn" / "Hủy duyệt & Từ chối" -> Modal "Từ Chối Đơn Nghỉ Phép" / "Thu Hồi Phê Duyệt & Từ Chối Đơn Nghỉ Phép" (LeaveRequestsPage.tsx, Mobile requests.tsx)
+# Tham số trả về: dict gồm: message, request_id, status ("REJECTED"), rejected_by_name.
+# ==============================================================================
 @router.post("/{request_id}/reject", summary="Từ chối đơn xin nghỉ phép (Cửa hàng trưởng, HR hoặc Giám đốc)")
 async def reject_leave(
     request_id: int,
@@ -1283,6 +1456,10 @@ async def reject_leave(
     }
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Menu "Tùy chọn thao tác" -> "Hủy đơn xin nghỉ" (LeaveRequestsPage.tsx, Mobile requests.tsx)
+# Tham số trả về: dict gồm: message, request_id, status ("CANCELLED").
+# ==============================================================================
 @router.post("/{request_id}/cancel", summary="Hủy đơn xin nghỉ phép (Dành cho nhân viên đã gửi đơn)")
 @router.delete("/{request_id}", summary="Hủy / Xóa đơn xin nghỉ phép đang chờ duyệt")
 async def cancel_leave_request(
@@ -1365,6 +1542,10 @@ async def cancel_leave_request(
 # 5. TÍNH TOÁN SỐ DƯ PHÉP NĂM (LEAVE BALANCE CALCULATION - WEEK 2.2)
 # ===================================================================================
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Trang "Quản lý nghỉ phép" / "Đơn nghỉ phép của tôi" — 4 Thẻ KPI (StatCard): "Phép năm còn lại", "Nghỉ ốm đau BHXH", "Phép năm đã duyệt" (LeaveRequestsPage.tsx, DashboardPage.tsx, Mobile requests.tsx)
+# Tham số trả về: LeaveBalanceOut gồm: employee_id, employee_name, annual_leave_total, annual_leave_used, annual_leave_remaining, sick_leave_used, pending_leave_days, maternity_leave_used, unpaid_leave_used, seniority_bonus_days.
+# ==============================================================================
 @router.get("/balances/me", response_model=LeaveBalanceOut, summary="Số dư phép năm của người đăng nhập (Week 2.2)")
 async def get_my_leave_balance(
     current_user: dict = Depends(get_current_user),
@@ -1377,6 +1558,10 @@ async def get_my_leave_balance(
     return await get_employee_leave_balance(emp_id, current_user, db)
 
 
+# ==============================================================================
+# [Võ Hoàng Bảo | UI] Hiển thị số dư phép năm khi chọn "Nhân viên xin nghỉ" trong Modal "Tạo Đơn Nghỉ Phép Cho Nhân Viên" (LeaveRequestsPage.tsx)
+# Tham số trả về: LeaveBalanceOut gồm: employee_id, employee_name, annual_leave_total, annual_leave_used, annual_leave_remaining, sick_leave_used, pending_leave_days, maternity_leave_used, unpaid_leave_used, seniority_bonus_days.
+# ==============================================================================
 @router.get("/balances/{employee_id}", response_model=LeaveBalanceOut, summary="Số dư phép năm theo nhân viên (Week 2.2)")
 async def get_employee_leave_balance(
     employee_id: int,
@@ -1492,3 +1677,231 @@ async def get_employee_leave_balance(
         unpaid_leave_used=float(used_unpaid),
         seniority_bonus_days=seniority_bonus_days
     )
+
+
+# ===================================================================================
+# 6. THẨM ĐỊNH & QUẢN LÝ HỒ SƠ THAI SẢN CĂN CỨ BHXH (LUẬT BHXH 2024 & NĐ 161/2026)
+# ===================================================================================
+
+@router.get("/maternity/eligibility-preview", summary="Xem trước điều kiện hưởng & dự tính trợ cấp thai sản theo Luật BHXH 2024")
+async def preview_maternity_eligibility(
+    employee_id: int = Query(...),
+    start_date: date = Query(...),
+    benefit_category: str = Query("CHILDBIRTH_FEMALE"),
+    eligibility_rule: str = Query("STD_6_IN_12"),
+    prior_bhxh_months_override: int = Query(0, ge=0),
+    children_count: int = Query(1, ge=1, le=10),
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    roles = current_user.get("roles", [])
+    user_emp_id = current_user.get("employee_id")
+    if not any(r in roles for r in ("HR_MANAGER", "DIRECTOR", "STORE_MANAGER", "ADMIN")):
+        if user_emp_id != employee_id:
+            raise HTTPException(status_code=403, detail="Bạn chỉ có thể tra cứu điều kiện thai sản của chính mình.")
+
+    hist = (await db.execute(
+        text("SELECT * FROM public.fn_maternity_bhxh_history(:eid, :ref_d)"),
+        {"eid": employee_id, "ref_d": start_date},
+    )).mappings().first()
+
+    cfg_rows = (await db.execute(text("""
+        SELECT setting_key, numeric_value FROM payroll_policy_settings
+        WHERE setting_key IN ('BHXH_REFERENCE_LEVEL', 'MATERNITY_LUMP_SUM_MULTIPLIER', 'MATERNITY_RECOVERY_DAILY_RATE')
+          AND is_active = TRUE
+    """))).fetchall()
+    cfg = {r[0]: float(r[1]) for r in cfg_rows}
+    ref_level = cfg.get("BHXH_REFERENCE_LEVEL", 2530000.0)
+    lump_mult = cfg.get("MATERNITY_LUMP_SUM_MULTIPLIER", 2.0)
+    rec_rate = cfg.get("MATERNITY_RECOVERY_DAILY_RATE", 0.30)
+
+    m12 = int(hist["months_in_12m"] or 0) + prior_bhxh_months_override if hist else prior_bhxh_months_override
+    m24 = int(hist["months_in_24m"] or 0) + prior_bhxh_months_override if hist else prior_bhxh_months_override
+    m_tot = int(hist["total_months"] or 0) + prior_bhxh_months_override if hist else prior_bhxh_months_override
+    avg_6m = float(hist["avg_insurance_salary_6m"] or 0) if hist else 0.0
+
+    if eligibility_rule == "NO_MIN_MONTHS" or benefit_category in (
+        "PRENATAL_CHECKUP", "PATERNITY_MALE", "CONTRACEPTION", "MISCARRIAGE_STILLBIRTH", "POSTPARTUM_RECOVERY"
+    ):
+        is_eligible = True
+        rule_note = "Không yêu cầu mốc 6/12 tháng tối thiểu theo Luật BHXH 2024."
+    elif eligibility_rule == "MEDICAL_REST_3_IN_12":
+        is_eligible = (m_tot >= 12 and m12 >= 3)
+        rule_note = "Điều 50 K.3 Luật BHXH 2024: Đã đóng ≥ 12 tháng và đóng ≥ 3 tháng trong 12 tháng liền kề."
+    elif eligibility_rule == "INFERTILITY_6_IN_24":
+        is_eligible = (m24 >= 6)
+        rule_note = "Điều 50 K.5 Luật BHXH 2024: Đóng ≥ 6 tháng trong 24 tháng liền kề."
+    else:
+        is_eligible = (m12 >= 6)
+        rule_note = "Điều 50 K.2 Luật BHXH 2024: Đóng ≥ 6 tháng trong 12 tháng liền kề."
+
+    lump_sum_est = round(ref_level * lump_mult * children_count, 0) if (is_eligible and benefit_category in ("CHILDBIRTH_FEMALE", "ADOPTION_UNDER_6M")) else 0.0
+    recovery_daily = round(ref_level * rec_rate, 0)
+
+    return {
+        "employee_id": employee_id,
+        "start_date": str(start_date),
+        "benefit_category": benefit_category,
+        "eligibility_rule": eligibility_rule,
+        "rule_note": rule_note,
+        "months_in_12m": m12,
+        "months_in_24m": m24,
+        "total_months": m_tot,
+        "prior_bhxh_months_override": prior_bhxh_months_override,
+        "is_eligible_bhxh": is_eligible,
+        "avg_insurance_salary_6m": avg_6m,
+        "salary_source": hist["salary_source"] if hist else "AUTO_CONTRACT_FALLBACK",
+        "breakdown": hist["breakdown"] if hist and hist["breakdown"] else [],
+        "bhxh_reference_level": ref_level,
+        "estimated_monthly_benefit": avg_6m if is_eligible else 0.0,
+        "estimated_daily_div_30": round(avg_6m / 30.0, 0) if is_eligible else 0.0,
+        "estimated_daily_div_24": round(avg_6m / 24.0, 0) if is_eligible else 0.0,
+        "estimated_lump_sum": lump_sum_est,
+        "recovery_daily_amount": recovery_daily,
+        "legal_basis": "Luật BHXH 2024 (41/2024/QH15), NĐ 158/2025/NĐ-CP, TT 12/2025/TT-BNV & NĐ 161/2026/NĐ-CP",
+    }
+
+
+@router.get("/{request_id}/maternity-case", summary="Lấy hồ sơ thai sản BHXH gắn với đơn nghỉ phép")
+async def get_maternity_case(
+    request_id: int,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    row = (await db.execute(text("""
+        SELECT mc.*, lr.start_date, lr.end_date, lr.total_days, lr.status AS leave_status,
+               e.full_name AS employee_name, e.employee_code
+        FROM maternity_cases mc
+        JOIN leave_requests lr ON lr.request_id = mc.leave_request_id
+        JOIN employees e ON e.employee_id = mc.employee_id
+        WHERE mc.leave_request_id = :rid
+    """), {"rid": request_id})).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Không tìm thấy hồ sơ thai sản cho đơn này.")
+    roles = current_user.get("roles", [])
+    if not any(r in roles for r in ("HR_MANAGER", "DIRECTOR", "STORE_MANAGER", "ADMIN")):
+        if row["employee_id"] != current_user.get("employee_id"):
+            raise HTTPException(status_code=403, detail="Bạn không có quyền xem hồ sơ thai sản này.")
+    return dict(row)
+
+
+@router.put("/{request_id}/maternity-case", summary="HR thẩm định & cập nhật hồ sơ thai sản BHXH")
+async def update_maternity_case(
+    request_id: int,
+    req: MaternityCaseUpdate,
+    current_user: dict = Depends(require_roles(["HR_MANAGER", "DIRECTOR"])),
+    db: AsyncSession = Depends(get_db),
+):
+    existing = (await db.execute(text("""
+        SELECT mc.*, lr.start_date, lr.end_date
+        FROM maternity_cases mc
+        JOIN leave_requests lr ON lr.request_id = mc.leave_request_id
+        WHERE mc.leave_request_id = :rid
+    """), {"rid": request_id})).mappings().first()
+    if not existing:
+        raise HTTPException(status_code=404, detail="Không tìm thấy hồ sơ thai sản cho đơn này.")
+
+    cat = req.benefit_category or existing["benefit_category"]
+    rule = req.eligibility_rule or existing["eligibility_rule"]
+    prior_m = req.prior_bhxh_months_override if req.prior_bhxh_months_override is not None else int(existing["prior_bhxh_months_override"] or 0)
+    delivery_d = req.delivery_date or existing["delivery_date"] or existing["start_date"]
+    children = req.children_count if req.children_count is not None else int(existing["children_count"] or 1)
+    is_ces = req.is_cesarean_or_preterm if req.is_cesarean_or_preterm is not None else bool(existing["is_cesarean_or_preterm"])
+    early_ret = req.early_return_date if req.early_return_date is not None else existing["early_return_date"]
+    lump_period = req.lump_sum_period or existing["lump_sum_period"] or delivery_d.strftime("%Y-%m")
+    payout_mode = req.payout_mode or existing["payout_mode"]
+    notes = req.notes if req.notes is not None else existing["notes"]
+
+    hist = (await db.execute(
+        text("SELECT * FROM public.fn_maternity_bhxh_history(:eid, :ref_d)"),
+        {"eid": existing["employee_id"], "ref_d": delivery_d},
+    )).mappings().first()
+    m12 = int(hist["months_in_12m"] or 0) + prior_m if hist else prior_m
+    m24 = int(hist["months_in_24m"] or 0) + prior_m if hist else prior_m
+    m_tot = int(hist["total_months"] or 0) + prior_m if hist else prior_m
+    if rule == "NO_MIN_MONTHS" or cat in ("PRENATAL_CHECKUP", "PATERNITY_MALE", "CONTRACEPTION", "MISCARRIAGE_STILLBIRTH", "POSTPARTUM_RECOVERY"):
+        eligible = True
+    elif rule == "MEDICAL_REST_3_IN_12":
+        eligible = (m_tot >= 12 and m12 >= 3)
+    elif rule == "INFERTILITY_6_IN_24":
+        eligible = (m24 >= 6)
+    else:
+        eligible = (m12 >= 6)
+
+    if req.avg_insurance_salary_6m is not None:
+        avg_sal = float(req.avg_insurance_salary_6m)
+        sal_src = "MANUAL_VERIFIED"
+    else:
+        avg_sal = float(hist["avg_insurance_salary_6m"] or 0) if hist else float(existing["avg_insurance_salary_6m"] or 0)
+        sal_src = hist["salary_source"] if hist else existing["avg_salary_source"]
+
+    ref_level = float((await db.execute(text(
+        "SELECT COALESCE((SELECT numeric_value FROM payroll_policy_settings WHERE setting_key='BHXH_REFERENCE_LEVEL' AND is_active=TRUE), 2530000)"
+    ))).scalar() or 2530000)
+    lump_mult = float((await db.execute(text(
+        "SELECT COALESCE((SELECT numeric_value FROM payroll_policy_settings WHERE setting_key='MATERNITY_LUMP_SUM_MULTIPLIER' AND is_active=TRUE), 2)"
+    ))).scalar() or 2)
+    lump_amt = round(ref_level * lump_mult * children, 0) if (eligible and cat in ("CHILDBIRTH_FEMALE", "ADOPTION_UNDER_6M")) else 0.0
+
+    updated = (await db.execute(text("""
+        UPDATE maternity_cases
+        SET benefit_category = :cat,
+            eligibility_rule = :rule,
+            prior_bhxh_months_override = :prior_m,
+            bhxh_contributed_months = :contrib_m,
+            is_eligible_bhxh = :eligible,
+            avg_insurance_salary_6m = :avg_sal,
+            avg_salary_source = :sal_src,
+            delivery_date = :delivery_d,
+            children_count = :children,
+            is_cesarean_or_preterm = :is_ces,
+            early_return_date = :early_ret,
+            lump_sum_period = :lump_period,
+            lump_sum_amount = :lump_amt,
+            payout_mode = :payout_mode,
+            notes = :notes,
+            verified_by = :verifier,
+            verified_at = CURRENT_TIMESTAMP,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE leave_request_id = :rid
+        RETURNING *
+    """), {
+        "rid": request_id, "cat": cat, "rule": rule, "prior_m": prior_m,
+        "contrib_m": m24 if rule == "INFERTILITY_6_IN_24" else m12,
+        "eligible": eligible, "avg_sal": avg_sal, "sal_src": sal_src,
+        "delivery_d": delivery_d, "children": children, "is_ces": is_ces,
+        "early_ret": early_ret, "lump_period": lump_period, "lump_amt": lump_amt,
+        "payout_mode": payout_mode, "notes": notes,
+        "verifier": current_user.get("employee_id"),
+    })).mappings().first()
+
+    await flag_payroll_recalc(db, existing["employee_id"], existing["start_date"], existing["end_date"])
+    await db.commit()
+    return dict(updated)
+
+
+@router.patch("/maternity-cases/{case_id}/claim-status", summary="Cập nhật tiến độ quyết toán hồ sơ thai sản với cơ quan BHXH")
+async def update_maternity_claim_status(
+    case_id: int,
+    req: MaternityClaimStatusUpdate,
+    current_user: dict = Depends(require_roles(["HR_MANAGER", "DIRECTOR"])),
+    db: AsyncSession = Depends(get_db),
+):
+    updated = (await db.execute(text("""
+        UPDATE maternity_cases
+        SET bhxh_claim_status = :status,
+            bhxh_claim_code = COALESCE(:code, bhxh_claim_code),
+            notes = COALESCE(:notes, notes),
+            updated_at = CURRENT_TIMESTAMP
+        WHERE case_id = :cid
+        RETURNING *
+    """), {
+        "cid": case_id,
+        "status": req.bhxh_claim_status,
+        "code": req.bhxh_claim_code,
+        "notes": req.notes,
+    })).mappings().first()
+    if not updated:
+        raise HTTPException(status_code=404, detail="Không tìm thấy hồ sơ thai sản.")
+    await db.commit()
+    return dict(updated)

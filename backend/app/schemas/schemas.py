@@ -657,6 +657,54 @@ class LeaveBalanceOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class MaternityDetailsInput(BaseModel):
+    benefit_category: Literal[
+        "CHILDBIRTH_FEMALE", "PATERNITY_MALE", "PRENATAL_CHECKUP",
+        "MISCARRIAGE_STILLBIRTH", "ADOPTION_UNDER_6M", "CONTRACEPTION",
+        "POSTPARTUM_RECOVERY"
+    ] = "CHILDBIRTH_FEMALE"
+    eligibility_rule: Literal[
+        "STD_6_IN_12", "MEDICAL_REST_3_IN_12", "INFERTILITY_6_IN_24", "NO_MIN_MONTHS"
+    ] = "STD_6_IN_12"
+    prior_bhxh_months_override: int = Field(0, ge=0)
+    delivery_date: Optional[date] = None
+    children_count: int = Field(1, ge=1, le=10)
+    is_cesarean_or_preterm: bool = False
+    early_return_date: Optional[date] = None
+    lump_sum_period: Optional[str] = Field(None, pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$")
+    payout_mode: Literal["COMPANY_ADVANCE", "BHXH_DIRECT"] = "COMPANY_ADVANCE"
+    notes: Optional[str] = None
+
+
+class MaternityCaseUpdate(BaseModel):
+    benefit_category: Optional[Literal[
+        "CHILDBIRTH_FEMALE", "PATERNITY_MALE", "PRENATAL_CHECKUP",
+        "MISCARRIAGE_STILLBIRTH", "ADOPTION_UNDER_6M", "CONTRACEPTION",
+        "POSTPARTUM_RECOVERY"
+    ]] = None
+    eligibility_rule: Optional[Literal[
+        "STD_6_IN_12", "MEDICAL_REST_3_IN_12", "INFERTILITY_6_IN_24", "NO_MIN_MONTHS"
+    ]] = None
+    prior_bhxh_months_override: Optional[int] = Field(None, ge=0)
+    avg_insurance_salary_6m: Optional[float] = Field(None, ge=0)
+    delivery_date: Optional[date] = None
+    children_count: Optional[int] = Field(None, ge=1, le=10)
+    is_cesarean_or_preterm: Optional[bool] = None
+    early_return_date: Optional[date] = None
+    lump_sum_period: Optional[str] = Field(None, pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$")
+    payout_mode: Optional[Literal["COMPANY_ADVANCE", "BHXH_DIRECT"]] = None
+    notes: Optional[str] = None
+
+
+class MaternityClaimStatusUpdate(BaseModel):
+    bhxh_claim_status: Literal[
+        "DRAFT", "SUBMITTED_TO_BHXH", "BHXH_APPROVED",
+        "REIMBURSED_TO_COMPANY", "PAID_TO_EMPLOYEE"
+    ]
+    bhxh_claim_code: Optional[str] = Field(None, max_length=50)
+    notes: Optional[str] = None
+
+
 class LeaveRequestCreate(BaseModel):
     employee_id: Optional[int] = None
     leave_type_id: int
@@ -665,6 +713,7 @@ class LeaveRequestCreate(BaseModel):
     total_days: Optional[float] = None  # server tự tính, giữ để client cũ không lỗi
     reason: str
     attachment_url: Optional[str] = None
+    maternity_details: Optional[MaternityDetailsInput] = None
 
 
 class LeaveApproveRequest(BaseModel):
@@ -831,6 +880,15 @@ class PayrollOut(BaseModel):
     adjustment_reason: Optional[str] = None
     payment_status: Optional[str] = "DRAFT"
     payment_date: Optional[date] = None
+    maternity_leave_days: Optional[float] = 0.0
+    maternity_calendar_days: Optional[float] = 0.0
+    maternity_bhxh_benefit: Optional[float] = 0.0
+    maternity_bhxh_monthly: Optional[float] = 0.0
+    maternity_bhxh_lump_sum: Optional[float] = 0.0
+    maternity_bhxh_recovery: Optional[float] = 0.0
+    maternity_company_support: Optional[float] = 0.0
+    bhxh_payout_mode: Optional[str] = "COMPANY_ADVANCE"
+    is_insurance_exempt: Optional[bool] = False
     details: List[PayrollDetailOut] = Field(default_factory=list)
     project_allowance_items: List[PayrollProjectAllowanceItemOut] = Field(default_factory=list)
 

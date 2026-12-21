@@ -911,6 +911,10 @@ async def get_payroll_fund_summary(
             COALESCE(pen.amount, 0) as total_penalties,
             COALESCE(tax.amount, 0) as total_tax,
             COALESCE(p.net_salary, 0) as total_net,
+            COALESCE(p.maternity_leave_days, 0) as maternity_leave_days,
+            COALESCE(p.maternity_bhxh_benefit, 0) as maternity_bhxh_benefit,
+            COALESCE(p.bhxh_payout_mode, 'COMPANY_ADVANCE') as bhxh_payout_mode,
+            COALESCE(p.is_insurance_exempt, FALSE) as is_insurance_exempt,
             COALESCE(c.insurance_salary, c.basic_salary, 5000000) as insurance_base
         FROM payrolls p
         JOIN employees e ON p.employee_id = e.employee_id
@@ -964,10 +968,16 @@ async def get_payroll_fund_summary(
         net_val = float(r["total_net"] or 0)
 
         # Căn cứ trích nộp bảo hiểm của DN (23.5% = 17.5% BHXH + 3% BHYT + 1% BHTN + 2% KPCĐ)
+        # Miễn đóng theo Điều 33 Luật BHXH 2024 & Luật BHYT 51/2024/QH15 khi nghỉ thai sản >= 14 ngày làm việc/tháng
+        is_ins_exempt = bool(r["is_insurance_exempt"])
+        mat_benefit = float(r["maternity_bhxh_benefit"] or 0)
+        bhxh_mode = r["bhxh_payout_mode"] or "COMPANY_ADVANCE"
+        bhxh_advance = round(mat_benefit if bhxh_mode == "COMPANY_ADVANCE" else 0.0, 2)
         ins_base = float(r["insurance_base"] or 0)
-        if ins_base <= 0:
+        if ins_base <= 0 and not is_ins_exempt:
             ins_base = round(ins_ee / 0.105, 2) if ins_ee > 0 else 5000000.0
-        emp_burden = round(ins_base * 0.235, 2)
+        emp_burden = 0.0 if is_ins_exempt else round(ins_base * 0.235, 2)
+        # TCOW = chỉ chi phí nhân sự thực của doanh nghiệp (KHÔNG cộng khoản chi hộ/tạm ứng BHXH phải thu)
         tcow = round(gross + emp_burden, 2)
 
         emp_data = {
@@ -980,6 +990,11 @@ async def get_payroll_fund_summary(
             "contract_salary": float(r["contract_salary"] or 0),
             "actual_working_days": float(r["actual_working_days"] or 0),
             "standard_working_days": float(r["standard_working_days"] or 26),
+            "maternity_leave_days": float(r["maternity_leave_days"] or 0),
+            "maternity_bhxh_benefit": mat_benefit,
+            "bhxh_payout_mode": bhxh_mode,
+            "bhxh_advance": bhxh_advance,
+            "is_insurance_exempt": is_ins_exempt,
             "fixed_income": fixed_inc,
             "base_salary": base_sal,
             "allowances": allowance,
@@ -1015,6 +1030,7 @@ async def get_payroll_fund_summary(
                 "total_tax": 0.0,
                 "total_penalties": 0.0,
                 "total_deductions": 0.0,
+                "total_bhxh_advance": 0.0,
                 "total_net": 0.0,
                 "employer_burden": 0.0,
                 "tcow": 0.0,
@@ -1036,6 +1052,7 @@ async def get_payroll_fund_summary(
         u["total_tax"] = round(u["total_tax"] + tax_val, 2)
         u["total_penalties"] = round(u["total_penalties"] + pen_val, 2)
         u["total_deductions"] = round(u["total_deductions"] + deductions, 2)
+        u["total_bhxh_advance"] = round(u["total_bhxh_advance"] + bhxh_advance, 2)
         u["total_net"] = round(u["total_net"] + net_val, 2)
         u["employer_burden"] = round(u["employer_burden"] + emp_burden, 2)
         u["tcow"] = round(u["tcow"] + tcow, 2)
@@ -1045,10 +1062,10 @@ async def get_payroll_fund_summary(
             u["payment_status"] = "CONFIRMED"
         u["employees"].append(emp_data)
 
-    # [Huỳnh Viễn Thông | UI] "Bảng tổng hợp & đối soát quỹ lương theo đơn vị" — Đối soát Net = Gross - BHXH - Thuế TNCN - Giảm trừ khác
+    # [Huỳnh Viễn Thông | UI] "Bảng tổng hợp & đối soát quỹ lương theo đơn vị" — Đối soát Net = Gross + Tạm ứng BHXH - BHXH - Thuế TNCN - Giảm trừ khác
     by_unit_list = sorted(list(by_unit_map.values()), key=lambda x: x["tcow"], reverse=True)
     for u in by_unit_list:
-        u["other_deductions"] = round(max(0.0, u["total_gross"] - u["total_net"] - u["total_insurance"] - u["total_tax"]), 2)
+        u["other_deductions"] = round(max(0.0, u["total_gross"] + u["total_bhxh_advance"] - u["total_net"] - u["total_insurance"] - u["total_tax"]), 2)
 
     # Tổng cộng toàn doanh nghiệp
     total_headcount = len(payroll_rows)
@@ -1063,7 +1080,8 @@ async def get_payroll_fund_summary(
     total_insurance = round(sum(u["total_insurance"] for u in by_unit_list), 2)
     total_tax = round(sum(u["total_tax"] for u in by_unit_list), 2)
     total_penalties = round(sum(u["total_penalties"] for u in by_unit_list), 2)
-    total_other_deductions = round(max(0.0, total_gross - sum(u["total_net"] for u in by_unit_list) - total_insurance - total_tax), 2)
+    total_bhxh_advance = round(sum(u["total_bhxh_advance"] for u in by_unit_list), 2)
+    total_other_deductions = round(max(0.0, total_gross + total_bhxh_advance - sum(u["total_net"] for u in by_unit_list) - total_insurance - total_tax), 2)
     total_deductions = round(sum(u["total_deductions"] for u in by_unit_list), 2)
     total_net = round(sum(u["total_net"] for u in by_unit_list), 2)
     total_burden = round(sum(u["employer_burden"] for u in by_unit_list), 2)
@@ -1088,9 +1106,11 @@ async def get_payroll_fund_summary(
         "total_penalties_fund": total_penalties,
         "total_other_deductions_fund": total_other_deductions,
         "total_deductions_fund": total_deductions,
+        "total_bhxh_advance": total_bhxh_advance,
         "total_net_fund": total_net,
         "total_employer_burden": total_burden,
         "total_tcow": total_tcow,
+        "total_cash_disbursement": total_net,
         "budget_cap": budget_cap_val,
         "budget_used_percent": budget_used_percent,
         "is_budget_warning": is_budget_warning

@@ -15,6 +15,15 @@ type Payslip = {
   payroll_id: number;
   earnings: PayItem[];
   deductions: PayItem[];
+  bhxh_benefits?: PayItem[];
+  maternity_summary?: {
+    maternity_leave_days: number;
+    maternity_calendar_days: number;
+    maternity_bhxh_benefit: number;
+    maternity_company_support: number;
+    bhxh_payout_mode: string;
+    is_insurance_exempt: boolean;
+  };
   summary: {
     gross_income: number;
     total_deductions: number;
@@ -85,6 +94,13 @@ export default function PersonalPayroll() {
           </Card>
           <PaySection title="Tổng thu nhập" total={slip.summary.gross_income} items={slip.earnings} />
           <PaySection title="Tổng khấu trừ" total={slip.summary.total_deductions} items={slip.deductions} />
+          {!!slip.bhxh_benefits?.length && (
+            <PaySection
+              title="Chế độ Thai sản BHXH (Miễn thuế TNCN)"
+              total={slip.maternity_summary?.maternity_bhxh_benefit || 0}
+              items={slip.bhxh_benefits}
+            />
+          )}
         </>
       )}
     </ScrollView>

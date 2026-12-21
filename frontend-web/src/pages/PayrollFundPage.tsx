@@ -87,6 +87,8 @@ export type CompanyTotals = {
   total_tax_fund: number
   total_penalties_fund: number
   total_deductions_fund: number
+  total_bhxh_advance?: number
+  total_cash_disbursement?: number
   total_net_fund: number
   total_employer_burden: number
   total_tcow: number
@@ -858,6 +860,11 @@ export function PayrollFundPage({
               </div>
               <div className="flow-card-sub">
                 Tổng Net của {totals.total_headcount} phiếu lương trong kỳ
+                {(totals.total_bhxh_advance || 0) > 0 && (
+                  <div style={{ marginTop: '3px', color: '#0369a1', fontWeight: 600 }}>
+                    Gồm tạm ứng BHXH (Phải thu): {formatCurrency(totals.total_bhxh_advance)} — không tính vào TCOW
+                  </div>
+                )}
               </div>
             </div>
           </div>

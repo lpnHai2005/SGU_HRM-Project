@@ -1221,6 +1221,18 @@ export function PayrollPage({ user }: PayrollPageProps) {
     { key: 'department_name', label: 'Phòng ban', type: 'text', group: 'Thông tin nhân sự', placeholder: 'VD: Kinh doanh' },
     { key: 'actual_working_days', label: 'Ngày công thực tế', type: 'number', group: 'Ngày công & Chấm công', placeholder: 'VD: 24' },
     { key: 'paid_leave_days', label: 'Ngày nghỉ phép có lương', type: 'number', group: 'Ngày công & Chấm công', placeholder: 'VD: 2' },
+    {
+      key: 'has_maternity_leave',
+      label: 'Nghỉ thai sản (BHXH)',
+      type: 'select',
+      group: 'Ngày công & Chấm công',
+      placeholder: '',
+      options: [
+        { label: 'Có nghỉ thai sản', value: 'YES' },
+        { label: 'Không nghỉ thai sản', value: 'NO' },
+      ],
+    },
+    { key: 'maternity_leave_days', label: 'Số ngày nghỉ thai sản', type: 'number', group: 'Ngày công & Chấm công', placeholder: 'VD: 14' },
     { key: 'unpaid_leave_days', label: 'Ngày nghỉ không lương', type: 'number', group: 'Ngày công & Chấm công', placeholder: 'VD: 1' },
     { key: 'absent_days', label: 'Ngày vắng không phép', type: 'number', group: 'Ngày công & Chấm công', placeholder: 'VD: 0' },
     { key: 'unworked_hours', label: 'Số giờ thiếu công', type: 'number', group: 'Ngày công & Chấm công', placeholder: 'VD: 8' },
@@ -1233,6 +1245,7 @@ export function PayrollPage({ user }: PayrollPageProps) {
     { key: 'bonus_amount', label: 'Tổng tiền thưởng', type: 'number', group: 'Thu nhập & Khấu trừ (VNĐ)', placeholder: 'VD: 2000000' },
     { key: 'commission_amount', label: 'Hoa hồng doanh số', type: 'number', group: 'Thu nhập & Khấu trừ (VNĐ)', placeholder: 'VD: 1000000' },
     { key: 'overtime_salary', label: 'Tiền lương tăng ca (OT)', type: 'number', group: 'Thu nhập & Khấu trừ (VNĐ)', placeholder: 'VD: 500000' },
+    { key: 'maternity_bhxh_benefit', label: 'Trợ cấp thai sản (BHXH)', type: 'number', group: 'Thu nhập & Khấu trừ (VNĐ)', placeholder: 'VD: 8700000' },
     { key: 'total_insurance', label: 'Trích nộp bảo hiểm (10.5%)', type: 'number', group: 'Thu nhập & Khấu trừ (VNĐ)', placeholder: 'VD: 1050000' },
     { key: 'penalty_deduction', label: 'Tiền phạt đi trễ', type: 'number', group: 'Thu nhập & Khấu trừ (VNĐ)', placeholder: 'VD: 50000' },
     { key: 'total_deduction', label: 'Tổng giảm trừ', type: 'number', group: 'Thu nhập & Khấu trừ (VNĐ)', placeholder: 'VD: 1200000' },
@@ -1277,6 +1290,7 @@ export function PayrollPage({ user }: PayrollPageProps) {
         const enrichedRow: Record<string, unknown> = {
           ...p,
           department_name: emp?.department_name || '',
+          has_maternity_leave: ((p.maternity_leave_days || 0) > 0 || (p.maternity_bhxh_benefit || 0) > 0) ? 'YES' : 'NO',
         }
         return matchesSearchConditions(enrichedRow, advancedSearch, payrollSearchFields, searchMatchMode)
       }
@@ -2241,13 +2255,32 @@ export function PayrollPage({ user }: PayrollPageProps) {
                               >
                                 {/* Nhân viên - Chỉ hiển thị tên theo yêu cầu */}
                                 <td style={{ padding: '12px 14px' }}>
-                                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                    <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{pr.employee_name}</span>
+                                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '4px 6px', minWidth: 0, flex: 1 }}>
+                                      <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{pr.employee_name}</span>
+                                      {((pr.maternity_leave_days || 0) > 0 || (pr.maternity_bhxh_benefit || 0) > 0) && (
+                                        <span
+                                          style={{
+                                            fontSize: '10px',
+                                            fontWeight: 600,
+                                            padding: '1px 6px',
+                                            borderRadius: '999px',
+                                            backgroundColor: '#fce7f3',
+                                            color: '#be185d',
+                                            border: '1px solid #fbcfe8',
+                                            whiteSpace: 'nowrap',
+                                          }}
+                                          title="Nhân sự hưởng chế độ thai sản căn cứ BHXH (Luật BHXH 2024)"
+                                        >
+                                          Thai sản BHXH
+                                        </span>
+                                      )}
+                                    </div>
                                     {isSelected && (
                                       <span
                                         title="Đang xem chi tiết nhân sự này"
                                         style={{
-                                          marginLeft: 'auto',
+                                          flexShrink: 0,
                                           display: 'inline-flex',
                                           alignItems: 'center',
                                           justifyContent: 'center',
@@ -2265,11 +2298,12 @@ export function PayrollPage({ user }: PayrollPageProps) {
                                   <div>
                                     <strong>{pr.actual_working_days ?? '—'}</strong> / {pr.standard_working_days ?? '—'}
                                   </div>
-                                  {((pr.paid_leave_days || 0) + (pr.holiday_paid_days || 0)) > 0 && (
+                                  {((pr.paid_leave_days || 0) + (pr.holiday_paid_days || 0) + (pr.maternity_leave_days || 0)) > 0 && (
                                     <div style={{ fontSize: '10.5px', color: 'var(--text-secondary)', marginTop: '2px' }}>
                                       {[
                                         (pr.paid_leave_days || 0) > 0 ? `+${pr.paid_leave_days} phép` : null,
                                         (pr.holiday_paid_days || 0) > 0 ? `+${pr.holiday_paid_days} lễ` : null,
+                                        (pr.maternity_leave_days || 0) > 0 ? `+${pr.maternity_leave_days} TS` : null,
                                       ].filter(Boolean).join(' ')}
                                     </div>
                                   )}
@@ -2441,7 +2475,7 @@ export function PayrollPage({ user }: PayrollPageProps) {
                           navigate(`${canOpenAttMgmt ? '/attendance' : '/my-attendance'}?${params.toString()}`)
                         }
 
-                        const jumpToLeave = (kind: 'paid' | 'unpaid') => {
+                        const jumpToLeave = (kind: 'paid' | 'unpaid' | 'maternity') => {
                           if (!canJumpLeave) return
                           const params = new URLSearchParams()
                           if (periodVal) params.set('period', periodVal)
@@ -2535,30 +2569,74 @@ export function PayrollPage({ user }: PayrollPageProps) {
                                 </span>
                               </div>
 
-                              {/* Công thực tế -> Quản lý công */}
-                              {canJumpAtt ? (
-                                <button
-                                  type="button"
-                                  className="payslip-stats-cell is-clickable"
-                                  onClick={jumpToAttendance}
-                                  title={`Bấm để xem bảng công thực tế tại ${attTargetLabel} (Kỳ ${periodVal})`}
-                                >
-                                  <span className="payslip-stats-cell-label">
-                                    <span>Công thực tế</span>
-                                    <span className="payslip-stats-cell-arrow" aria-hidden="true">↗</span>
-                                  </span>
-                                  <span className="payslip-stats-cell-value" style={{ color: 'var(--status-success)' }}>
-                                    {selectedPayroll.actual_working_days ?? 0} <span className="payslip-stats-cell-unit">ngày</span>
-                                  </span>
-                                </button>
-                              ) : (
-                                <div className="payslip-stats-cell">
-                                  <span className="payslip-stats-cell-label">Công thực tế</span>
-                                  <span className="payslip-stats-cell-value" style={{ color: 'var(--status-success)' }}>
-                                    {selectedPayroll.actual_working_days ?? 0} <span className="payslip-stats-cell-unit">ngày</span>
-                                  </span>
-                                </div>
-                              )}
+                              {/* Ô #2: Công thực tế — thay thế / gộp rõ khi có nghỉ Thai sản (BHXH) để giữ đúng 6 ô */}
+                              {(() => {
+                                const actDays = Number(selectedPayroll.actual_working_days || 0)
+                                const matDays = Number(selectedPayroll.maternity_leave_days || 0)
+                                if (matDays > 0) {
+                                  const isFullMat = actDays === 0
+                                  const labelText = isFullMat ? 'Thai sản (BHXH)' : 'Công & Thai sản'
+                                  const tipText = isFullMat
+                                    ? `Nghỉ thai sản cả kỳ (${matDays} ngày làm việc, 0 công đi làm). Bấm để xem đơn nghỉ thai sản tại ${leaveTargetLabel} (Kỳ ${periodVal})`
+                                    : `Đi làm ${actDays} ngày + Nghỉ thai sản ${matDays} ngày làm việc. Bấm để xem đơn nghỉ thai sản tại ${leaveTargetLabel} (Kỳ ${periodVal})`
+                                  const inner = (
+                                    <>
+                                      <span className="payslip-stats-cell-label">
+                                        <span>{labelText}</span>
+                                        {canJumpLeave && <span className="payslip-stats-cell-arrow" aria-hidden="true">↗</span>}
+                                      </span>
+                                      {isFullMat ? (
+                                        <span className="payslip-stats-cell-value" style={{ color: '#be185d' }}>
+                                          {matDays} <span className="payslip-stats-cell-unit">ngày · 0 công</span>
+                                        </span>
+                                      ) : (
+                                        <span className="payslip-stats-cell-value" style={{ fontSize: '12.5px', display: 'flex', alignItems: 'baseline', gap: '4px', flexWrap: 'wrap' }}>
+                                          <span style={{ color: 'var(--status-success)' }}>{actDays} công</span>
+                                          <span style={{ color: 'var(--text-tertiary)' }}>+</span>
+                                          <span style={{ color: '#be185d' }}>{matDays} TS</span>
+                                        </span>
+                                      )}
+                                    </>
+                                  )
+                                  return canJumpLeave ? (
+                                    <button
+                                      type="button"
+                                      className="payslip-stats-cell is-clickable"
+                                      onClick={() => jumpToLeave('maternity')}
+                                      title={tipText}
+                                    >
+                                      {inner}
+                                    </button>
+                                  ) : (
+                                    <div className="payslip-stats-cell" title={tipText}>
+                                      {inner}
+                                    </div>
+                                  )
+                                }
+                                return canJumpAtt ? (
+                                  <button
+                                    type="button"
+                                    className="payslip-stats-cell is-clickable"
+                                    onClick={jumpToAttendance}
+                                    title={`Bấm để xem bảng công thực tế tại ${attTargetLabel} (Kỳ ${periodVal})`}
+                                  >
+                                    <span className="payslip-stats-cell-label">
+                                      <span>Công thực tế</span>
+                                      <span className="payslip-stats-cell-arrow" aria-hidden="true">↗</span>
+                                    </span>
+                                    <span className="payslip-stats-cell-value" style={{ color: 'var(--status-success)' }}>
+                                      {selectedPayroll.actual_working_days ?? 0} <span className="payslip-stats-cell-unit">ngày</span>
+                                    </span>
+                                  </button>
+                                ) : (
+                                  <div className="payslip-stats-cell">
+                                    <span className="payslip-stats-cell-label">Công thực tế</span>
+                                    <span className="payslip-stats-cell-value" style={{ color: 'var(--status-success)' }}>
+                                      {selectedPayroll.actual_working_days ?? 0} <span className="payslip-stats-cell-unit">ngày</span>
+                                    </span>
+                                  </div>
+                                )
+                              })()}
 
                               {/* OT duyệt -> Quản lý OT */}
                               {canJumpOt ? (
@@ -2810,6 +2888,23 @@ export function PayrollPage({ user }: PayrollPageProps) {
                                     </td>
                                   </tr>
                                 )}
+                                {(selectedPayroll.maternity_company_support || 0) > 0 && (
+                                  <tr>
+                                    <td style={{ padding: '8px 12px' }}>
+                                      <PayslipHoverItem
+                                        label="Hỗ trợ thêm thai sản (Công ty)"
+                                        tooltipTitle="Phúc lợi hỗ trợ thai sản tự nguyện"
+                                        tooltipLines={[
+                                          { label: 'Căn cứ:', value: 'Chính sách hỗ trợ thêm ngoài chế độ BHXH của doanh nghiệp (tính vào TCOW)' },
+                                          { label: 'Mức hỗ trợ:', value: '+' + formatCurrency(selectedPayroll.maternity_company_support), isHighlight: true, color: 'var(--status-success)' }
+                                        ]}
+                                      />
+                                    </td>
+                                    <td style={{ padding: '8px 12px', textAlign: 'right', fontFamily: 'var(--font-mono)' }}>
+                                      +{formatCurrency(selectedPayroll.maternity_company_support)}
+                                    </td>
+                                  </tr>
+                                )}
                                 {(selectedPayroll.productivity_bonus || 0) > 0 && (
                                   <tr>
                                     <td style={{ padding: '8px 12px' }}>
@@ -2895,7 +2990,13 @@ export function PayrollPage({ user }: PayrollPageProps) {
                           </div>
                           <table className="table" style={{ width: '100%', fontSize: '12.5px', margin: 0 }}>
                             <tbody>
-                              {(['BHXH', 'BHYT', 'BHTN'] as const).map((code) => {
+                              {selectedPayroll.is_insurance_exempt ? (
+                                <tr>
+                                  <td colSpan={2} style={{ padding: '10px 12px', fontSize: '12px', color: '#0369a1', background: '#f0f9ff' }}>
+                                    <strong>Miễn đóng BHXH/BHYT/BHTN (0 đ)</strong> — Nghỉ thai sản ≥ 14 ngày làm việc/tháng (Điều 33 Luật BHXH 2024 & Điểm b K.1 Đ.1 Luật BHYT 51/2024/QH15). Quỹ BHXH đóng thay BHYT.
+                                  </td>
+                                </tr>
+                              ) : (['BHXH', 'BHYT', 'BHTN'] as const).map((code) => {
                                 const info = buildInsuranceTooltip(selectedPayroll, code)
                                 return (
                                   <tr key={code}>
@@ -2953,6 +3054,49 @@ export function PayrollPage({ user }: PayrollPageProps) {
                         </div>
                       </div>
 
+                      {/* III. Chế độ thai sản căn cứ BHXH (Miễn thuế TNCN) */}
+                      {((selectedPayroll.maternity_bhxh_benefit || 0) > 0 || (selectedPayroll.maternity_leave_days || 0) > 0) && (() => {
+                        const bhxhItems = (selectedPayroll.details || []).filter((d) => d.item_type === 'BHXH_BENEFIT')
+                        const isDirect = selectedPayroll.bhxh_payout_mode === 'BHXH_DIRECT'
+                        return (
+                          <div className="mypayslip-section-box" style={{ marginTop: '12px', borderColor: '#f9a8d4' }}>
+                            <div className="mypayslip-section-title" style={{ color: '#be185d', background: '#fdf2f8' }}>
+                              <span>III. CHẾ ĐỘ THAI SẢN CĂN CỨ BHXH (LUẬT BHXH 2024 — MIỄN THUẾ TNCN)</span>
+                              <span className="mypayslip-val-mono">+{formatCurrency(selectedPayroll.maternity_bhxh_benefit || 0)}</span>
+                            </div>
+                            <table className="table" style={{ width: '100%', fontSize: '12.5px', margin: 0 }}>
+                              <tbody>
+                                {bhxhItems.length > 0 ? bhxhItems.map((item) => (
+                                  <tr key={item.detail_id}>
+                                    <td style={{ padding: '8px 12px' }}>
+                                      <PayslipHoverItem
+                                        label={item.item_name}
+                                        tooltipTitle="Chế độ thai sản do Quỹ BHXH đảm bảo"
+                                        tooltipLines={[
+                                          { label: 'Công thức / Căn cứ:', value: item.calculation_formula || 'Theo Luật BHXH 2024' },
+                                          { label: 'Thuế TNCN:', value: item.notes || 'Miễn thuế TNCN (Điểm b K.2 Đ.2 TT 111/2013/TT-BTC)' },
+                                          { label: 'Hình thức chi:', value: isDirect ? 'Cơ quan BHXH chuyển thẳng NLĐ (không cộng NET)' : 'Công ty tạm ứng / chi hộ qua bảng lương (cộng NET)' },
+                                          { label: 'Mức hưởng:', value: '+' + formatCurrency(item.amount || 0), isHighlight: true, color: '#be185d' },
+                                        ]}
+                                      />
+                                    </td>
+                                    <td style={{ padding: '8px 12px', textAlign: 'right', fontFamily: 'var(--font-mono)', fontWeight: 700, color: '#be185d' }}>
+                                      +{formatCurrency(item.amount || 0)}
+                                    </td>
+                                  </tr>
+                                )) : (
+                                  <tr>
+                                    <td colSpan={2} style={{ padding: '8px 12px', fontSize: '12px', color: 'var(--text-secondary)' }}>
+                                      Chưa phát sinh tiền trợ cấp BHXH trong kỳ (kiểm tra điều kiện Điều 50 Luật BHXH 2024 tại hồ sơ đơn nghỉ phép).
+                                    </td>
+                                  </tr>
+                                )}
+                              </tbody>
+                            </table>
+                          </div>
+                        )
+                      })()}
+
                       {/* Net Highlight Box */}
                       <div className="mypayslip-net-banner">
                         <div>
@@ -2960,7 +3104,11 @@ export function PayrollPage({ user }: PayrollPageProps) {
                             THỰC LĨNH CHUYỂN KHOẢN (NET)
                           </div>
                           <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                            Số tiền thực chi sau bảo hiểm & thuế
+                            {(selectedPayroll.maternity_bhxh_benefit || 0) > 0
+                              ? (selectedPayroll.bhxh_payout_mode === 'BHXH_DIRECT'
+                                  ? 'Gross CTy − Giảm trừ (trợ cấp BHXH do cơ quan BHXH chuyển thẳng)'
+                                  : 'Gross CTy − Giảm trừ + Trợ cấp thai sản BHXH (Công ty tạm ứng / chi hộ)')
+                              : 'Số tiền thực chi sau bảo hiểm & thuế'}
                           </div>
                         </div>
                         <div style={{ fontSize: '22px', fontWeight: 900, color: 'var(--status-success)', fontFamily: 'var(--font-mono)' }}>
@@ -3495,6 +3643,9 @@ export function PayrollPage({ user }: PayrollPageProps) {
                     <div>Phép năm có lương: <strong>{monthlyPrintData.attendance?.paid_leave_days ?? selectedPayroll?.paid_leave_days ?? 0} ngày</strong></div>
                     <div>Nghỉ Lễ/Tết có lương: <strong>{monthlyPrintData.attendance?.holiday_paid_days ?? selectedPayroll?.holiday_paid_days ?? 0} ngày</strong></div>
                     <div>Nghỉ không lương: <strong>{monthlyPrintData.attendance?.unpaid_leave_days ?? selectedPayroll?.unpaid_leave_days ?? 0} ngày</strong></div>
+                    {(monthlyPrintData.attendance?.maternity_leave_days ?? selectedPayroll?.maternity_leave_days ?? 0) > 0 && (
+                      <div>Nghỉ thai sản (BHXH): <strong style={{ color: '#be185d' }}>{monthlyPrintData.attendance?.maternity_leave_days ?? selectedPayroll?.maternity_leave_days} ngày làm</strong></div>
+                    )}
                     <div>Vắng không phép: <strong>{monthlyPrintData.attendance?.absent_days ?? selectedPayroll?.absent_days ?? 0} ngày</strong></div>
                     <div>Định mức ca: <strong>{monthlyPrintData.attendance?.daily_standard_hours ?? selectedPayroll?.daily_standard_hours ?? 8}h/ngày</strong></div>
                     <div>Giờ công thực: <strong>{monthlyPrintData.attendance?.actual_work_hours ?? 0} giờ</strong></div>
@@ -3584,6 +3735,31 @@ export function PayrollPage({ user }: PayrollPageProps) {
                       </table>
                     </div>
                   </div>
+
+                  {/* 3. Chế độ thai sản BHXH (nếu có) */}
+                  {(monthlyPrintData.bhxh_benefits?.length || 0) > 0 && (
+                    <table className="payslip-a4-table" style={{ marginTop: '10px' }}>
+                      <thead>
+                        <tr>
+                          <th style={{ width: '65%', color: '#be185d' }}>3. CHẾ ĐỘ THAI SẢN CĂN CỨ BHXH (LUẬT BHXH 2024 — MIỄN THUẾ TNCN)</th>
+                          <th style={{ textAlign: 'right', width: '35%', color: '#be185d' }}>Số tiền (VNĐ)</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {monthlyPrintData.bhxh_benefits.map((b: any, idx: number) => (
+                          <tr key={idx}>
+                            <td>
+                              <div style={{ fontWeight: 600, color: '#9d174d' }}>{b.item_name || b.name}</div>
+                              {b.calculation_formula && (
+                                <div style={{ fontSize: '10px', color: '#64748b', fontStyle: 'italic' }}>{b.calculation_formula}</div>
+                              )}
+                            </td>
+                            <td style={{ textAlign: 'right', fontWeight: 600, color: '#be185d' }}>+{formatCurrency(b.amount)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
 
                   {/* Thực lĩnh NET */}
                   <div className="payslip-a4-highlight-box">

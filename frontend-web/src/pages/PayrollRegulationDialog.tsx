@@ -70,6 +70,20 @@ export function PayrollRegulationDialog({ onClose, initialTab }: PayrollRegulati
   const [settingSearch, setSettingSearch] = useState<string>('')
   const [selectedGroup, setSelectedGroup] = useState<string>('ALL')
 
+  const getModeLabel = (key: string, val: number): string => {
+    const n = Math.round(Number(val))
+    if (key === 'MATERNITY_DEFAULT_PAYOUT_MODE') {
+      return n === 2 ? 'BHXH chi trả trực tiếp' : 'Công ty tạm ứng / chi hộ'
+    }
+    if (key === 'MATERNITY_COMPANY_TOPUP_MODE') {
+      if (n === 1) return 'Bù chênh lệch (GAP_FILL)'
+      if (n === 2) return 'Hỗ trợ % Lương HĐ'
+      if (n === 3) return 'Hỗ trợ cố định (VNĐ)'
+      return 'Không hỗ trợ thêm (Chuẩn luật)'
+    }
+    return String(val)
+  }
+
   // State Định mức Phụ cấp Chức vụ theo vị trí (bảng positions)
   const [positions, setPositions] = useState<PositionAllowance[]>([])
   const [loadingPositions, setLoadingPositions] = useState(false)
@@ -204,6 +218,8 @@ export function PayrollRegulationDialog({ onClose, initialTab }: PayrollRegulati
     if (activeTab === 'settings') {
       fetchSettings()
       fetchPositions()
+    } else if (activeTab === 'guide') {
+      if (settings.length === 0) fetchSettings()
     } else if (activeTab === 'bonuses') {
       fetchBonuses()
     } else if (activeTab === 'holidays_working_days') {
@@ -718,6 +734,7 @@ export function PayrollRegulationDialog({ onClose, initialTab }: PayrollRegulati
                     { id: 'ALLOWANCE', label: 'Phụ cấp & Thâm niên' },
                     { id: 'POSITION_ALLOWANCE', label: 'Phụ cấp chức vụ' },
                     { id: 'INSURANCE', label: 'Bảo hiểm' },
+                    { id: 'MATERNITY_BHXH', label: 'Thai sản & BHXH' },
                     { id: 'ATTENDANCE', label: 'Công & Ca' },
                     { id: 'PENALTY', label: 'Giảm trừ & Phạt' },
                   ].map(tab => (
@@ -779,11 +796,37 @@ export function PayrollRegulationDialog({ onClose, initialTab }: PayrollRegulati
                                     {s.setting_group === 'PENALTY' ? 'Giảm trừ & Phạt' :
                                      s.setting_group === 'ALLOWANCE' ? 'Phụ cấp' :
                                      s.setting_group === 'INSURANCE' ? 'Bảo hiểm' :
+                                     s.setting_group === 'MATERNITY_BHXH' ? 'Thai sản & BHXH' :
                                      s.setting_group === 'ATTENDANCE' ? 'Công & Ca' : s.setting_group}
                                   </span>
                                 </td>
                                 <td style={{ textAlign: 'right' }}>
                                   {isEditing ? (
+                                    s.setting_key === 'MATERNITY_DEFAULT_PAYOUT_MODE' ? (
+                                      <select
+                                        className="form-select"
+                                        style={{ fontSize: '12px', padding: '4px 6px' }}
+                                        value={String(Math.round(Number(editInputText || 1)))}
+                                        onChange={(e) => setEditInputText(e.target.value)}
+                                        autoFocus
+                                      >
+                                        <option value="1">1 — Công ty tạm ứng / chi hộ qua bảng lương</option>
+                                        <option value="2">2 — Cơ quan BHXH chi trả trực tiếp</option>
+                                      </select>
+                                    ) : s.setting_key === 'MATERNITY_COMPANY_TOPUP_MODE' ? (
+                                      <select
+                                        className="form-select"
+                                        style={{ fontSize: '12px', padding: '4px 6px' }}
+                                        value={String(Math.round(Number(editInputText || 0)))}
+                                        onChange={(e) => setEditInputText(e.target.value)}
+                                        autoFocus
+                                      >
+                                        <option value="0">0 — Không hỗ trợ thêm (Chuẩn luật)</option>
+                                        <option value="1">1 — Bù chênh lệch Lương HĐ − BHXH (GAP_FILL)</option>
+                                        <option value="2">2 — Hỗ trợ theo % Lương HĐ</option>
+                                        <option value="3">3 — Hỗ trợ cố định (VNĐ/tháng)</option>
+                                      </select>
+                                    ) : (
                                     <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', width: '100%', justifyContent: 'flex-end' }}>
                                       <input
                                         type="text"
@@ -802,9 +845,11 @@ export function PayrollRegulationDialog({ onClose, initialTab }: PayrollRegulati
                                         <span style={{ fontWeight: 700, color: 'var(--primary-color, #1a73e8)', fontSize: '13px' }}>%</span>
                                       )}
                                     </div>
+                                    )
                                   ) : (
-                                    <span className="prd-mono-val">
-                                      {s.unit === 'VND' ? formatCurrency(s.numeric_value) :
+                                    <span className="prd-mono-val" style={{ fontSize: s.unit === 'MODE' ? '11.5px' : undefined }}>
+                                      {s.unit === 'MODE' ? getModeLabel(s.setting_key, s.numeric_value) :
+                                       s.unit === 'VND' ? formatCurrency(s.numeric_value) :
                                        s.unit === 'TY_LE' ? `${(s.numeric_value * 100).toFixed(2).replace(/\.?0+$/, '')}%` :
                                        s.unit === 'HE_SO' ? `${s.numeric_value}x` : s.numeric_value}
                                     </span>
@@ -815,7 +860,9 @@ export function PayrollRegulationDialog({ onClose, initialTab }: PayrollRegulati
                                    s.unit === 'TY_LE' ? '%' :
                                    s.unit === 'HE_SO' ? 'Hệ số' :
                                    s.unit === 'PHUT' ? 'Phút' :
-                                   s.unit === 'NGAY' ? 'Ngày' : s.unit}
+                                   s.unit === 'NGAY' ? 'Ngày' :
+                                   s.unit === 'MODE' ? 'Chế độ' :
+                                   s.unit === 'VND_OR_PCT' ? 'VNĐ / %' : s.unit}
                                 </td>
                                 {canEditPolicy && (
                                   <td style={{ textAlign: 'center' }}>
@@ -1674,6 +1721,54 @@ export function PayrollRegulationDialog({ onClose, initialTab }: PayrollRegulati
                   </div>
                 </div>
               </div>
+              {/* 6. CHẾ ĐỘ THAI SẢN CĂN CỨ BHXH (LUẬT MỚI NHẤT ĐẾN 12/2026) */}
+              {(() => {
+                const refLevel = Number(settings.find(x => x.setting_key === 'BHXH_REFERENCE_LEVEL')?.numeric_value ?? 2530000)
+                const lumpMult = Number(settings.find(x => x.setting_key === 'MATERNITY_LUMP_SUM_MULTIPLIER')?.numeric_value ?? 2)
+                const recRate = Number(settings.find(x => x.setting_key === 'MATERNITY_RECOVERY_DAILY_RATE')?.numeric_value ?? 0.3)
+                const exemptDays = Number(settings.find(x => x.setting_key === 'INSURANCE_EXEMPT_WORKING_DAYS')?.numeric_value ?? 14)
+                const payoutMode = Number(settings.find(x => x.setting_key === 'MATERNITY_DEFAULT_PAYOUT_MODE')?.numeric_value ?? 1)
+                const topupMode = Number(settings.find(x => x.setting_key === 'MATERNITY_COMPANY_TOPUP_MODE')?.numeric_value ?? 0)
+                return (
+                  <div className="prd-rule-section">
+                    <div className="prd-rule-header">
+                      <h4 className="prd-rule-title">6. Chế Độ Thai Sản Căn Cứ BHXH & Miễn Đóng Bảo Hiểm (Cập nhật 12/2026)</h4>
+                      <span className="prd-badge">LUẬT BHXH 2024</span>
+                    </div>
+
+                    <div className="prd-rule-formula">
+                      Trợ cấp tháng = 100% × MBQTL_6T | Ngày lẻ = MBQTL_6T ÷ 30 | Khám thai & Nam vợ sinh = MBQTL_6T ÷ 24 | Trợ cấp 1 lần = {lumpMult} × {formatCurrency(refLevel)}/con
+                    </div>
+
+                    <div className="prd-rule-list">
+                      <div className="prd-rule-item">
+                        <span className="dot">•</span>
+                        <span><strong>Điều 50 Luật BHXH 2024 (41/2024/QH15) — Đối tượng & điều kiện hưởng:</strong> Áp dụng cho 7 nhóm (lao động nữ mang thai/sinh con/mang thai hộ/nhờ mang thai hộ, nhận nuôi con nuôi dưới 6 tháng tuổi, biện pháp tránh thai, và <strong>lao động nam có vợ sinh con</strong>). Điều kiện chuẩn: đóng BHXH bắt buộc từ đủ <strong>06 tháng trong 12 tháng liền kề</strong>; trường hợp đã đóng ≥ 12 tháng mà phải nghỉ dưỡng thai theo chỉ định KCB: <strong>03 tháng trong 12 tháng liền kề</strong>; điều trị vô sinh: <strong>06 tháng trong 24 tháng liền kề</strong>.</span>
+                      </div>
+                      <div className="prd-rule-item">
+                        <span className="dot">•</span>
+                        <span><strong>Điều 51, 52, 53 Luật BHXH 2024 — Thời gian nghỉ:</strong> Nữ sinh con nghỉ <strong>06 tháng</strong> (sinh đôi+ thêm 01 tháng/con từ con thứ 2; đi làm sớm sau ít nhất 04 tháng hưởng song song lương ngày làm + trợ cấp BHXH). Lao động nam vợ sinh con (trong 60 ngày đầu): <strong>05 ngày</strong> (sinh thường), <strong>07 ngày</strong> (phẫu thuật / dưới 32 tuần), <strong>10 ngày</strong> (sinh đôi), <strong>14 ngày</strong> (sinh đôi phẫu thuật). Khám thai: tối đa 05 lần × 02 ngày; Sảy thai/thai lưu: 10/20/40/50 ngày.</span>
+                      </div>
+                      <div className="prd-rule-item">
+                        <span className="dot">•</span>
+                        <span><strong>Điều 58, 59, 60 Luật BHXH 2024 + NĐ 158/2025/NĐ-CP + TT 12/2025/TT-BNV + NĐ 161/2026/NĐ-CP:</strong> Mức tham chiếu hiện hành từ 01/07/2026 là <strong>{formatCurrency(refLevel)}/tháng</strong> (trước 01/07/2026 là 2.340.000 đ theo NĐ 73/2024). Trợ cấp một lần khi sinh con = <strong>{formatCurrency(Math.round(refLevel * lumpMult))}/con</strong>. Dưỡng sức sau sinh (5/7/10 ngày) = <strong>{Math.round(recRate * 100)}% × mức tham chiếu = {formatCurrency(Math.round(refLevel * recRate))}/ngày</strong>.</span>
+                      </div>
+                      <div className="prd-rule-item">
+                        <span className="dot">•</span>
+                        <span><strong>Điều 33 Luật BHXH 2024 & Điểm b Khoản 1 Điều 1 Luật BHYT 51/2024/QH15:</strong> Nghỉ thai sản từ <strong>{exemptDays} ngày làm việc trở lên/tháng</strong> → NLĐ và DN <strong>miễn đóng BHXH, BHTN (0 đ)</strong>; Quỹ BHXH đóng thay BHYT cho NLĐ (0 đ). Thời gian nghỉ sinh vẫn tính là thời gian đóng BHXH.</span>
+                      </div>
+                      <div className="prd-rule-item">
+                        <span className="dot">•</span>
+                        <span><strong>Thuế TNCN (Điểm b Khoản 2 Điều 2 TT 111/2013/TT-BTC):</strong> Toàn bộ trợ cấp thai sản do Quỹ BHXH chi trả được <strong>miễn thuế TNCN 100%</strong>. Tiền lương ngày đi làm thực tế và khoản hỗ trợ thêm tự nguyện của công ty (nếu bật) tính thuế theo quy định.</span>
+                      </div>
+                      <div className="prd-rule-item">
+                        <span className="dot">•</span>
+                        <span><strong>Cấu hình doanh nghiệp đang áp dụng:</strong> Hình thức chi trả mặc định: <strong>{payoutMode === 2 ? 'Cơ quan BHXH chi trả trực tiếp (BHXH_DIRECT)' : 'Công ty tạm ứng / chi hộ qua bảng lương (COMPANY_ADVANCE — tách riêng khỏi TCOW)'}</strong> • Hỗ trợ thêm tự nguyện của Công ty: <strong>{getModeLabel('MATERNITY_COMPANY_TOPUP_MODE', topupMode)}</strong>. Có thể điều chỉnh trực tiếp tại Tab <em>"Tham số quy chế" → lọc "Thai sản & BHXH"</em>.</span>
+                      </div>
+                    </div>
+                  </div>
+                )
+              })()}
             </div>
           )}
         </div>
@@ -1681,7 +1776,7 @@ export function PayrollRegulationDialog({ onClose, initialTab }: PayrollRegulati
         {/* Footer */}
         <div className="prd-footer">
           <div className="prd-footer-note">
-            Đồng bộ theo Bộ luật Lao động 2019 & Quy chế TechZone Retail
+            Đồng bộ theo BLLĐ 2019, Luật BHXH 2024 (41/2024/QH15), Luật BHYT 51/2024/QH15, NĐ 158/2025, TT 12/2025 & NĐ 161/2026 (cập nhật 12/2026)
           </div>
           <button type="button" className="btn btn-secondary" onClick={onClose}>
             Đóng

@@ -274,6 +274,13 @@ class ApiClient {
     });
   }
 
+  patch<T>(endpoint: string, data?: any): Promise<T> {
+    return this.request<T>(endpoint, {
+      method: 'PATCH',
+      body: data ? JSON.stringify(data) : undefined,
+    });
+  }
+
   delete<T>(endpoint: string): Promise<T> {
     return this.request<T>(endpoint, { method: 'DELETE' });
   }
@@ -746,6 +753,29 @@ export const leaveApi = {
     const formData = new FormData();
     formData.append('file', file);
     return api.upload('/leaves/upload-proof', formData);
+  },
+
+  getMaternityEligibilityPreview: async (params: {
+    employee_id: number;
+    start_date: string;
+    benefit_category?: string;
+    eligibility_rule?: string;
+    prior_bhxh_months_override?: number;
+    children_count?: number;
+  }): Promise<any> => {
+    return api.get('/leaves/maternity/eligibility-preview', params);
+  },
+
+  getMaternityCase: async (requestId: number): Promise<any> => {
+    return api.get(`/leaves/${requestId}/maternity-case`);
+  },
+
+  updateMaternityCase: async (requestId: number, data: Record<string, any>): Promise<any> => {
+    return api.put(`/leaves/${requestId}/maternity-case`, data);
+  },
+
+  updateMaternityClaimStatus: async (caseId: number, data: { bhxh_claim_status: string; bhxh_claim_code?: string; notes?: string }): Promise<any> => {
+    return api.patch(`/leaves/maternity-cases/${caseId}/claim-status`, data);
   },
 };
 

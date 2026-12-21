@@ -743,6 +743,30 @@ export interface LeaveRequest {
   updated_at?: string | null;
 }
 
+export interface MaternityDetailsInput {
+  benefit_category:
+    | 'CHILDBIRTH_FEMALE'
+    | 'PATERNITY_MALE'
+    | 'PRENATAL_CHECKUP'
+    | 'MISCARRIAGE_STILLBIRTH'
+    | 'ADOPTION_UNDER_6M'
+    | 'CONTRACEPTION'
+    | 'POSTPARTUM_RECOVERY';
+  eligibility_rule:
+    | 'STD_6_IN_12'
+    | 'MEDICAL_REST_3_IN_12'
+    | 'INFERTILITY_6_IN_24'
+    | 'NO_MIN_MONTHS';
+  prior_bhxh_months_override?: number;
+  delivery_date?: string | null;
+  children_count?: number;
+  is_cesarean_or_preterm?: boolean;
+  early_return_date?: string | null;
+  lump_sum_period?: string | null;
+  payout_mode?: 'COMPANY_ADVANCE' | 'BHXH_DIRECT';
+  notes?: string | null;
+}
+
 export interface LeaveRequestCreate {
   employee_id?: number | null;
   leave_type_id: number;
@@ -751,6 +775,7 @@ export interface LeaveRequestCreate {
   total_days: number;
   reason: string;
   attachment_url?: string;
+  maternity_details?: MaternityDetailsInput;
 }
 
 export interface LeaveApproveRequest {
@@ -843,6 +868,15 @@ export interface Payroll {
   extra_penalty_amount?: number;
   payment_status?: string;
   payment_date?: string | null;
+  maternity_leave_days?: number;
+  maternity_calendar_days?: number;
+  maternity_bhxh_benefit?: number;
+  maternity_bhxh_monthly?: number;
+  maternity_bhxh_lump_sum?: number;
+  maternity_bhxh_recovery?: number;
+  maternity_company_support?: number;
+  bhxh_payout_mode?: 'COMPANY_ADVANCE' | 'BHXH_DIRECT' | string;
+  is_insurance_exempt?: boolean;
   details?: PayrollDetail[];
   project_allowance_items?: PayrollProjectAllowanceItem[];
 }

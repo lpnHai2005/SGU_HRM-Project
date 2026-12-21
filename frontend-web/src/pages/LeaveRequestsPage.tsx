@@ -182,8 +182,8 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
   const [periodFilter, setPeriodFilter] = useState<string>(() => (
     deepLinkPeriod && /^\d{4}-(0[1-9]|1[0-2])$/.test(deepLinkPeriod) ? deepLinkPeriod : ''
   ))
-  const [leaveKindFilter, setLeaveKindFilter] = useState<'all' | 'paid' | 'unpaid'>(() => (
-    deepLinkLeaveKind === 'paid' || deepLinkLeaveKind === 'unpaid' ? deepLinkLeaveKind : 'all'
+  const [leaveKindFilter, setLeaveKindFilter] = useState<'all' | 'paid' | 'unpaid' | 'maternity'>(() => (
+    deepLinkLeaveKind === 'paid' || deepLinkLeaveKind === 'unpaid' || deepLinkLeaveKind === 'maternity' ? deepLinkLeaveKind : 'all'
   ))
   const [employeeIdFilter, setEmployeeIdFilter] = useState<number | null>(() => {
     const parsed = deepLinkEmployeeId ? Number(deepLinkEmployeeId) : NaN
@@ -203,7 +203,7 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
     if (deepLinkSearch !== null) {
       setSearchTerm(deepLinkSearch)
     }
-    if (deepLinkLeaveKind === 'paid' || deepLinkLeaveKind === 'unpaid') {
+    if (deepLinkLeaveKind === 'paid' || deepLinkLeaveKind === 'unpaid' || deepLinkLeaveKind === 'maternity') {
       setLeaveKindFilter(deepLinkLeaveKind)
     }
     if (deepLinkEmployeeId) {
@@ -245,6 +245,40 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
   const [storeApproveModalRequest, setStoreApproveModalRequest] = useState<LeaveRequest | null>(null)
   const [hrApproveModalRequest, setHrApproveModalRequest] = useState<LeaveRequest | null>(null)
   const [rejectModalRequest, setRejectModalRequest] = useState<LeaveRequest | null>(null)
+  const [maternityPreview, setMaternityPreview] = useState<any>(null)
+  const [loadingMaternityPreview, setLoadingMaternityPreview] = useState(false)
+  const [maternityDetails, setMaternityDetails] = useState<{
+    benefit_category: 'CHILDBIRTH_FEMALE' | 'PATERNITY_MALE' | 'PRENATAL_CHECKUP' | 'MISCARRIAGE_STILLBIRTH' | 'ADOPTION_UNDER_6M' | 'CONTRACEPTION' | 'POSTPARTUM_RECOVERY'
+    eligibility_rule: 'STD_6_IN_12' | 'MEDICAL_REST_3_IN_12' | 'INFERTILITY_6_IN_24' | 'NO_MIN_MONTHS'
+    prior_bhxh_months_override: number
+    children_count: number
+    is_cesarean_or_preterm: boolean
+    payout_mode: 'COMPANY_ADVANCE' | 'BHXH_DIRECT'
+  }>({
+    benefit_category: 'CHILDBIRTH_FEMALE',
+    eligibility_rule: 'STD_6_IN_12',
+    prior_bhxh_months_override: 0,
+    children_count: 1,
+    is_cesarean_or_preterm: false,
+    payout_mode: 'COMPANY_ADVANCE',
+  })
+
+  useEffect(() => {
+    if (!hrApproveModalRequest || (hrApproveModalRequest.leave_type_code !== 'THAI_SAN' && hrApproveModalRequest.leave_type_id !== 3)) {
+      setMaternityPreview(null)
+      return
+    }
+    let cancelled = false
+    setLoadingMaternityPreview(true)
+    leaveApi.getMaternityEligibilityPreview({
+      employee_id: hrApproveModalRequest.employee_id,
+      start_date: hrApproveModalRequest.start_date,
+    })
+      .then((res) => { if (!cancelled) setMaternityPreview(res) })
+      .catch(() => { if (!cancelled) setMaternityPreview(null) })
+      .finally(() => { if (!cancelled) setLoadingMaternityPreview(false) })
+    return () => { cancelled = true }
+  }, [hrApproveModalRequest])
 
   // Form states
   const [employeeList, setEmployeeList] = useState<EmployeeOption[]>([])
@@ -865,12 +899,15 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
         if (String(req.leave_type_id) !== selectedTypeFilter) return false
       }
 
-      // Deep-link filter: paid vs unpaid leave
+      // Deep-link filter: paid vs unpaid vs maternity leave
       if (leaveKindFilter !== 'all') {
         const lt = leaveTypes.find(t => t.leave_type_id === req.leave_type_id)
-        if (lt) {
+        const isMat = lt?.type_code === 'THAI_SAN' || req.leave_type_code === 'THAI_SAN' || req.leave_type_id === 3
+        if (leaveKindFilter === 'maternity') {
+          if (!isMat) return false
+        } else if (lt) {
           if (leaveKindFilter === 'paid' && !lt.is_paid) return false
-          if (leaveKindFilter === 'unpaid' && lt.is_paid) return false
+          if (leaveKindFilter === 'unpaid' && (lt.is_paid || isMat)) return false
         }
       }
 
@@ -972,6 +1009,7 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
         ...newRequest,
         employee_id: !canCreateForOthers ? (user?.employee_id || null) : newRequest.employee_id,
         attachment_url: combinedAttachmentUrl || undefined,
+        ...(selectedTypeInfo?.type_code === 'THAI_SAN' ? { maternity_details: maternityDetails } : {}),
       }
       const res = await leaveApi.create(payload)
       showNotification('success', res.message || 'Nộp đơn nghỉ phép thành công!')
@@ -1382,8 +1420,11 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
                 <span className="badge badge-blue">Kỳ {formatMonthDisplay(periodFilter)}</span>
               )}
               {leaveKindFilter !== 'all' && (
-                <span className={`badge ${leaveKindFilter === 'paid' ? 'active' : 'rejected'}`}>
-                  {leaveKindFilter === 'paid' ? 'Phép có lương' : 'Nghỉ không lương'}
+                <span
+                  className={`badge ${leaveKindFilter === 'paid' ? 'active' : leaveKindFilter === 'maternity' ? '' : 'rejected'}`}
+                  style={leaveKindFilter === 'maternity' ? { backgroundColor: '#fce7f3', color: '#be185d', border: '1px solid #f9a8d4' } : undefined}
+                >
+                  {leaveKindFilter === 'paid' ? 'Phép có lương' : leaveKindFilter === 'maternity' ? 'Nghỉ thai sản (BHXH)' : 'Nghỉ không lương'}
                 </span>
               )}
               {!isPersonalView && employeeIdFilter != null && (
@@ -2282,6 +2323,88 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
                     )}
                   </div>
                 )}
+                {selectedTypeInfo && selectedTypeInfo.type_code === 'THAI_SAN' && (
+                  <div style={{ marginTop: '10px', padding: '12px', borderRadius: '8px', background: '#fdf2f8', border: '1px solid #f9a8d4', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                    <div style={{ gridColumn: '1 / -1', fontSize: '0.8rem', fontWeight: 700, color: '#be185d' }}>
+                      Hồ sơ chế độ Thai sản căn cứ BHXH (Luật BHXH 2024 & NĐ 161/2026/NĐ-CP)
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, marginBottom: '3px' }}>Loại chế độ (Điều 50)</label>
+                      <select
+                        className="form-select"
+                        style={{ fontSize: '0.8rem', padding: '5px 8px' }}
+                        value={maternityDetails.benefit_category}
+                        onChange={(e) => setMaternityDetails(prev => ({ ...prev, benefit_category: e.target.value as typeof prev.benefit_category }))}
+                      >
+                        <option value="CHILDBIRTH_FEMALE">Nữ sinh con (Đ.53.1 — 6 tháng+)</option>
+                        <option value="PATERNITY_MALE">Nam vợ sinh con (Đ.53.2 — 5/7/10/14 ngày)</option>
+                        <option value="PRENATAL_CHECKUP">Khám thai (Đ.51 — chia 24)</option>
+                        <option value="MISCARRIAGE_STILLBIRTH">Sảy thai / thai lưu (Đ.52 — chia 30)</option>
+                        <option value="ADOPTION_UNDER_6M">Nhận nuôi con dưới 6 tháng</option>
+                        <option value="POSTPARTUM_RECOVERY">Dưỡng sức sau sinh (Đ.60 — 30% MTC)</option>
+                        <option value="CONTRACEPTION">Biện pháp tránh thai (Đ.57)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, marginBottom: '3px' }}>Điều kiện BHXH (Điều 50)</label>
+                      <select
+                        className="form-select"
+                        style={{ fontSize: '0.8rem', padding: '5px 8px' }}
+                        value={maternityDetails.eligibility_rule}
+                        onChange={(e) => setMaternityDetails(prev => ({ ...prev, eligibility_rule: e.target.value as typeof prev.eligibility_rule }))}
+                      >
+                        <option value="STD_6_IN_12">Chuẩn: 6 tháng / 12 tháng (K.2)</option>
+                        <option value="MEDICAL_REST_3_IN_12">Dưỡng thai: 3 tháng / 12 tháng (K.3)</option>
+                        <option value="INFERTILITY_6_IN_24">Điều trị vô sinh: 6 tháng / 24 tháng (K.5)</option>
+                        <option value="NO_MIN_MONTHS">Không yêu cầu tối thiểu</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, marginBottom: '3px' }}>Số con sinh / nhận nuôi</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={6}
+                        className="form-input"
+                        style={{ fontSize: '0.8rem', padding: '5px 8px' }}
+                        value={maternityDetails.children_count}
+                        onChange={(e) => setMaternityDetails(prev => ({ ...prev, children_count: Math.max(1, Number(e.target.value) || 1) }))}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, marginBottom: '3px' }}>Tháng đóng BHXH đơn vị cũ</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={24}
+                        className="form-input"
+                        style={{ fontSize: '0.8rem', padding: '5px 8px' }}
+                        value={maternityDetails.prior_bhxh_months_override}
+                        onChange={(e) => setMaternityDetails(prev => ({ ...prev, prior_bhxh_months_override: Math.max(0, Number(e.target.value) || 0) }))}
+                      />
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.78rem' }}>
+                      <input
+                        id="chk-cesarean"
+                        type="checkbox"
+                        checked={maternityDetails.is_cesarean_or_preterm}
+                        onChange={(e) => setMaternityDetails(prev => ({ ...prev, is_cesarean_or_preterm: e.target.checked }))}
+                      />
+                      <label htmlFor="chk-cesarean">Sinh mổ / dưới 32 tuần tuổi</label>
+                    </div>
+                    <div>
+                      <select
+                        className="form-select"
+                        style={{ fontSize: '0.78rem', padding: '4px 6px' }}
+                        value={maternityDetails.payout_mode}
+                        onChange={(e) => setMaternityDetails(prev => ({ ...prev, payout_mode: e.target.value as 'COMPANY_ADVANCE' | 'BHXH_DIRECT' }))}
+                      >
+                        <option value="COMPANY_ADVANCE">Công ty tạm ứng qua bảng lương</option>
+                        <option value="BHXH_DIRECT">Cơ quan BHXH trả trực tiếp</option>
+                      </select>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Ngày bắt đầu & Ngày kết thúc */}
@@ -2798,6 +2921,26 @@ export function LeaveRequestsPage({ user, personal = false }: LeaveRequestsPageP
                 ) : null}
                 <p style={{ margin: 0 }}><strong>Lý do nghỉ:</strong> {hrApproveModalRequest.reason}</p>
               </div>
+
+              {(hrApproveModalRequest.leave_type_code === 'THAI_SAN' || hrApproveModalRequest.leave_type_id === 3) && (
+                <div style={{ backgroundColor: '#fdf2f8', border: '1px solid #f9a8d4', padding: '12px 14px', borderRadius: 'var(--radius-sm)', marginBottom: '16px', fontSize: '0.84rem', color: '#831843' }}>
+                  <div style={{ fontWeight: 700, marginBottom: '6px' }}>
+                    Thẩm định điều kiện hưởng BHXH (Luật BHXH 2024 & NĐ 161/2026)
+                  </div>
+                  {loadingMaternityPreview ? (
+                    <div>Đang tra cứu lịch sử đóng BHXH...</div>
+                  ) : maternityPreview ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                      <div>• Điều kiện Đ.50: <strong style={{ color: maternityPreview.is_eligible_bhxh ? '#15803d' : '#b91c1c' }}>{maternityPreview.is_eligible_bhxh ? 'ĐỦ ĐIỀU KIỆN' : 'CHƯA ĐỦ ĐIỀU KIỆN'}</strong> ({maternityPreview.months_in_12m}/12 tháng liền kề)</div>
+                      <div>• Bình quân lương đóng BHXH 6 tháng (MBQTL_6T): <strong>{Number(maternityPreview.avg_insurance_salary_6m || 0).toLocaleString('vi-VN')} đ/tháng</strong></div>
+                      <div>• Dự tính trợ cấp 1 lần (Đ.58, MTC {Number(maternityPreview.bhxh_reference_level || 2530000).toLocaleString('vi-VN')} đ): <strong>{Number(maternityPreview.estimated_lump_sum || 0).toLocaleString('vi-VN')} đ</strong></div>
+                      <div style={{ fontSize: '0.76rem', color: '#9d174d', marginTop: '2px' }}>Khi duyệt, hệ thống ghi chấm công <code>MATERNITY_LEAVE</code> và tự miễn đóng BHXH/BHYT/BHTN (Đ.33) nếu nghỉ ≥ 14 ngày làm việc/tháng.</div>
+                    </div>
+                  ) : (
+                    <div>Không tải được dữ liệu dự tính BHXH.</div>
+                  )}
+                </div>
+              )}
 
               {hrApproveModalRequest.leave_type_id === 6 && (
                 <div style={{ backgroundColor: 'var(--status-error-bg)', border: '1px solid var(--status-error-border)', padding: '10px 14px', borderRadius: 'var(--radius-sm)', marginBottom: '16px', color: 'var(--status-error)', fontSize: '0.85rem' }}>
