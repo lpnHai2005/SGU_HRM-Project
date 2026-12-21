@@ -1,6 +1,6 @@
 # Cài PostgreSQL local bằng file SQL trong repo
 
-Cả hai phương án dùng [`techzone_hrm_backup_20261207171954.sql`](../database/techzone_hrm_backup_20261207171954.sql). Bản sao đã có cấu trúc, dữ liệu, tài khoản ứng dụng và thủ tục tính lương. Bạn có thể cài và chạy local mà không cần thông tin kết nối Supabase.
+Cả hai phương án dùng [`techzone_hrm.sql`](../database/techzone_hrm.sql). File chứa lược đồ, dữ liệu mẫu, tài khoản ứng dụng và thủ tục tính lương, gồm cả hồ sơ thai sản và chính sách phạt vắng không phép. Chạy lệnh khôi phục một lần trên database trống để cài và chạy local.
 
 Bản sao chứa dữ liệu nhân sự và mật khẩu tài khoản đã băm. Chỉ cấp quyền truy cập repo cho người được phép nhận dữ liệu này.
 
@@ -52,7 +52,7 @@ docker compose --env-file backend/.env ps db
 
 Lần đầu, Docker Compose tự tải image `pgvector/pgvector:pg17`, chạy PostgreSQL 17 có `pgvector` trong container và tạo database `techzone_hrm`. PostgreSQL trong container dùng cổng `5432`. Backend trên máy kết nối qua `127.0.0.1:55432`. [Image PostgreSQL của pgvector](https://github.com/pgvector/pgvector#docker)
 
-Khi `ps db` báo `healthy`, chạy lệnh nhập file SQL:
+Khi `ps db` báo `healthy`, chạy lệnh dưới đây để nạp `techzone_hrm.sql` vào database trống.
 
 ```powershell
 python backend/scripts/restore_local_db.py docker
@@ -78,7 +78,7 @@ nmake /F Makefile.win install
 
 ### Tạo database và nhập bản sao
 
-Quay lại PowerShell tại thư mục gốc của repo. Chạy hai lệnh sau. Cả hai sẽ hỏi mật khẩu `postgres` local. Lệnh khôi phục tự bật các extension và nhập dữ liệu trong một giao dịch.
+Quay lại PowerShell tại thư mục gốc của repo. Tạo database trống, sau đó dùng lệnh khôi phục để bật các extension và nạp `techzone_hrm.sql` trong một giao dịch. Dùng mật khẩu `postgres` local khi được hỏi.
 
 ```powershell
 createdb -h 127.0.0.1 -p 5432 -U postgres -W techzone_hrm
@@ -92,7 +92,39 @@ DATABASE_MODE="local"
 LOCAL_DATABASE_URL="postgresql://postgres:MAT_KHAU_POSTGRES@127.0.0.1:5432/techzone_hrm"
 ```
 
-## 4. Chạy ứng dụng và đổi chế độ
+## 4. Nâng cấp database đang sử dụng
+
+Nếu database hiện tại được khởi tạo từ bản SQL ngày 07/12/2026, hãy sao lưu rồi chạy hai migration theo thứ tự dưới đây. Migration thứ hai cập nhật cả khoản phạt vắng trên các phiếu đã chốt có ngày vắng không phép, vì vậy cần đối chiếu lại các phiếu bị ảnh hưởng.
+
+1. [Hồ sơ và trợ cấp thai sản](../backend/migrations/20261222_maternity_bhxh_payroll.sql)
+2. [Chính sách phạt vắng không phép](../backend/migrations/20261223_absent_penalty_policy.sql)
+
+Database khởi tạo từ `techzone_hrm.sql` đã có cả hai thay đổi.
+
+### Nâng cấp bằng Docker
+
+Chạy từ thư mục gốc của repo. Đặt hai tệp migration vào container rồi chạy theo thứ tự. Nếu lệnh báo lỗi, xử lý lỗi trước khi tiếp tục.
+
+```powershell
+$composeArgs = @('compose', '--env-file', 'backend/.env')
+foreach ($migration in @('20261222_maternity_bhxh_payroll.sql', '20261223_absent_penalty_policy.sql')) {
+    docker @composeArgs cp "backend/migrations/$migration" "db:/tmp/$migration"
+    if ($LASTEXITCODE -ne 0) { throw "Không sao chép được $migration" }
+
+    docker @composeArgs exec -T db psql -X -U postgres -d techzone_hrm -v ON_ERROR_STOP=1 -f "/tmp/$migration"
+    if ($LASTEXITCODE -ne 0) { throw "Chạy migration thất bại: $migration" }
+}
+```
+
+### Nâng cấp PostgreSQL cài trực tiếp
+
+Chạy từ thư mục gốc của repo và nhập mật khẩu `postgres` local khi được hỏi.
+
+```powershell
+psql -X -h 127.0.0.1 -p 5432 -U postgres -W -d techzone_hrm -v ON_ERROR_STOP=1 -f backend/migrations/20261222_maternity_bhxh_payroll.sql -f backend/migrations/20261223_absent_penalty_policy.sql
+```
+
+## 5. Chạy ứng dụng và đổi chế độ
 
 Sau khi lệnh khôi phục báo `Restored ...`, chạy ứng dụng từ thư mục gốc:
 
@@ -107,7 +139,7 @@ Kiểm tra log backend có dòng `Kết nối PostgreSQL (local) thành công. D
 | Lỗi | Cách xử lý |
 | --- | --- |
 | `failed to connect to the docker API` | Mở Docker Desktop, chờ Docker Engine chạy rồi thử lại `docker info --format '{{.OSType}}'`. |
-| `already contains tables` | Database đã có bảng. Nếu đã nhập thành công trước đó, dùng dữ liệu hiện có và bỏ qua bước khôi phục. |
+| `already contains tables` | Database đã có bảng. Xem mục 4 nếu cần nâng cấp dữ liệu hiện có. |
 | `extension "vector" is not available` | Cài pgvector cho đúng phiên bản PostgreSQL đang chạy, rồi chạy lại lệnh khôi phục. |
 | `invalid command \restrict` | Cập nhật `psql` lên bản PostgreSQL 17.11 trở lên, rồi thử lại. |
 | Backend không kết nối được | Kiểm tra PostgreSQL đang chạy, mật khẩu đúng và cổng khớp với phương án đã chọn (`55432` cho Docker hoặc `5432` cho bản cài trực tiếp). |

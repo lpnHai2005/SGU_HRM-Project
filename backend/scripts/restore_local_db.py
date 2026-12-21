@@ -7,7 +7,7 @@ import subprocess
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-BACKUP = REPO_ROOT / "database" / "techzone_hrm_backup_20261207171954.sql"
+BACKUP = REPO_ROOT / "database" / "techzone_hrm.sql"
 INIT_SQL = Path(__file__).with_name("init_local_db.sql")
 REQUIRE_EMPTY_DATABASE = b"""
 DO $$ BEGIN

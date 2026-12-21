@@ -589,9 +589,9 @@ python run.py
 ```
 > Script sẽ tự động kiểm tra phụ thuộc Python và npm, sao chép file `.env` mẫu nếu thiếu và khởi chạy song song cả Backend FastAPI lẫn Frontend React Vite trong cùng một terminal. Nhấn `Ctrl + C` để dừng toàn bộ. Trên Windows có thể chạy `start_all.bat` để tự kích hoạt `venv` trước.
 >
-> Sau lần chạy đầu, điền `DATABASE_URL`, `SYNC_DATABASE_URL` và `JWT_SECRET_KEY` vào `backend/.env`. Dùng Trợ lý AI cần thêm API key của nhà cung cấp đã chọn.
+> Khi dùng Supabase, cấu hình `DATABASE_URL`, `SYNC_DATABASE_URL` và `JWT_SECRET_KEY` trong `backend/.env`. Dùng Trợ lý AI cần thêm API key của nhà cung cấp đã chọn.
 
-Để chạy database trên máy bằng file SQL có sẵn trong repo, xem [hướng dẫn PostgreSQL local có Docker và không có Docker](docs/local-database.md).
+Khi chạy PostgreSQL local, dùng [file SQL khởi tạo](database/techzone_hrm.sql) cho database trống. File đã có hồ sơ thai sản và chính sách phạt vắng không phép. [Hướng dẫn cài đặt](docs/local-database.md) có cả cách khởi tạo bằng Docker, cài trực tiếp trên Windows và nâng cấp database local đã có dữ liệu.
 
 - **Frontend Web Portal:** `http://localhost:3000` (nhân sự đăng nhập tại `/login`)
 - **Module Quản trị hệ thống:** `http://localhost:3000/admin/login` (chỉ tài khoản `ADMIN`)
